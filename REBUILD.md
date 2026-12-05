@@ -25,6 +25,8 @@ dist/WildsMakeoverProject_v1.1.0/ 内有两个可安装 ZIP、LICENSE 和 licens
 
 兼容组件属于独立发行输入。两版使用 LifetimeGuard 1.0.0 和 SKS 兼容补丁 1.1.0，BoneSystem 版还带查表补丁 1.0.0。其独立 ZIP 和摘要在 compatibility/。重新构建这些组件后，可以用 tools/build_release.py 的 --compatibility 指向包含相同三份 ZIP 的目录。
 
+以下 SHA-256 对应 GitHub 上的 v1.1.0 标签。
+
 ~~~
 BoneSystem  SHA-256 231fe47d3d45a733da41b983e653604ba558f3af32a8cecbcb8cbe1900237516
 UBS         SHA-256 00ffe086d6aa9d12bbb8b4fec6e0768a6b2e6c79dcaec9e1355c6d0473b2ad49
