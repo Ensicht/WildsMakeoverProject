@@ -1,0 +1,150 @@
+-- Optional main-state bridge. Loading this module never loads or hooks SKS.
+local M = { schema = "wmp.sks.compatibility.v1" }
+local KEY = "__WMP_SksCompatibility_v1"
+local installed, enabled, policy, query = false, true, nil, nil
+local parked_query
+local epoch_query, policy_binding, epoch_errors = nil, 0, 0
+local view_query, view_errors = nil, 0
+local context_query, context_failed, context_errors = nil, false, 0
+local features = { lazy_playback = true, bone_signals = true, facehold_pairs = true, scalar_setter = true,
+    outfit_name_plan = true, streaming_cleanup = true }
+local calls, denied, unknown, errors = 0, 0, 0, 0
+local last_error
+local function companion()
+    local c = rawget(_G, "__WMP_SksCompanion_v1")
+    if type(c) == "table" and c.schema == "wmp.sks.companion.v1" then return c end
+end
+local function reconcile()
+    local c = companion()
+    if c then c.reconcile() end
+end
+
+function M.set_npc_policy(provider)
+    assert(provider == nil or type(provider) == "table", "NPC policy must be a fixed object or nil")
+    local fn = provider and provider.allow_sks
+    assert(provider == nil or type(fn) == "function", "NPC policy needs allow_sks(self, subject)")
+    policy, query = provider, fn
+    parked_query = provider and type(provider.allow_parked_sks) == "function" and provider.allow_parked_sks or nil
+    epoch_query = provider and type(provider.denial_epoch) == "function" and provider.denial_epoch or nil
+    context_query = provider and type(provider.game_context) == "function" and provider.game_context or nil
+    view_query = provider and type(provider.allow_dynamic_sks) == "function" and provider.allow_dynamic_sks or nil
+    context_failed = false
+    policy_binding = policy_binding + 1
+    return true
+end
+
+function M.denial_epoch()
+    if not installed or context_failed or not epoch_query or policy.enabled ~= true or policy.disable_sks ~= true then return nil end
+    local ok, value = pcall(epoch_query, policy)
+    if not ok then epoch_errors = epoch_errors + 1; return nil end
+    if type(value) ~= "string" and (type(value) ~= "number" or value ~= value
+        or value <= -math.huge or value >= math.huge) then return nil end
+    return value, policy_binding
+end
+
+local function decide(allow, subject)
+    if not installed or not allow then return nil end
+    calls = calls + 1
+    if context_failed then unknown = unknown + 1; return nil end
+    local ok, value = pcall(allow, policy, subject)
+    if not ok then
+        errors, unknown, last_error = errors + 1, unknown + 1, value
+        return nil
+    end
+    if value == false then denied = denied + 1; return false end
+    if value == true then return true end
+    unknown = unknown + 1
+    return nil
+end
+
+function M.allow_sks(subject) return decide(query, subject) end
+
+function M.allow_parked_sks(subject)
+    return decide(enabled and parked_query or query, subject)
+end
+
+-- Optional across WMP and companion versions. The other admission routes use allow_sks.
+function M.allow_dynamic_sks(subject, native_hidden)
+    if not enabled or type(native_hidden) ~= "function" then native_hidden = nil end
+    if not installed or context_failed or not view_query
+        or not (native_hidden or policy.quest_optimization or enabled and policy.screen_optimization) then return true end
+    local ok, allow, reason = pcall(view_query, policy, subject, enabled, native_hidden)
+    if not ok then
+        view_errors, last_error = view_errors + 1, allow
+        return true
+    end
+    return allow ~= false, reason
+end
+
+function M.feature(name) return installed and enabled and features[name] == true end
+
+function M.game_context(stable, kind)
+    if installed and context_query then
+        local ok, result = pcall(context_query, policy, stable, kind)
+        context_failed = not ok
+        if not ok then context_errors, last_error = context_errors + 1, result end
+    end
+end
+
+function M.set_feature(name, on)
+    assert(features[name] ~= nil and type(on) == "boolean", "unknown feature or non-boolean value")
+    features[name] = on
+    reconcile()
+    return true
+end
+
+function M.set_enabled(on)
+    assert(type(on) == "boolean", "enabled must be boolean")
+    enabled = on
+    reconcile()
+    return true
+end
+M.set_optimization_enabled = M.set_enabled
+
+function M.install()
+    local current = rawget(_G, KEY)
+    if current ~= nil and current ~= M then return false, "bridge_owned_by_another_module" end
+    rawset(_G, KEY, M)
+    installed = true
+    reconcile()
+    return true
+end
+
+function M.uninstall()
+    if rawget(_G, KEY) == M then rawset(_G, KEY, nil) end
+    installed, policy, query, view_query = false, nil, nil, nil
+    parked_query, epoch_query, policy_binding = nil, nil, policy_binding + 1
+    context_query, context_failed = nil, false
+    reconcile()
+    return true
+end
+
+function M.status()
+    local c = companion()
+    local detail = c and c.status() or nil
+    return { schema = M.schema, installed = installed, optimization_enabled = enabled,
+        policy_active = installed and query ~= nil,
+        policy_bound = query ~= nil, policy_calls = calls, denied = denied,
+        policy_binding = policy_binding, denial_epoch_errors = epoch_errors,
+        policy_context_errors = context_errors, policy_context_failed = context_failed,
+        view_policy_bound = view_query ~= nil, view_policy_errors = view_errors,
+        unknown = unknown, policy_errors = errors, last_error = last_error,
+        sks = detail and "companion_loaded" or type(rawget(_G, "ShapeKeySystemAPI")) == "table"
+            and "loaded_without_companion" or "absent_or_unpatched_normal",
+        companion = detail, lazy_playback = M.feature("lazy_playback"),
+        bone_signals = M.feature("bone_signals"), facehold_pairs = M.feature("facehold_pairs"),
+        scalar_setter = M.feature("scalar_setter"),
+        outfit_name_plan = M.feature("outfit_name_plan"),
+        streaming_cleanup = M.feature("streaming_cleanup"),
+        native_unload = "restart_required_if_DLL_loaded" }
+end
+
+local client_factory
+function M.new(env, options)
+    if not client_factory then
+        client_factory = require("WildsMakeoverProject.Extensions.Sks").factory(M)
+    end
+    return client_factory(env, options)
+end
+
+return M

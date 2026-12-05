@@ -1,0 +1,32 @@
+{
+  "remove": [
+    "reframework/autorun/WMPBoneSystemBridge/bootstrap.lua",
+    "reframework/autorun/WildsMakeoverProject/Compatibility/BoneSystem.lua",
+    "reframework/autorun/WildsMakeoverProject/Compatibility/NpcFace.lua",
+    "reframework/autorun/WildsMakeoverProject/NpcExpressions.lua",
+    "reframework/autorun/WildsMakeoverProject/StockNpcCall.lua",
+    "reframework/plugins/WMPBoneSystemBridge.dll",
+    "reframework/autorun/WildsMakeoverProject/Compatibility/BoneSystemSkeleton.lua"
+  ],
+  "replace": {
+    "reframework/autorun/WildsMakeoverProject/Extensions/Registry.lua": {
+      "source": "variants/UBS/src/runtime/Extensions/Registry.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/Menu.lua": {
+      "sha256": "b48863972b3098a05d6f5ec5e3da7ef96a645f6a8b5ace4911155ee4966a3b5f",
+      "source": "variants/UBS/src/runtime/Menu.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/SkeletonClient.lua": {
+      "source": "variants/UBS/src/runtime/SkeletonClient.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsExpressions.lua": {
+      "source": "variants/UBS/src/runtime/UbsExpressions.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsHunterFaceGate.lua": {
+      "source": "variants/UBS/src/runtime/UbsHunterFaceGate.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
+      "source": "variants/UBS/src/runtime/UbsSkeleton.lua"
+    }
+  }
+}

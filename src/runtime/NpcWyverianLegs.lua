@@ -1,0 +1,306 @@
+-- Reuse the existing nonhuman IK completion, without Lua-owned resource holders.
+local Module = {}
+local human_leg_profiles = {
+    [0] = { "male", "art/model/character/ch04/2/00/90/ch04_200_9000.fbxskel" },
+    [1] = { "female", "art/model/character/ch04/2/01/90/ch04_201_9000.fbxskel" },
+}
+
+local function path_of(rig, read, getter)
+    local path = read(read(rig, getter), "get_ResourcePath")
+    if type(path) == "string" then return path:gsub("\\", "/"):lower():gsub("^@", ""):gsub("%.%d+$", "") end
+end
+
+local function existing_profile(rig, sex, read)
+    local profile = human_leg_profiles[sex]
+    if not (profile and read(rig, "get_Enabled") == true and read(rig, "get_IkCalcType") == 3
+            and read(rig, "get_LegJointCount") == 6) then return false end
+    local minimum = read(rig, "get_EffectorMinLimitRate")
+    return type(minimum) == "number" and minimum >= 0 and minimum <= 1.1920931e-7
+        and path_of(rig, read, "get_RetargetRigAsset") == "motion/npc/decorate/retargetrig/_rig/npcrig_humadl_"
+            .. profile[1] .. ".retargetrig"
+        and path_of(rig, read, "get_SkeletonAsset") == profile[2]
+end
+
+function Module.sex(profile, body_id, npc_id)
+    -- HugeBench needs stable foot targets even when its native ground IK is off.
+    -- Ordinary small Wyverians retain their original work-motion retargeting.
+    local huge_bench = profile == "RYUJIN_SML" and npc_id == "NPC201_00_035"
+    if (profile ~= "RYUJIN_NML" and not huge_bench) or type(body_id) ~= "string" then return nil end
+    local route = body_id:match("^ch0([23])_%d+_%d+$")
+    if route then return tonumber(route) - 2 end
+end
+
+function Module.new(env)
+    local native
+    return function(root, sex, source_skeleton)
+        local rig = env.component(root, "via.motion.RetargetRig")
+        local address = env.address(rig)
+        if not address then return "no_owned_rig" end
+        if native == nil then
+            native = env.load("wmp_resource_wyverian_legs") or false
+        end
+        if not native then return "native_unavailable" end
+        local root_id = env.address(root)
+        local result = native(0x42534638, root_id, address, sex, 0, 0, 0)
+        if result == 40 and env.with_backend_rig and source_skeleton then
+            local handoff = env.with_backend_rig(source_skeleton, function(resource)
+                return native(0x42534638, root_id, address, sex, resource, 0, 0)
+            end)
+            if handoff ~= nil then result = handoff end
+        end
+        if result == 0 then return "applied", address end
+        if result == 2 then return "scene_busy" end
+        if result == 40 then
+            if existing_profile(rig, sex, env.read) then return "existing_profile", address end
+            return "occupied_profile"
+        end
+        return "native_" .. tostring(result)
+    end
+end
+
+function Module.contact_admitted(parts)
+    for _, part in ipairs(parts) do
+        if part.status == "applied" and part.adult_sole then return true end
+    end
+    return false
+end
+
+local function actor_height(transform, read, adaptive)
+    local scale = read(transform, "get_Scale")
+    local height = scale and scale.y
+    if type(height) ~= "number" or not (height > 0 and height < math.huge) then return end
+    if adaptive or (height >= 0.5 and height <= 3.0) then return height end
+end
+
+local support_prefix = "bonesystemfornpc/constraints/wmpadultsupport"
+local before_late, after_late, last = 0, 1, 2 -- via.motion.ConstraintsUpdate
+local support_readback_failed = 20 -- WMPAdultSupport native ABI
+
+local function support_layer(constraints, read, index, asset)
+    local layer = read(constraints, "getLayer(System.Int32)", index)
+    if path_of(layer, read, "get_JointConstraintsAsset") == support_prefix .. asset
+        and read(layer, "get_EnabledOverrideUpdateTiming") == true
+        and read(layer, "get_Pause") == false and read(layer, "get_BlendRate") == 1 then
+        return layer
+    end
+end
+
+local function placement_metres(value)
+    if type(value) == "table" then return value.metres end
+    return value / 1000
+end
+
+local function owned_placement(constraints, first, mm, read)
+    local reset = support_layer(constraints, read, first, "reset.jcns")
+    if not reset or read(reset, "get_OverrideUpdateTiming") ~= before_late then return end
+    local suffix = type(mm) == "table" and mm.suffix or ("place%02d.jcns"):format(mm)
+    return support_layer(constraints, read, first + 1, suffix)
+end
+
+local function matches_offset(value, y)
+    return value and math.abs(value.x) < 1e-5 and math.abs(value.y - y) < 1e-5
+        and math.abs(value.z) < 1e-5
+end
+
+-- Keep the existing world lift, but publish it before Chain2 and compensate
+-- the original IkLeg2 targets by exactly the same world-space amount.
+local function coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read)
+    local vector = env.vector
+    if not vector then return end
+    local root_id, ik_id = env.address(root), env.address(ik)
+    local constraints_id, layer_id = env.address(constraints), env.address(place)
+    if not (root_id and ik_id and constraints_id and layer_id) then return end
+    if env.address(read(ik, "get_GameObject")) ~= root_id then return end
+    local lift = placement_metres(mm) * height
+    local mode, left, right = "FootPositionCtrl", "LeftFootPos", "RightFootPos"
+    local timing = "get_OverrideUpdateTiming"
+    local set_timing = "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)"
+    local offset, zero = vector(0, lift, 0), vector(0, 0, 0)
+
+    local function controls(expected_mode, expected_y)
+        return read(ik, "get_" .. mode) == expected_mode
+            and matches_offset(read(ik, "get_" .. left), expected_y)
+            and matches_offset(read(ik, "get_" .. right), expected_y)
+    end
+
+    local function put(field, value, expected)
+        env.call(ik, "set_" .. field, value)
+        local current = read(ik, "get_" .. field)
+        if field == mode then return current == expected end
+        return matches_offset(current, expected)
+    end
+
+    local function restore_targets()
+        if controls(2, lift) and not put(mode, 0, 0) then return false end
+        if read(ik, "get_" .. mode) ~= 0 then return true end
+        -- A rejected or interrupted commit may have set only one vector.
+        local restored = true
+        if matches_offset(read(ik, "get_" .. right), lift) then restored = put(right, zero, 0) end
+        if matches_offset(read(ik, "get_" .. left), lift) then restored = put(left, zero, 0) and restored end
+        return restored
+    end
+
+    local function owned_layer(current_root)
+        if env.address(current_root) ~= root_id
+            or env.address(env.component(current_root, "via.motion.JointConstraints")) ~= constraints_id then return end
+        local current = owned_placement(constraints, first, mm, read)
+        if env.address(current) == layer_id then return current end
+    end
+
+    local function same_ik(current_root)
+        return env.address(env.component(current_root, "via.motion.IkLeg2")) == ik_id
+    end
+
+    local function restore(current_root)
+        local current = owned_layer(current_root)
+        if not current then return false end
+        local phase = read(current, timing)
+        if phase == before_late then
+            env.call(current, set_timing, after_late)
+            if read(current, timing) ~= after_late then return false end
+        elseif phase ~= after_late then
+            return false
+        end
+        return not same_ik(current_root) or restore_targets()
+    end
+
+    local binding = {
+        restore = restore,
+        current = function(current_root)
+            local current = owned_layer(current_root)
+            local actual_height = actor_height(transform, read)
+            return current and read(current, timing) == before_late
+                and same_ik(current_root) and controls(2, lift)
+                and actual_height and math.abs(mm * actual_height / 1000 - lift) < 1e-5
+        end,
+    }
+
+    local phase = read(place, timing)
+    if phase == after_late then
+        if not controls(0, 0) then return end
+        if not (put(left, offset, lift) and put(right, offset, lift) and put(mode, 2, 2)) then
+            restore_targets()
+            return
+        end
+        env.call(place, set_timing, before_late)
+        local recorded = read(place, timing)
+        if recorded ~= before_late then
+            if restore(root) then return end
+            -- Keep both inputs together if an active layer cannot be read back
+            -- or restored yet. The actor's existing ownership check can retry.
+            return binding
+        end
+    elseif phase == before_late then
+        if not controls(2, lift) then return end
+    else
+        return
+    end
+
+    return binding
+end
+
+local function placement_timing(constraints, first, mm, read, call, can_retime)
+    local place = owned_placement(constraints, first, mm, read)
+    if not place then return end
+
+    local timing = read(place, "get_OverrideUpdateTiming")
+    if timing == last and can_retime then
+        call(place, "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)", after_late)
+        place = owned_placement(constraints, first, mm, read)
+        timing = read(place, "get_OverrideUpdateTiming")
+    end
+    if timing == after_late then return "after_late_update", place end
+    if timing == last and can_retime then return "last" end
+end
+
+function Module.new_support(env)
+    local native
+    return function(root, transform, ik, read, measured)
+        local adaptive = measured ~= nil
+        local height = actor_height(transform, read, adaptive)
+        if not height then return "unavailable_scale" end
+        if read(ik, "get_EnableGroundAdjust") ~= true then return "ground_adjust_disabled" end
+        local constraints = env.component(root, "via.motion.JointConstraints")
+        local count = read(constraints, "getLayerCount")
+        if type(count) ~= "number" or count % 1 ~= 0 or count < 0 or count > 16 then
+            return "constraints_unavailable"
+        end
+        local root_id, component_id = env.address(root), env.address(constraints)
+        if not root_id or not component_id then return "constraints_unavailable" end
+        local mm = adaptive and env.prepare_placement(measured) or nil
+        if adaptive and not mm then return "sole_resource_unavailable" end
+        if not adaptive then mm = math.floor(math.min(48, 50 / height) + 0.5) end
+        local lift = placement_metres(mm) * height
+        -- The pair/targets can survive a session cache refresh for this actor.
+        if count >= 2 then
+            local existing = owned_placement(constraints, count - 2, mm, read)
+            if existing and read(existing, "get_OverrideUpdateTiming") == before_late then
+                local binding = coherent_placement(env, root, transform, ik, constraints, count - 2, mm, height, existing, read)
+                if binding then return "post_solve", lift, "before_late_update_with_targets", binding end
+                env.call(existing, "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)", after_late)
+                if read(existing, "get_OverrideUpdateTiming") == after_late then
+                    return "post_solve", lift, "after_late_update"
+                end
+            end
+        end
+        if read(ik, "get_FootPositionCtrl") ~= 0 then return "native_offset_in_use" end
+        if native == nil then native = env.load("wmp_adult_support_apply") or false end
+        if not native then return "native_unavailable" end
+        local token = adaptive and mm.token or mm
+        local result = native(0x42534638, root_id, component_id, count, token, adaptive and 1 or 0, 0)
+        if result == 0 or result == support_readback_failed then
+            local current_count = read(constraints, "getLayerCount")
+            local first
+            if result == 0 and type(current_count) == "number" and current_count >= count + 2
+                and current_count <= 16 then
+                first = count
+            elseif current_count == count and count >= 2 then
+                first = count - 2
+            end
+            -- Native Applied can also mean that an older Last pair was reused.
+            -- Inspect the pair it owns and confirm the timing after any write.
+            local timing, place
+            if first then timing, place = placement_timing(constraints, first, mm, read, env.call, result == 0) end
+            if place then
+                local binding = coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read)
+                if binding then return "post_solve", lift, "before_late_update_with_targets", binding end
+            end
+            if result == 0 or timing then
+                return "post_solve", lift, timing or "unverified"
+            end
+        end
+        if result == 2 then return "scene_busy" end
+        return "native_" .. tostring(result)
+    end
+end
+
+-- The same adult rig uses the same lift at a given actor scale.
+function Module.sole_contact(transform, ik, read, call, vector)
+    local height = actor_height(transform, read)
+    if not height then return "unavailable_scale" end
+    if read(ik, "get_EnableGroundAdjust") ~= true then return "ground_adjust_disabled" end
+
+    local left, right = "LeftFootPos", "RightFootPos"
+    local mode = "FootPositionCtrl"
+    local lift = math.min(0.048 * height, 0.05)
+    local before = read(ik, "get_" .. mode)
+    if before == 2 and matches_offset(read(ik, "get_" .. left), lift)
+        and matches_offset(read(ik, "get_" .. right), lift) then return "existing", lift end
+    if before ~= 0 or not matches_offset(read(ik, "get_" .. left), 0)
+        or not matches_offset(read(ik, "get_" .. right), 0) then return "native_offset_in_use" end
+
+    -- None -> WorldOffset. Commit only after both component-local inputs are set.
+    local offset = vector(0, lift, 0)
+    if call(ik, "set_" .. left, offset) and call(ik, "set_" .. right, offset)
+        and call(ik, "set_" .. mode, 2) and read(ik, "get_" .. mode) == 2
+        and matches_offset(read(ik, "get_" .. left), lift) and matches_offset(read(ik, "get_" .. right), lift) then
+        return "applied", lift
+    end
+    local zero = vector(0, 0, 0)
+    call(ik, "set_" .. mode, 0)
+    call(ik, "set_" .. right, zero)
+    call(ik, "set_" .. left, zero)
+    return "setter_failed"
+end
+
+return Module

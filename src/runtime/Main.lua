@@ -1,0 +1,546 @@
+-- Test build; not a promoted release.
+local App = require("WildsMakeoverProject.App")
+local FileStorage = require("WildsMakeoverProject.Config.FileStorage")
+local ActorEvidence = require("WildsMakeoverProject.NpcActorEvidence")
+local PersonalCache = require("WildsMakeoverProject.PersonalFaceCache")
+local copy = require("WildsMakeoverProject.Config.Values").copy
+
+local Main = setmetatable({}, { __index = App })
+local FaceRules = require("WildsMakeoverProject.FaceRules")
+local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
+Main.__index = Main
+Main.VERSION = "1.1.0"
+local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
+    "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
+    "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
+    "Compatibility", "ExpressionPolicy", "ExpressionNative", "ExpressionView", "HunterLookup" }
+
+function Main.new(env, options)
+    options = options or {}
+    local modules = options.modules or {}
+    for _, name in ipairs(module_names) do
+        if not modules[name] then modules[name] = require("WildsMakeoverProject." .. name) end
+    end
+    modules.Settings = modules.Settings or require("WildsMakeoverProject.Remote.Settings")
+    local self = setmetatable({ env = env, modules = modules, options = options, errors = {},
+        ready = false, closed = false, attempted = false, status = "not_started" }, Main)
+    self.hunter_lookup = modules.HunterLookup.new({ valid_id = modules.Config.hunter_id,
+        scope = "native_hunter_id", query = function(id, complete)
+            local api = self.hunters and self.hunters.runtime.api
+            if not api or type(api.lookup_hunter) ~= "function" then return nil, "hunter_lookup_unavailable" end
+            return api:lookup_hunter(id, complete, { thread = env.thread,
+                wake = function() self.hunters:wake() end })
+        end, wake = function() if self.hunters then self.hunters:wake() end end })
+    return self
+end
+
+function Main:error(stage, failure)
+    local entry = { stage = stage, message = App.failure_text(failure) }
+    self.last_error = entry
+    if #self.errors < 16 then self.errors[#self.errors + 1] = entry end
+    if self.env.log then pcall(self.env.log.error, "[WildsMakeoverProject] " .. stage .. ": " .. entry.message) end
+end
+
+function Main:refresh_personal_faces(ids, force)
+    local runtime = self.hunters and self.hunters.runtime
+    if self.personal_faces and runtime and self.personal_faces:arm(ids, runtime.state.appearance, runtime.now(), force) then
+        self.hunters:wake()
+    end
+end
+
+function Main:configure_face_sources(ids, matching, saved)
+    local runtime = self.hunters and self.hunters.runtime
+    local appearance = runtime and runtime.state.appearance
+    if appearance and appearance.bind_fixed_faces and not appearance.fixed_faces then
+        appearance:bind_fixed_faces(self.assembly and self.assembly.api, self.env.json)
+    end
+    App.configure_face_sources(self, ids, matching)
+    if saved and self.personal_faces and appearance then
+        -- Persist readable configured sources before returning the settings-save result.
+        local configured = FaceRules.references(matching, false, true)
+        local ok = pcall(self.personal_faces.save_selection, self.personal_faces, configured, appearance)
+        if not ok then self.personal_faces.write_reason = "cache_commit_failed" end
+    end
+    self:refresh_personal_faces(ids, not saved)
+end
+
+function Main:arm_saved_outfits()
+    if self.closed or not self.saved_outfits then return end
+    self.saved_outfits_job = {due=0, attempts=0}
+    self.hunters:wake()
+end
+
+local function uses_saved_outfits(store)
+    return store.outfit_source == "saved" or store.value.outfit_source == "saved"
+end
+
+function Main:watch_saved_outfits()
+    if self.closed or not self.saved_outfits or not uses_saved_outfits(self.store) then return end
+    self.saved_outfits:watch(function()
+        if uses_saved_outfits(self.store) then
+            self:arm_saved_outfits()
+        end
+    end)
+    self:arm_saved_outfits()
+end
+
+function Main:work_saved_outfits(runtime, now)
+    local job = self.saved_outfits_job
+    if not job then return false end
+    if now < job.due then return true end
+    local ready
+    if runtime.env.saved_outfits then
+        ready = runtime:refresh_index()
+        if ready then runtime:queue_catalog_warmup() end
+    else ready = self.saved_outfits:refresh() end
+    job.attempts = job.attempts + 1
+    if ready or job.attempts >= 5 then self.saved_outfits_job = nil; return false end
+    job.due = now + 0.5
+    return true
+end
+
+function Main:install(entry_us)
+    assert(not self.attempted, "WildsMakeoverProject already attempted")
+    self.attempted = true
+    local m, env = self.modules, self.env
+    local native_session = env.WMPStaticSession
+    local clock_us = type(entry_us) == "number" and native_session and native_session.startup_clock_us
+    local timing, pending_static
+    local ok, err = pcall(function()
+        local config_start = clock_us and clock_us()
+        local storage = self.options.storage or FileStorage.new(env)
+        local store, reason, migration, config_timing, startup_paths = (m.Config.open_rules or m.Config.open)(
+            storage, m.Settings, clock_us, native_session and native_session.outfit_source)
+        self.migration = migration or store and store.migration
+        self.store = assert(store,reason)
+        if store.outfit_source then
+            self.saved_outfits = require("WildsMakeoverProject.SavedOutfits").new(env.sdk, storage)
+        end
+        self.assembly = require("WildsMakeoverProject.NpcAssembly").open(env, self.store)
+        self.personal_faces = PersonalCache.new(self.assembly.api, env.json)
+        self.active_npc_mode = self.assembly.mode
+        if self.active_npc_mode == "static" and config_timing then
+            timing = require("WildsMakeoverProject.StartupTiming").new(native_session, env.json, entry_us, config_start, config_timing)
+            self.startup_timing = timing
+        end
+        if timing then timing:advance("npc_identity_metadata") end
+        if self.store.index then self:bind_replacement() end
+        self.skeleton = m.SkeletonClient.new(env, self.store.value)
+        local reader = m.NpcReader.new(env.sdk)
+        self.reader = reader
+        -- JSON object keys must be strings; these are signed, sparse native IDs.
+        local function identity_map(values)
+            local result = {}
+            for id, name in pairs(values) do result[tostring(id)] = name end
+            return result
+        end
+        if timing then timing:advance("skeleton_host_status") end
+        local response, reason = self.skeleton:request("status", reader.fixed_names and {
+            fixed = identity_map(reader.fixed_names), runtime = identity_map(reader.native_names),
+        }, startup_paths and startup_paths.skeleton)
+        if type(response) ~= "table" or response.ok ~= true then
+            local failure = reason or response and response.reason or "skeleton_not_ready"
+            if not self.skeleton.allow_degraded_startup then error(failure) end
+            self:error("skeleton_startup", failure)
+        end
+        -- The repair service initially knows only the saved settings. Publish
+        -- the same effective admission used by the two selectors before hooks
+        -- go live, including after an external package is removed on reload.
+        if timing then timing:advance("skeleton_admission") end
+        if self.assembly.mode == "static" or self.store.external and self.store.external.scanned then
+            local value = self.store.value
+            local admitted, failure = self:configure_admission(value.npc, value.general, self.store.index.npc.disabled)
+            if not admitted then
+                local detail = failure or "external_admission_failed"
+                if not self.skeleton.allow_degraded_startup then error(detail) end
+                self:error("skeleton_admission", detail)
+            end
+        end
+        local state = self:skeleton_state()
+        if App.skeleton_confirmed(response, state.desired) then
+            state.confirmed, state.pending = copy(response.settings), false
+        end
+        self.pool = m.SharedPool.new(nil, env.seed)
+        if self.store.index then
+            self.pool:configure_replacement(self.store.index.npc,self.store.value.replacement.weights)
+        else self.pool:configure(self.store.value.random) end
+        if timing then timing:advance("hunter_modules_and_metadata") end
+        local hunter_env = m.Hunters.build_environment(env, self.store, self.pool)
+        if timing then hunter_env.startup_timing = timing end
+        if startup_paths then hunter_env.startup_avm_paths = startup_paths.avm end
+        hunter_env.handles_lbs = self.skeleton.handles_lbs == true
+        if self.store.outfit_source == "saved" then hunter_env.saved_outfits = self.saved_outfits end
+        self.hunters = m.Hunters.new(hunter_env, self.options.hunters)
+        if timing then timing:advance("npc_compatibility_prepare") end
+        local compatibility = m.NpcCompatibility.new(m.NpcCompatibility.environment(env, startup_paths and startup_paths.bones))
+        compatibility:prepare()
+        self.hunters.pool:set_compatibility(compatibility)
+        local runtime = self.hunters.runtime
+        local catalog_tools = runtime.modules and runtime.modules.Catalog
+        local function author_candidates(index)
+            local author = index and index.npc.external
+            return catalog_tools and author and catalog_tools.author_candidates(runtime.index, author.author_native_ids, runtime.native_only)
+        end
+        local function native_author_profiles(catalog, ids)
+            catalog_tools.resolve_author_profiles(catalog, ids, function(id) return runtime.api:resolve_outfit(id) end)
+        end
+        local dynamic_index, dynamic_authors
+        self.pool.resolve_catalog = function()
+            -- Remote publishes the resolved catalog to both actor routes.
+            if not runtime:resolve_catalog() then return false end
+            if self.assembly.mode ~= "static" and dynamic_index ~= runtime.index then
+                dynamic_index, dynamic_authors = runtime.index, author_candidates(self.store.index)
+            end
+            if dynamic_authors and #dynamic_authors > 0 and not runtime.catalog.author_by_id
+                and (next(runtime.index.valid) or runtime.api:catalog_available()) then
+                native_author_profiles(runtime.catalog, dynamic_authors)
+            end
+            return true
+        end
+        self.hunters:set_listener(function(generation)
+            if not self.closed and self.driver then self.driver:scene(generation) end
+            if self.expression_policy then self.expression_policy:scene() end
+            if self.personal_faces then self.personal_faces.job = nil end
+        end, function()
+            self.closed, self.ready = true, false
+            self.hunter_lookup:close()
+            local api = self.hunters.runtime.api
+            if api and api.close_hunter_lookup then api:close_hunter_lookup() end
+            if self.hooks then self.hooks.active = false end
+            if self.visibility then self.visibility:close() end
+            if self.compatibility then self.compatibility:close() end
+            if self.expression_policy then self.expression_policy:close() end
+            if self.driver then self.driver:scene(self.driver.generation + 1) end
+        end, function()
+            local value = self.store.value
+            self:refresh_personal_faces(value.face_matching and FaceRules.references(value.face_matching)
+                or value.general.face_sources)
+            if self.saved_outfits and uses_saved_outfits(self.store) and self.saved_outfits.live_role == nil then
+                self:arm_saved_outfits()
+            end
+            if runtime:queue_catalog_warmup() then self.hunters:wake() end
+        end)
+        local value = self.store.value
+        local matching = value.face_matching
+        self:configure_face_sources(matching and FaceRules.references(matching) or value.general.face_sources, matching)
+        App.configure_female_faces(self, matching ~= nil or value.general.female_face_pool)
+        if timing then timing:advance("hunter_hook_install_and_face_capture") end
+        self.hunters:install()
+        local assembly = self.assembly
+        local static_authors = author_candidates(assembly.index)
+        -- REFramework adds the autorun directory to Lua's search path only while
+        -- entering the script. Later catalog callbacks must use modules already loaded.
+        local inventory, early_catalog
+        if timing then timing:advance("static_tables_and_adapters") end
+        if assembly.mode == "static" and assembly.stage ~= "unavailable" then
+            inventory = m.StaticInventory or require("WildsMakeoverProject.StaticInventory")
+            early_catalog = m.EarlyArmorCatalog or require("WildsMakeoverProject.EarlyArmorCatalog")
+        end
+        local early_block, late_catalog_attempt, prepared_index = nil, {}, nil
+        local function prepare_static(late)
+            if not early_catalog or assembly.prepared or assembly.stage == "failed" then return false end
+            if not assembly.plan and runtime.index and runtime.index.pending then
+                assembly.reason = "waiting_for_saved_outfits"
+                return true
+            end
+            if prepared_index ~= runtime.index then
+                early_block, late_catalog_attempt, prepared_index = nil, {}, runtime.index
+                static_authors = author_candidates(assembly.index)
+            end
+            if timing and not late then timing:advance("resolve_catalog") end
+            assembly:prepare(function()
+                local reason = early_block
+                if not reason then
+                    local ok, early, detail, proof = pcall(early_catalog.resolve, runtime.index, env, assembly.api.early_catalog,
+                        static_authors)
+                    if ok and early then
+                        assembly.early_catalog = {source=detail, proof=proof}
+                        return early
+                    end
+                    reason = ok and detail or "early_catalog_read_failed:" .. tostring(early):sub(1, 180)
+                    early_block = reason
+                end
+                local settled = not (runtime.event_loading or runtime.wait_fade) and runtime.selection
+                    and runtime.selection.generation or nil
+                local late, waiting, registration = early_catalog.resolve_late(runtime.index, runtime.api, late_catalog_attempt,
+                    runtime.now(), settled)
+                if late and static_authors and #static_authors > 0 then
+                    if not next(runtime.index.valid) and not runtime.api:catalog_available() then
+                        return nil, "waiting_for_outfit_catalog"
+                    end
+                    native_author_profiles(late, static_authors)
+                end
+                assembly.early_catalog = {source=late and "late_native_after_early_block" or "not_ready",
+                    early_reason=reason, late_reason=waiting, registration=registration, profiles=late and #late.profiles or nil}
+                return late, waiting or reason
+            end, function() return inventory end, compatibility, self.options.static_publisher, runtime.state.appearance, timing, not late)
+            return not assembly.prepared and assembly.stage == "selected"
+        end
+        pending_static = prepare_static(false)
+        local next_static_check = 0
+        if timing then timing:advance("npc_metadata_and_hook_install") end
+        -- Resolve metadata once, before activating the creation-input hooks.
+        local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes)
+        assert(api, failure)
+        local expression = m.ExpressionNative.new(env.sdk, function() return reader:origin() end)
+        expression.now, expression.settings = self.hunters.runtime.now, self.store.value.performance
+        expression.view = m.ExpressionView.new(expression.view_projection, expression.head_position)
+        self.expression_policy = m.ExpressionPolicy.new(expression)
+        self.expression_policy:configure(self.store.value.performance,
+            self.store.value.general.enabled)
+        self.compatibility = m.Compatibility.new(env, { skeleton = self.skeleton,
+            expression_policy = self.expression_policy })
+        self.compatibility:configure(self.store.value.compatibility, self.store.value.general.enabled)
+        local native = m.NpcNative.new(env.sdk, api, reader, m.NpcBinding.new(env.sdk), m.NpcHumanSize.new(env.sdk),
+            self.hunters.runtime.state.appearance)
+        local visibility, visibility_error = m.NpcVisibilityRuntime.new({ sdk = env.sdk, api = api, native = native,
+            policy = m.NpcVisibility, adapter = m.NpcVisibilityNative, generation = 0, restore = false,
+            detached_hair = self.skeleton.detached_hair == true,
+            skin = NpcSkinTint.new(env.sdk, api.identity, Vector4f and Vector4f.new) })
+        self.visibility = visibility
+        if not visibility then self:error("npc_visibility", visibility_error) end
+        if visibility then visibility:configure_work_limit(8) end
+        self.service = m.NpcService.new({ native = native, hunters = self.hunters.runtime,
+            pool = self.hunters.pool, policy = m.NpcPolicy.new(self.hunters.pool), store = self.store,
+            nearby = m.Nearby, config_module = m.Config,
+            admission = function(npc) return self:configure_admission(npc, self.store.value.general) end,
+            configure = self.replacement and function(change) return self:configure("npc",change) end,
+            edit = self.replacement and function(ids,outfit,disabled)
+                return self.replacement:legacy_assign("npc",ids,outfit,nil,disabled)
+            end })
+        local clock = assert(self.hunters.runtime.now, "NPC work clock unavailable")
+        if visibility then visibility.clock = clock end
+        -- NpcDriver owns the input ticket and source reference until natural retirement.
+        self.driver = m.NpcDriver.new({ api = api, native = native, projection = m.NpcProjection, assembly = self.assembly,
+            types = m.NpcTypes, service = self.service, visibility = visibility, outfit_policy = compatibility,
+            owned_wyverian = env.package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") })
+        self.service.native = self.driver
+        self.driver.wake = function() self.hunters:wake() end
+        if visibility then visibility.wake = self.driver.wake end
+        self.hunters:set_work(function()
+            if self.closed then return false end
+            local api = self.hunters.runtime.api
+            if api and api.update_hunter_lookup then api:update_hunter_lookup() end
+            self.hunter_lookup:update()
+            local lookup_work = self.hunter_lookup:has_work()
+                or (api and api.hunter_lookup_has_work and api:hunter_lookup_has_work()) == true
+            local saved_work = self.saved_outfits_job and self:work_saved_outfits(runtime, clock())
+            if pending_static then
+                local now = clock()
+                if now >= next_static_check then
+                    pending_static = prepare_static(true)
+                    next_static_check = now + 0.25
+                    if timing and not pending_static then self:write_startup_receipt(timing, false, true) end
+                end
+            end
+            local visibility_work = visibility and visibility:has_work()
+            local personal_job = self.personal_faces and self.personal_faces.job
+            local catalog_work = runtime.catalog_warmup ~= nil
+            local prepare_catalog = catalog_work and not lookup_work and not pending_static
+            local personal_work
+            if personal_job or visibility_work then
+                local paused = runtime.event_loading or runtime.wait_fade or runtime.driver and runtime.driver.faulted
+                if personal_job then
+                    local now = clock()
+                    if now < personal_job.due then
+                        personal_work = true
+                    else
+                        prepare_catalog = false
+                        personal_work = self.personal_faces:work(now, not paused and not native:loading())
+                    end
+                end
+                if visibility_work then
+                    visibility:begin_work_frame()
+                    if not paused then
+                        local now = clock()
+                        if visibility:due(now) and not native:loading() then
+                            prepare_catalog = false
+                            local drained, failure = visibility:drain(true, now)
+                            if not drained then self:error("npc_visibility_work", failure) end
+                        end
+                    end
+                    visibility_work = visibility:has_work()
+                end
+            end
+            -- Waiting for a face or visibility retry leaves room for a catalog slice.
+            if prepare_catalog then catalog_work = runtime:work_catalog_warmup() end
+            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or saved_work
+        end)
+        self:watch_saved_outfits()
+        if pending_static then self.hunters:wake() end
+        local generation = self.hunters.scene_generation
+        if generation > self.driver.generation then self.driver:scene(generation) end
+        self.hooks = m.NpcHooks.new(env.sdk, env.thread, self.driver)
+        self.hooks:install()
+        if timing then timing:advance("menu_setup") end
+        self.menu = m.Menu.new(env.sdk)
+        self.ready, self.status = true, "ready"
+    end)
+    if not ok then
+        self.status = "initialization_failed"
+        self.hunter_lookup:close()
+        self:error("startup", err)
+        if self.hunters and self.hunters.close then pcall(self.hunters.close, self.hunters, "startup_failed") end
+        if self.compatibility then pcall(self.compatibility.close, self.compatibility) end
+        if self.expression_policy then pcall(self.expression_policy.close, self.expression_policy) end
+        if timing then timing:advance(nil, nil, "installation_failed") end
+    end
+    self:write_startup_receipt(timing, ok and pending_static)
+    env.re.on_draw_ui(function()
+        local drawn, failure = pcall(self.draw, self)
+        if not drawn then self:error("ui", failure) end
+    end)
+    return self.ready, self.last_error
+end
+
+function Main:write_startup_receipt(timing, waiting, late)
+    local native = self.env.WMPStaticSession
+    local keep_initial = self.active_npc_mode == "static" and native and type(native.startup_timing) == "function"
+        and type(native.startup_clock_us) ~= "function"
+    local next_stage = waiting and "waiting_for_late_catalog" or nil
+    if self.options.startup_receipt ~= false and not keep_initial then
+        if timing then timing:advance(late and "late_startup_receipt_snapshot" or "startup_receipt_snapshot") end
+        local value = self:snapshot(false, true)
+        if timing then timing:advance(late and "late_startup_receipt_dump" or "startup_receipt_dump") end
+        local ok, failure = pcall(self.env.json.dump_file, "WildsMakeoverProject/Startup.json", value)
+        if not ok or failure == false then self:error("startup_receipt", ok and "write_failed" or failure) end
+        if timing then timing:advance(next_stage, nil, (not ok or failure == false) and "write_failed" or "written") end
+    elseif timing then timing:advance(next_stage) end
+    if timing then timing:save() end
+end
+
+function Main:startup_timing_report()
+    if self.startup_timing then return self.startup_timing.data end
+    local native = self.active_npc_mode == "static" and self.env.WMPStaticSession
+    if not native or type(native.startup_timing) ~= "function" then return nil end
+    local ok, bytes = pcall(native.startup_timing)
+    if ok and type(bytes) == "string" then
+        local decoded, value = pcall(self.env.json.load_string, bytes)
+        if decoded and type(value) == "table" and value.schema == "wmp.startup-timing.v1" then return value end
+    end
+end
+
+local function visibility_predicate_report(full)
+    if not full then return nil end
+    local native = rawget(_G, "wmp_visibility_predicate_v1")
+    if type(native) ~= "table" or native.schema ~= "wmp.visibility_predicate.v1"
+        or type(native.snapshot) ~= "function" then return { available = false } end
+    local ok, value = pcall(native.snapshot)
+    if ok and type(value) == "table" then return value end
+    return { available = false, reason = "native_report_unavailable" }
+end
+
+function Main:snapshot(full, startup)
+    local state = self.store and self:skeleton_state()
+    return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
+        npc = self.driver and self.driver:report() or nil,
+        npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
+        outfit_source = self.saved_outfits and {active=self.store.outfit_source,
+            selected=self.store.value.outfit_source, saved_status=self.saved_outfits.status,
+            cached_at_start=self.saved_outfits.cached_at_start,
+            saved_role=self.saved_outfits.snapshot and self.saved_outfits.snapshot.role,
+            saved_count=self.saved_outfits.snapshot and #self.saved_outfits.snapshot.rows} or nil,
+        personal_face_cache = self.personal_faces and self.personal_faces:report(self.assembly.personal_face_initial)
+            or self.assembly and self.assembly.personal_face_initial,
+        npc_configuration = full and self.service and { application = self.active_npc_mode == "static" and "next_game_process" or "next_natural_load",
+            saved = copy(self.store.value.npc), pending = copy(self.service.pending),
+            pending_revisions = copy(self.service.pending_revisions), revision = self.service.policy.revision } or nil,
+        visibility = self.visibility and self.visibility:snapshot(full) or { available = false },
+        visibility_predicate = visibility_predicate_report(full),
+        hunters = self.hunters and self.hunters:snapshot() or nil,
+        npc_skeleton = { available = false, reason = "simple_load" },
+        npc_compatibility = self.hunters and self.hunters.pool.compatibility_provider
+            and self.hunters.pool.compatibility_provider:snapshot() or nil,
+        model_lifetime = { available = false, reason = "simple_load" },
+        skeleton = self.skeleton and self.skeleton.response or nil, errors = self.errors,
+        compatibility = self.compatibility and self.compatibility:snapshot(full == true) or nil,
+        expression_policy = self.expression_policy and self.expression_policy:snapshot() or nil,
+        performance_configuration = self.performance_configuration,
+        startup_timing = (full or startup) and self:startup_timing_report() or nil,
+        replacement_migration = self.migration,
+        skeleton_configuration = state and { desired = copy(state.desired), confirmed = copy(state.confirmed),
+            pending = state.pending, confirmed_current = not state.pending, applying = state.applying,
+            last_error = state.last_error, application = "next_natural_load" } or nil }
+end
+
+function Main:report()
+    if self.closed then return false, "closed" end
+    local value = self:snapshot(true)
+    local skeleton_ok, skeleton_reason = true, nil
+    if self.skeleton then
+        local called, response, reason = pcall(self.skeleton.request, self.skeleton, "report")
+        skeleton_ok = called and type(response) == "table" and response.ok == true
+        skeleton_reason = not called and failure_text(response) or reason
+            or type(response) == "table" and response.reason or "skeleton_report_failed"
+        value.skeleton = called and type(response) == "table" and response or { ok = false, reason = skeleton_reason }
+    end
+    local hunters_ok, hunters_reason = true, nil
+    if self.hunters then
+        local called, result, reason = pcall(self.hunters.report, self.hunters)
+        hunters_ok = called and result == true
+        hunters_reason = reason
+        if not called then hunters_reason = failure_text(result) end
+    end
+    local ok, result = pcall(self.env.json.dump_file, "WildsMakeoverProject/Report.json", value)
+    if not ok or result == false then return false, "aggregate_report_write_failed" end
+    if not hunters_ok then return false, hunters_reason or "hunters_report_write_failed" end
+    if not skeleton_ok then return false, skeleton_reason end
+    return true
+end
+
+function Main:inspect_actor(spec)
+    return ActorEvidence.read(self, spec)
+end
+
+function Main:draw()
+    if self.closed and self.status ~= "initialization_failed" then return end
+    if not self.menu then self.menu = self.modules.Menu.new(self.env.sdk) end
+    self.menu:draw(self.env.imgui, self)
+end
+
+function Main.start(env, options, entry_us)
+    env = env or _G
+    assert(rawget(env, "WildsMakeoverProject") == nil, "WildsMakeoverProject already loaded")
+    local self = Main.new(env, options)
+    env.WildsMakeoverProject = {
+        version = Main.VERSION,
+        snapshot = function() return self:snapshot() end,
+        report = function() return self:report() end,
+        inspect_actor = function(spec) return self:inspect_actor(spec) end,
+        search = function()
+            if not self.ready or self.closed then return nil, "not_ready" end
+            local ok, err = self.service:search()
+            return ok and self.service.rows or nil, err
+        end,
+        assign = function(id, outfit)
+            if not self.ready or self.closed then return false, "not_ready" end
+            return self.service:assign(id, outfit)
+        end,
+        assign_many = function(ids, outfit)
+            if not self.ready or self.closed then return false, "not_ready" end
+            return self.service:assign_many(ids, outfit)
+        end,
+        configure = function(section, settings) return self:configure(section, settings) end,
+        hunter_lookup = self.hunter_lookup,
+        search_hunter = function(id) return self:search_hunter(id) end,
+        hunter_search_status = function() return self:hunter_search_status() end,
+        assign_hunter = function(id, outfit, name) return self:assign_hunter(id, outfit, name) end,
+        assign_hunters = function(ids, outfit, names) return self:assign_hunters(ids, outfit, names) end,
+        configure_npc = function(settings)
+            if not self.ready or self.closed then return false, "not_ready" end
+            return self:configure("npc", settings)
+        end,
+        configure_skeleton = function(settings)
+            if not self.ready or self.closed then return false, "not_ready" end
+            return self:configure_skeleton(settings)
+        end,
+        retry_skeleton = function()
+            if not self.ready or self.closed then return false, "not_ready" end
+            return self:retry_skeleton()
+        end,
+    }
+    self:install(entry_us)
+    return self
+end
+
+return Main
