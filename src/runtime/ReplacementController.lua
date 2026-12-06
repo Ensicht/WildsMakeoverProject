@@ -85,22 +85,6 @@ function Controller:edit(action, kind, role_scope, role_ids, outfit_scope, outfi
     return self:save_rules(value, kind, role_scope == "one" and role_ids or nil, names)
 end
 
--- 编辑已保存的候选列表时按当前勾选覆盖。普通「添加排除」仍累加。
-function Controller:edit_saved_rule(record, outfit_scope, outfit_ids)
-    local value, reason = self.store.value.replacement
-    local target = record.target
-    local ids = target.id and {target.id}
-    if outfit_scope == "list" then
-        value, reason = Rules.remove(value,{[Rules.key(record)]=true})
-        if not value then return false, reason end
-    end
-    if outfit_scope == "all" or #outfit_ids ~= 0 then
-        value, reason = Rules.edit(value,record.action,target.kind,target.scope,ids,outfit_scope,outfit_ids)
-        if not value or reason == "assignments_only" then return false, reason end
-    end
-    return self:save_rules(value,target.kind,ids)
-end
-
 function Controller:remove(removals)
     local value, reason = Rules.remove(self.store.value.replacement, removals)
     if not value then return false, reason end

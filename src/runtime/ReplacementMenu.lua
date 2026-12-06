@@ -28,7 +28,7 @@ local words = {
         akuma="豪鬼", elder="长耳智者", clerk="大集会所无名柜员", songstress="龙人歌姬",
         exception="含个人指定例外", blocked="无可用候选", all_suits="全部套装", skipped="不接管",
         outfit_count="%d 套", unavailable="当前不可用",
-        edit_hint="双击「指定」「排除」或「不接管」载入上方编辑表。",
+        prefill_hint="双击「指定」「排除」或「不接管」，在上方选中对应角色和套装。",
         replacement_mode="替换方式",
         assigned_only="仅按指定",
         random_mode="抽选时机", static_timing_note="（对静态方案 NPC 无效）", session="本次启动固定", encounter="每次相遇随机" },
@@ -51,7 +51,7 @@ local words = {
         akuma="Akuma", elder="Allhearken", clerk="Unnamed Grand Hub clerk", songstress="Wyverian songstress",
         exception="Includes a personal exception", blocked="No eligible candidate", all_suits="All outfits", skipped="Not managed",
         outfit_count="%d outfits", unavailable="Unavailable",
-        edit_hint="Double-click Assign, Exclude or Not managed to load the editor above.",
+        prefill_hint="Double-click Assign, Exclude or Not managed to select its characters and outfits above.",
         replacement_mode="Category Mode",
         assigned_only="Assignments only",
         random_mode="Draw Timing", static_timing_note="(Does not apply to NPCs in static mode.)", session="Fixed for this session", encounter="Random each encounter" },
@@ -100,7 +100,7 @@ end
 
 function Panel:nearby(main)
     self.roles:clear()
-    self.source, self.lookup, self.override, self.edit_record = "distance", nil, nil, nil
+    self.source, self.lookup, self.override, self.prefilled_role = "distance", nil, nil, nil
     if self.kind == "npc" then
         local ok, reason = App.search_npcs(main)
         self.npc_rows = ok and App.npc_rows(main) or empty
@@ -116,7 +116,7 @@ end
 local function reset_roles(panel, kind)
     panel.kind = kind
     panel.roles:clear()
-    panel.override, panel.lookup, panel.id_active, panel.edit_record = nil, nil, false, nil
+    panel.override, panel.lookup, panel.id_active, panel.prefilled_role = nil, nil, false, nil
     panel.source = kind == "hunter" and "distance" or "common"
     panel.hunters, panel.hunter_generation = empty, nil
 end
@@ -146,7 +146,7 @@ end
 function Panel:query_hunter(main)
     if self.hunter_id == "" or self.kind ~= "hunter" then return true, "unchanged" end
     self.roles:clear()
-    self.lookup, self.override, self.source, self.edit_record = nil, nil, "lookup", nil
+    self.lookup, self.override, self.source, self.prefilled_role = nil, nil, "lookup", nil
     local ok, reason = main:search_hunter(self.hunter_id)
     if ok then self.lookup = {serial=App.hunter_lookup_view(main).serial,id=self.hunter_id} end
     return ok, reason
@@ -164,10 +164,12 @@ function Panel:role_rows(main, t)
         if source ~= App.npc_rows(main) then source = empty end
     elseif self.hunter_generation == App.hunter_generation(main) then source = self.hunters end
     source = source or empty
-    if self.role_source == source and self.role_language == t and self.role_kind == self.kind then return end
-    self.role_source, self.role_language, self.role_kind = source, t, self.kind
+    local prefilled = self.prefilled_role
+    if self.role_source == source and self.role_language == t and self.role_kind == self.kind
+        and self.role_prefill == prefilled then return end
+    self.role_source, self.role_language, self.role_kind, self.role_prefill = source, t, self.kind, prefilled
     local rows, seen = {}, {}
-    for _, row in ipairs(source) do
+    local function add(row)
         local raw = type(row) == "string" and row or row.npc_id or row.hunter_id
         local key = self.role_id and self:role_id(raw, type(row) == "table" and row) or Rules.target_id(self.kind, raw)
         if key and not seen[key] then
@@ -181,18 +183,20 @@ function Panel:role_rows(main, t)
             seen[key] = true
         end
     end
+    for _, row in ipairs(source) do add(row) end
+    -- 角色不在当前候选表时补一行，已有的角色列表继续可选。
+    if prefilled then add(prefilled) end
     self.roles:rows(rows)
 end
 
 function Panel:outfit_rows(main, language, t)
     local raw = App.catalog_view(main)
     local weights = App.settings_view(main).replacement.weights
-    local edited = self:active_edit()
-    local saved_ids = edited and edited.outfits.ids
+    local saved_ids = self.prefilled_outfits
     if self.outfit_source == raw and self.outfit_weights == weights and self.outfit_language == language
-        and self.outfit_edit_ids == saved_ids then return end
+        and self.outfit_prefill == saved_ids then return end
     self.outfit_source, self.outfit_weights, self.outfit_language = raw, weights, language
-    self.outfit_edit_ids = saved_ids
+    self.outfit_prefill = saved_ids
     local rows, ids, by_id = {}, {}, {}
     local display = raw and #raw > 0 and self.display:rows(raw, language) or empty
     for _, source in ipairs(display) do
@@ -206,7 +210,7 @@ function Panel:outfit_rows(main, language, t)
             rows[#rows+1], ids[#ids+1], by_id[id] = row, id, row
         end
     end
-    -- 已卸载的套装继续留在本次编辑中，用户仍能逐项解除原规则。
+    -- 规则包含已卸载的套装时，上方候选表也能按编号选中它。
     for _, id in ipairs(saved_ids or empty) do
         if not by_id[id] then
             rows[#rows+1] = {id=id,name=id,cells={t.unavailable,id,id,"—"},search=id:lower()}
@@ -330,9 +334,9 @@ function Panel:rule_rows(main, t)
                         add_status(statuses,status)
                     end
                 end
-                -- 不接管仍是独立配置项，双击状态列可单独编辑。
+                -- 不接管有自己的全套装选区，双击状态列时回填这一项。
                 if records.skip then add_status(statuses,t.skipped) end
-                details[1] = t.edit_hint
+                details[1] = t.prefill_hint
             end
             local status = table.concat(statuses," · ")
             local search = {label,status}
@@ -392,58 +396,47 @@ function Panel:rule_rows(main, t)
     self.rules:rows(rows,true)
 end
 
-function Panel:active_edit()
-    local record = self.edit_record
-    if not record then return end
-    local target, roles = record.target, self.roles
-    local same = target.id and not roles.all and roles.selection:count() == 1 and roles.selection.selected[target.id]
-        or not target.id and roles.all
-    if not same then self.edit_record = nil; return end
-    return record
+local function preselect(box, ids)
+    local first
+    for _, id in ipairs(ids) do
+        local index = box.selection.index[id]
+        if index then
+            box.selection:click(id,true)
+            first = first and math.min(first,index) or index
+        end
+    end
+    if first then box:set_page(math.ceil(first / Table.ROWS)) end
 end
 
-function Panel:cancel_edit()
-    self.edit_record = nil
-    self.roles:clear()
-    self.outfits:clear()
-end
-
-function Panel:edit_assignment(main, t, row, column)
-    if row.external then return true, "unchanged" end
+function Panel:select_rule(main, t, row, column)
+    if row.external then return end
     local records = row.records
     local record
     if column == 2 then record = records.assign
     elseif column == 3 then record = records.exclude or records.skip
     elseif column == 4 and records.skip then record = records.skip
     else record = records.assign or records.exclude or records.skip end
-    if not record then return true, "unchanged" end
+    if not record then return end
+
     local target, id = record.target, record.target.id
-    self:set_category(main,target.kind == "both" and self.kind or target.kind,false)
-    self.source, self.lookup, self.override = "edit", nil,
-        id and {target.kind == "npc" and {npc_id=id} or {hunter_id=id,name=App.settings_view(main).hunters.names[id]}} or empty
+    if target.kind ~= "both" then self:set_category(main,target.kind,false) end
+    self.prefilled_role = id and (target.kind == "npc" and {npc_id=id}
+        or {hunter_id=id,name=App.settings_view(main).hunters.names[id]})
     self.roles:clear()
     self.roles:search("")
     self:role_rows(main,t)
-    if id then self.roles.selection:click(id) else self.roles:scope() end
-    self.edit_record = record
+    if id then preselect(self.roles,{id}) else self.roles:scope() end
+
+    self.prefilled_outfits = record.outfits.ids
     self.outfits:clear()
     self.outfits:search("")
     self:outfit_rows(main,self.outfit_language or (t == words.en and "en" or "zh"),t)
-    if record.outfits.scope == "all" then self.outfits:scope()
-    else
-        for _, outfit in ipairs(record.outfits.ids) do self.outfits.selection:click(outfit,true) end
-    end
-    return true, "unchanged"
+    if self.prefilled_outfits then preselect(self.outfits,self.prefilled_outfits)
+    else self.outfits:scope() end
 end
 
 function Panel:submit(main, action, both)
     local roles, suits = self.roles, self.outfits
-    local edited = not both and self:active_edit()
-    if edited and edited.action == action then
-        local ok, reason, effect = App.edit_saved_replacement(main,edited,suits.all and "all" or "list",suits.selection:ids())
-        if ok then self.edit_record = nil end
-        return ok, reason, effect
-    end
     local names
     if not roles.all and self.kind == "hunter" then
         names = {}
@@ -466,10 +459,7 @@ function Panel:remove(main)
     end
     if not next(removals) then return true, "unchanged" end
     local ok, reason = App.remove_replacement(main, removals)
-    if ok and reason ~= "unchanged" then
-        self.rules.selection:clear()
-        if self.edit_record and removals[Rules.key(self.edit_record)] then self:cancel_edit() end
-    end
+    if ok and reason ~= "unchanged" then self.rules.selection:clear() end
     return ok, reason
 end
 
