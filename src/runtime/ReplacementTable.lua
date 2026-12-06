@@ -279,7 +279,8 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
         local double = visible and on_edit and imgui.is_mouse_double_clicked(0)
         local ctrl, shift
         if click then ctrl, shift = modifiers(imgui) end
-        local offset, edit = (self.page - 1) * Table.ROWS
+        local offset = (self.page - 1) * Table.ROWS
+        local edit, edit_column
         for i = 1, count do
             local row = rows[offset+i]
             imgui.table_next_row(0, row_height)
@@ -310,7 +311,7 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
                     if row.enabled and not active then imgui.end_disabled() end
                     if imgui.is_item_hovered() then
                         if active then
-                            if double and not ctrl and not shift then edit = row
+                            if double and not ctrl and not shift then edit, edit_column = row, col
                             elseif click then select(ctrl, shift) end
                         end
                         if row.detail then imgui.set_tooltip(row.detail)
@@ -325,7 +326,7 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
             end
         end
         imgui.end_table()
-        if edit then on_edit(edit) end
+        if edit then on_edit(edit, edit_column) end
     end
     imgui.pop_style_var(3)
 end

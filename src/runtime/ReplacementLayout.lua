@@ -15,6 +15,8 @@ local copy = {
         count = "已选 %d 项", record_count = "%d 项", role_count = "%s等%d位", outfit_count = "%s等%d套",
         weight = "随机权重",
         remove = "移除所选规则", clear = "退出全部",
+        save_assign = "保存指定", save_exclude = "保存排除", cancel_edit = "退出编辑",
+        editing = "编辑%s · %s", empty_edit = "空列表",
         summary = "%s · %s", remove_count = "已选 %d 条规则", remove_hint = "未选中规则",
     },
     en = {
@@ -28,6 +30,8 @@ local copy = {
         count = "%d selected", record_count = "%d entries", role_count = "%s and %d total", outfit_count = "%s and %d total",
         weight = "Random Weight",
         remove = "Remove selected rules", clear = "Leave entire category",
+        save_assign = "Save assignment", save_exclude = "Save exclusion", cancel_edit = "Leave editor",
+        editing = "Edit %s · %s", empty_edit = "Empty list",
         summary = "%s · %s", remove_count = "%d rules selected", remove_hint = "No rules selected",
     },
 }
@@ -306,8 +310,10 @@ local function actions(imgui, Table, p, main, t, u, left, right, result)
     local original = face and p.original
     local can_assign = have_role and (p.outfits.selection:count() > 0 or original and p:can_keep_original(main))
     local can_exclude = have_role and have_outfit and not original
-    local role = summary(p.roles,t["scope_" .. (face and "both" or p.kind)],u.choose_role,u,false)
-    local outfit = original and t.original or summary(p.outfits,t.all_suits,u.choose_outfit,u,not face)
+    local edit = not face and p:active_edit()
+    local owner = face and "both" or edit and edit.target.kind or p.kind
+    local role = summary(p.roles,t["scope_" .. owner],u.choose_role,u,false)
+    local outfit = original and t.original or summary(p.outfits,t.all_suits,edit and u.empty_edit or u.choose_outfit,u,not face)
     local pending = have_role or have_outfit or original
     local assign = original and t.keep_original or u.add_assign
     local selection = pending and u.summary:format(role,outfit) or u.choose
@@ -315,6 +321,12 @@ local function actions(imgui, Table, p, main, t, u, left, right, result)
     local exclude = u.add_exclude
     if p.outfits.all then
         exclude = p.roles.all and t.assigned_only or u.exclude_all
+    end
+    if edit then
+        selection = u.editing:format(t[edit.action],selection)
+        can_assign = edit.action == "assign" and not p.outfits.all
+        can_exclude = edit.action == "exclude" and not (p.outfits.all and edit.target.scope == "all")
+        assign, exclude = u.save_assign,u.save_exclude
     end
     local count = p.rules.selection:count()
     local removal = count > 0 and u.remove_count:format(count) or u.remove_hint
@@ -324,7 +336,8 @@ local function actions(imgui, Table, p, main, t, u, left, right, result)
     end
     local other_scope = not face and u.other_scope .. " ▾"
     local group_width = button_width(assign)+button_width(exclude)+8
-    if p.roles.all and not face then group_width = group_width+button_width(other_scope)+8 end
+    if edit then group_width = group_width+button_width(u.cancel_edit)+8
+    elseif p.roles.all and not face then group_width = group_width+button_width(other_scope)+8 end
 
     local left_x = imgui.get_cursor_pos().x
     imgui.push_style_var(11,Vector2f.new(12,6)) -- FramePadding
@@ -347,7 +360,9 @@ local function actions(imgui, Table, p, main, t, u, left, right, result)
         local feedback = p.roles.all and p.outfits.all and "rule_settings_saved" or "rules_saved"
         result(feedback,p:submit(main,"exclude"))
     end
-    if p.roles.all and not face then
+    if edit then
+        if rule_button(u.cancel_edit,"WMPCancelRuleEdit",true) then p:cancel_edit() end
+    elseif p.roles.all and not face then
         if rule_button(other_scope,"WMPExcludeScope",can_exclude,t.cross) then
             imgui.open_popup("WMPBothCategories")
         end
@@ -545,8 +560,11 @@ function Layout.draw(imgui, p, main, language, t, Table, Rules, limits, result, 
         table_controls(imgui,Table,p.outfits,t,key .. "Outfits",font,second,nil,not face and u.clear,p.original)
     end
     local function role_list()
+        local edit = not face and p:active_edit()
+        local overlay = edit and edit.target.kind == "both" and t.scope_both
+            or t["all_" .. (face and "both" or p.kind)]
         render_table(imgui,p.roles,t,key .. "Roles",{t.name,t.id,t.distance},{7,9,4},
-            t["all_" .. (face and "both" or p.kind)],nil,first,font)
+            overlay,nil,first,font)
         pager(imgui,p.roles,t,key .. "Roles",font,first)
     end
     local function outfit_list()
@@ -597,8 +615,9 @@ function Layout.draw(imgui, p, main, language, t, Table, Rules, limits, result, 
     title(imgui,u.rules,u.record_count:format(#p.all_rules),font,available)
     if not face then assignment_notice(imgui,p.kind,main,labels,t) end
     draw_rule_filters(imgui,Table,p,main,language,t,labels,key .. "Rules",available,font)
-    render_table(imgui,p.rules,t,key .. "Rules",{t.target,t.action,t.members,t.state},limits.rules,nil,
-        function(rule) notify(false,p:edit_assignment(main,t,rule)) end,available,font)
+    local columns = face and {t.target,t.action,t.members,t.state} or {t.target,t.assign,t.exclude,t.state}
+    render_table(imgui,p.rules,t,key .. "Rules",columns,limits.rules,nil,
+        function(rule,column) notify(false,p:edit_assignment(main,t,rule,column)) end,available,font)
     pager(imgui,p.rules,t,key .. "Rules",font,available)
     Text.wrap(imgui, u.rule_hint)
     if face then

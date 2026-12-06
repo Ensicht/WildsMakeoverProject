@@ -27,6 +27,8 @@ local words = {
         previous="上一页", next_page="下一页", pending="查询中", not_found="未找到猎人",
         akuma="豪鬼", elder="长耳智者", clerk="大集会所无名柜员", songstress="龙人歌姬",
         exception="含个人指定例外", blocked="无可用候选", all_suits="全部套装", skipped="不接管",
+        outfit_count="%d 套", unavailable="当前不可用",
+        edit_hint="双击「指定」「排除」或「不接管」载入上方编辑表。",
         replacement_mode="替换方式",
         assigned_only="仅按指定",
         random_mode="抽选时机", static_timing_note="（对静态方案 NPC 无效）", session="本次启动固定", encounter="每次相遇随机" },
@@ -48,6 +50,8 @@ local words = {
         previous="Previous page", next_page="Next page", pending="Searching", not_found="Hunter not found",
         akuma="Akuma", elder="Allhearken", clerk="Unnamed Grand Hub clerk", songstress="Wyverian songstress",
         exception="Includes a personal exception", blocked="No eligible candidate", all_suits="All outfits", skipped="Not managed",
+        outfit_count="%d outfits", unavailable="Unavailable",
+        edit_hint="Double-click Assign, Exclude or Not managed to load the editor above.",
         replacement_mode="Category Mode",
         assigned_only="Assignments only",
         random_mode="Draw Timing", static_timing_note="(Does not apply to NPCs in static mode.)", session="Fixed for this session", encounter="Random each encounter" },
@@ -63,7 +67,7 @@ local common_ids = {"NPC102_00_001", "NPC101_00_004", "NPC102_00_010", "NPC101_0
     "NPC112_01_002", "NPC112_00_040", "NPC111_01_003", "NPC112_01_040", "NPC201_00_035",
     "NPC202_01_018", "NPC221_01_008", "NPC101_50_024", "NPC202_14_002"}
 local common_names = {NPC112_01_040="clerk", NPC202_01_018="songstress", NPC101_50_024="akuma", NPC202_14_002="elder"}
-local limits = { role={12,12,6}, outfit={12,13,11,5}, rules={14,6,16,10} }
+local limits = { role={12,12,6}, outfit={12,13,11,5}, rules={14,11,12,10} }
 
 local function line(value)
     return type(value) == "string" and value ~= "" and value:gsub("[%c]", " ") or nil
@@ -96,7 +100,7 @@ end
 
 function Panel:nearby(main)
     self.roles:clear()
-    self.source, self.lookup, self.override = "distance", nil, nil
+    self.source, self.lookup, self.override, self.edit_record = "distance", nil, nil, nil
     if self.kind == "npc" then
         local ok, reason = App.search_npcs(main)
         self.npc_rows = ok and App.npc_rows(main) or empty
@@ -112,7 +116,7 @@ end
 local function reset_roles(panel, kind)
     panel.kind = kind
     panel.roles:clear()
-    panel.override, panel.lookup, panel.id_active = nil, nil, false
+    panel.override, panel.lookup, panel.id_active, panel.edit_record = nil, nil, false, nil
     panel.source = kind == "hunter" and "distance" or "common"
     panel.hunters, panel.hunter_generation = empty, nil
 end
@@ -142,7 +146,7 @@ end
 function Panel:query_hunter(main)
     if self.hunter_id == "" or self.kind ~= "hunter" then return true, "unchanged" end
     self.roles:clear()
-    self.lookup, self.override, self.source = nil, nil, "lookup"
+    self.lookup, self.override, self.source, self.edit_record = nil, nil, "lookup", nil
     local ok, reason = main:search_hunter(self.hunter_id)
     if ok then self.lookup = {serial=App.hunter_lookup_view(main).serial,id=self.hunter_id} end
     return ok, reason
@@ -180,11 +184,15 @@ function Panel:role_rows(main, t)
     self.roles:rows(rows)
 end
 
-function Panel:outfit_rows(main, language)
+function Panel:outfit_rows(main, language, t)
     local raw = App.catalog_view(main)
     local weights = App.settings_view(main).replacement.weights
-    if self.outfit_source == raw and self.outfit_weights == weights and self.outfit_language == language then return end
+    local edited = self:active_edit()
+    local saved_ids = edited and edited.outfits.ids
+    if self.outfit_source == raw and self.outfit_weights == weights and self.outfit_language == language
+        and self.outfit_edit_ids == saved_ids then return end
     self.outfit_source, self.outfit_weights, self.outfit_language = raw, weights, language
+    self.outfit_edit_ids = saved_ids
     local rows, ids, by_id = {}, {}, {}
     local display = raw and #raw > 0 and self.display:rows(raw, language) or empty
     for _, source in ipairs(display) do
@@ -196,6 +204,12 @@ function Panel:outfit_rows(main, language)
             local row = {id=id,name=name,cells={chest,name,id,weight_text},sort={[4]=weight},
                 search=(name .. " " .. chest .. " " .. id .. " " .. weight_text):lower()}
             rows[#rows+1], ids[#ids+1], by_id[id] = row, id, row
+        end
+    end
+    -- 已卸载的套装继续留在本次编辑中，用户仍能逐项解除原规则。
+    for _, id in ipairs(saved_ids or empty) do
+        if not by_id[id] then
+            rows[#rows+1] = {id=id,name=id,cells={t.unavailable,id,id,"—"},search=id:lower()}
         end
     end
     self.catalog_ids, self.outfit_by_id = ids, by_id
@@ -234,10 +248,38 @@ end
 local function matches_filter(filters, row)
     local source, action, kind = filters.source, filters.action, filters.kind
     if next(source) and not source[row.origin] then return false end
-    local record = row.record
-    if next(action) and not (record and action[record.action]) then return false end
-    if not next(kind) then return true end
-    return record and (record.target.kind == "both" or kind[record.target.kind])
+    local records = row.records or empty
+    if next(action) and not (action.assign and records.assign or action.exclude and (records.exclude or records.skip)) then
+        return false
+    end
+    return not next(kind) or row.target and (row.target.kind == "both" or kind[row.target.kind])
+end
+
+local function add_status(statuses, status)
+    if status == "" then return end
+    for _, known in ipairs(statuses) do if known == status then return end end
+    statuses[#statuses+1] = status
+end
+
+local function outfit_summary(record, by_id, t, search)
+    if not record then return "—" end
+    local ids = record.outfits.ids
+    if not ids then
+        search[#search+1] = t.all_suits
+        return t.all_suits
+    end
+    local first
+    for _, id in ipairs(ids) do
+        local outfit = by_id[id]
+        local name = outfit and outfit.name or id
+        search[#search+1], search[#search+2] = name, id
+        first = first or name
+    end
+    return #ids > 1 and t.outfit_count:format(#ids) or first
+end
+
+local function record_slot(record)
+    return record.outfits.scope == "all" and "skip" or record.action
 end
 
 function Panel:rule_rows(main, t)
@@ -249,91 +291,91 @@ function Panel:rule_rows(main, t)
         or self.rule_names ~= names or self.rule_weights ~= weights then
         self.rule_source, self.rule_catalog, self.rule_language = source, self.outfit_by_id, t
         self.rule_names, self.rule_weights, self.rule_external = names, weights, external
-        local rows = {}
-        local function append(record, key, own, target_label, ids, status, one, entry)
-            local action = t[record.action]
-            local details = {target_label .. " / " .. action}
-            local prefixes, parts = {}, {target_label, action, status}
-            if not ids then
-                prefixes[1], parts[#parts+1] = t.all_suits, t.all_suits
-                details[#details+1] = t.all_suits
-            else
-                for _, id in ipairs(ids) do
-                    local outfit = self.outfit_by_id[id]
-                    local label = outfit and outfit.name or id
-                    prefixes[#prefixes+1] = label
-                    parts[#parts+1], parts[#parts+2] = label, id
-                    details[#details+1] = (label ~= id and label .. " | " or "") .. id
-                end
+        local rows, groups = {}, {}
+        local function append(key, target, records, entry)
+            local label = t["scope_" .. target.kind]
+            if target.id then
+                local name = target.kind == "npc" and name_of(main,target.id,t) or line(names[target.id]) or target.id
+                label = t[target.kind] .. ": " .. name .. (name ~= target.id and " (" .. target.id .. ")" or "")
             end
+            local statuses, details = {}, {}
             if entry then
-                details[#details+1] = t.file .. ": " .. entry.source
-                parts[#parts+1] = entry.source
-                details[#details+1] = t.read_only
+                label = t.external .. " · " .. label
+                local state = t.external_states[entry.status]
+                if entry.status == "active" and records.assign and Rules.state_rank(target) == 0 then
+                    local eligibility = self:rule_status(main,records.assign,t)
+                    if eligibility ~= "" then state = eligibility end
+                end
+                if entry.conflicts then state = state .. " · " .. t.state_conflict end
+                statuses[1] = state .. " · " .. entry.source
+                details[1], details[2] = t.file .. ": " .. entry.source, t.read_only
                 for _, field in ipairs({"native_id", "visual", "original_body"}) do
-                    if own[field] then
-                        details[#details+1] = t.selectors[field] .. " " .. own[field]
-                        parts[#parts+1] = own[field]
+                    if target[field] then
+                        details[#details+1] = t.selectors[field] .. " " .. target[field]
+                        local name = field == "visual" and target.visual:match("([^/]+)%.user%.3$") or target[field]
+                        label = label .. " · " .. name
                     end
                 end
                 if entry.winner then details[#details+1] = t.external_states.overridden .. ": " .. entry.winner end
                 for _, clash in ipairs(entry.conflicts or empty) do
                     details[#details+1] = t.state_conflict .. " · " .. clash.source .. " · " .. t.state_winner .. " " .. clash.winner
-                    parts[#parts+1] = clash.source
                 end
-            end
-            if status ~= "" then details[#details+1] = status end
-            local summary = prefixes[1] .. (#prefixes > 1 and " +" .. (#prefixes-1) or "")
-            rows[#rows+1] = {id=key .. (one and ":" .. one or ""),rule_key=key,only=one,record=record,
-                global=own.scope == "all", external=entry ~= nil, selectable=entry == nil,
-                origin=entry and "external" or (own.scope == "all" and "global" or "personal"),
-                cells={target_label,action,summary,status},
-                search=table.concat(parts," "):lower(),detail=table.concat(details,"\n")}
-        end
-        local function add_record(record, entry)
-            local own, ids = record.target, record.outfits.ids
-            local category = t[own.kind]
-            local label = own.scope == "all" and t["scope_"..own.kind] or category
-            if own.id then
-                local name = own.kind == "npc" and name_of(main,own.id,t) or line(names[own.id]) or own.id
-                label = category .. ": " .. name .. (name ~= own.id and " (" .. own.id .. ")" or "")
-            end
-            local key, status
-            if entry then
-                key = "external:" .. entry.source
-                label = t.external .. " · " .. label
-                if own.native_id then label = label .. " · " .. own.native_id end
-                if own.visual then label = label .. " · " .. own.visual:match("([^/]+)%.user%.3$") end
-                if own.original_body then label = label .. " · " .. own.original_body end
-                status = t.external_states[entry.status]
-                if entry.status == "active" and record.action == "assign" and Rules.state_rank(own) == 0 then
-                    local eligibility = self:rule_status(main,record,t)
-                    if eligibility ~= "" then status = eligibility end
-                end
-                if entry.conflicts then status = status .. " · " .. t.state_conflict end
-                status = status .. " · " .. entry.source
             else
-                key = Rules.key(record)
-                local scope = App.replacement_index(main)[own.kind]
-                status = scope and Rules.shadowed(scope, record) and t.external_states.overridden or self:rule_status(main,record,t)
+                local scope = App.replacement_index(main)[target.kind]
+                for _, slot in ipairs({"assign","exclude","skip"}) do
+                    local record = records[slot]
+                    if record then
+                        local status = scope and Rules.shadowed(scope,record) and t.external_states.overridden
+                            or self:rule_status(main,record,t)
+                        add_status(statuses,status)
+                    end
+                end
+                -- 不接管仍是独立配置项，双击状态列可单独编辑。
+                if records.skip then add_status(statuses,t.skipped) end
+                details[1] = t.edit_hint
             end
-            if record.action == "exclude" and ids then
-                for _, id in ipairs(ids) do append(record,key,own,label,{id},status,id,entry) end
-            else append(record,key,own,label,ids,status,nil,entry) end
+            local status = table.concat(statuses," · ")
+            local search = {label,status}
+            local assigned = outfit_summary(records.assign,self.outfit_by_id,t,search)
+            local excluded = outfit_summary(records.exclude or records.skip,self.outfit_by_id,t,search)
+            if records.assign then search[#search+1] = t.assign end
+            if records.exclude or records.skip then search[#search+1] = t.exclude end
+            details[#details+1] = label
+            details[#details+1] = t.assign .. " · " .. assigned .. "    " .. t.exclude .. " · " .. excluded
+            if status ~= "" then details[#details+1] = status end
+            search[#search+1] = table.concat(details," ")
+            rows[#rows+1] = {id=key,target=target,records=records,record=entry and entry.record,
+                global=target.scope == "all",external=entry ~= nil,selectable=entry == nil,
+                origin=entry and "external" or (target.scope == "all" and "global" or "personal"),
+                cells={label,assigned,excluded,status},
+                search=table.concat(search," "):lower(),detail=table.concat(details,"\n")}
         end
         for _, item in ipairs(external) do
+            local key = "external:" .. item.source
             if item.record then
-                add_record(item.record, item)
+                append(key,item.record.target,{[record_slot(item.record)]=item.record},item)
             else
-                -- Inactive source files stay visible in the rule table.
+                -- 无效外置配置仍显示来源和状态。
                 local reason = tostring(item.error or "")
                 local status = t.external_states[item.status] or t.external_states.invalid
-                rows[#rows+1] = {id="external:" .. item.source, external=true, selectable=false, origin="external",
-                    cells={t.external,"",item.source,status}, search=(t.external .. " " .. item.source .. " " .. status .. " " .. reason):lower(),
+                rows[#rows+1] = {id=key,external=true,selectable=false,origin="external",
+                    cells={t.external .. " · " .. item.source,"—","—",status},
+                    search=(t.external .. " " .. item.source .. " " .. status .. " " .. reason):lower(),
                     detail=t.file .. ": " .. item.source .. "\n" .. status .. (reason ~= "" and " " .. reason or "")}
             end
         end
-        for _, record in ipairs(source) do add_record(record) end
+        -- 每个本地对象一行。按对象定义键，编辑某一栏不会改变选中项的身份。
+        for _, record in ipairs(source) do
+            local target = record.target
+            local key = "local:" .. target.kind .. ":" .. target.scope .. ":" .. (target.id or "")
+            local group = groups[key]
+            if not group then
+                group = {target=target,records={}}
+                groups[key] = group
+            end
+            group.records[record_slot(record)] = record
+        end
+        for key, group in pairs(groups) do append(key,group.target,group.records) end
         self.all_rules, self.cached_filter, self.rules_by_id = rows, nil, {}
         for _, row in ipairs(rows) do self.rules_by_id[row.id] = row end
     end
@@ -343,38 +385,65 @@ function Panel:rule_rows(main, t)
     if next(self.filter.source) or next(self.filter.action) or next(self.filter.kind) then
         rows = {}
         for _, row in ipairs(self.all_rules) do
-            if matches_filter(self.filter, row) then rows[#rows+1] = row end
+            if matches_filter(self.filter,row) then rows[#rows+1] = row end
         end
     end
     self.rules.retained_source = self.all_rules
     self.rules:rows(rows,true)
 end
 
-function Panel:edit_assignment(main, t, row)
+function Panel:active_edit()
+    local record = self.edit_record
+    if not record then return end
+    local target, roles = record.target, self.roles
+    local same = target.id and not roles.all and roles.selection:count() == 1 and roles.selection.selected[target.id]
+        or not target.id and roles.all
+    if not same then self.edit_record = nil; return end
+    return record
+end
+
+function Panel:cancel_edit()
+    self.edit_record = nil
+    self.roles:clear()
+    self.outfits:clear()
+end
+
+function Panel:edit_assignment(main, t, row, column)
     if row.external then return true, "unchanged" end
-    local rule = row.record
-    if rule.action ~= "assign" then return true, "unchanged" end
-    for _, id in ipairs(rule.outfits.ids) do
-        if not self.outfit_by_id[id] then return false, "assigned_outfit_unavailable" end
-    end
-    local target = rule.target
-    self:set_category(main,target.kind,false)
-    self.source, self.lookup = "edit", nil
-    local id = target.id
-    self.override = id and {target.kind == "npc" and {npc_id=id} or {hunter_id=id,name=App.settings_view(main).hunters.names[id]}}
-        or empty
+    local records = row.records
+    local record
+    if column == 2 then record = records.assign
+    elseif column == 3 then record = records.exclude or records.skip
+    elseif column == 4 and records.skip then record = records.skip
+    else record = records.assign or records.exclude or records.skip end
+    if not record then return true, "unchanged" end
+    local target, id = record.target, record.target.id
+    self:set_category(main,target.kind == "both" and self.kind or target.kind,false)
+    self.source, self.lookup, self.override = "edit", nil,
+        id and {target.kind == "npc" and {npc_id=id} or {hunter_id=id,name=App.settings_view(main).hunters.names[id]}} or empty
     self.roles:clear()
     self.roles:search("")
     self:role_rows(main,t)
     if id then self.roles.selection:click(id) else self.roles:scope() end
+    self.edit_record = record
     self.outfits:clear()
     self.outfits:search("")
-    for _, outfit in ipairs(rule.outfits.ids) do self.outfits.selection:click(outfit,true) end
+    self:outfit_rows(main,self.outfit_language or (t == words.en and "en" or "zh"),t)
+    if record.outfits.scope == "all" then self.outfits:scope()
+    else
+        for _, outfit in ipairs(record.outfits.ids) do self.outfits.selection:click(outfit,true) end
+    end
     return true, "unchanged"
 end
 
 function Panel:submit(main, action, both)
     local roles, suits = self.roles, self.outfits
+    local edited = not both and self:active_edit()
+    if edited and edited.action == action then
+        local ok, reason, effect = App.edit_saved_replacement(main,edited,suits.all and "all" or "list",suits.selection:ids())
+        if ok then self.edit_record = nil end
+        return ok, reason, effect
+    end
     local names
     if not roles.all and self.kind == "hunter" then
         names = {}
@@ -392,15 +461,15 @@ function Panel:remove(main)
     for _, id in ipairs(self.rules.selection:ids()) do
         local row = self.rules_by_id[id]
         if row and not row.external then
-            if row.only then
-                local ids = removals[row.rule_key] or {}
-                ids[row.only], removals[row.rule_key] = true, ids
-            else removals[row.rule_key] = true end
+            for _, record in pairs(row.records) do removals[Rules.key(record)] = true end
         end
     end
     if not next(removals) then return true, "unchanged" end
     local ok, reason = App.remove_replacement(main, removals)
-    if ok and reason ~= "unchanged" then self.rules.selection:clear() end
+    if ok and reason ~= "unchanged" then
+        self.rules.selection:clear()
+        if self.edit_record and removals[Rules.key(self.edit_record)] then self:cancel_edit() end
+    end
     return ok, reason
 end
 

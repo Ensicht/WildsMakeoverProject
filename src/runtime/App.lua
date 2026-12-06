@@ -273,6 +273,10 @@ function App:edit_replacement(...)
     return self.replacement:edit(...)
 end
 
+function App:edit_saved_replacement(record, outfit_scope, outfit_ids)
+    return self.replacement:edit_saved_rule(record,outfit_scope,outfit_ids)
+end
+
 function App:remove_replacement(removals)
     return self.replacement:remove(removals)
 end

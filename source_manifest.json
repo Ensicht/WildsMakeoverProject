@@ -269,7 +269,7 @@
       "source": "src/Entry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/App.lua": {
-      "sha256": "92f7b07c6b1bcb1ce9175a382ce417680480d3a02b5e76e3b8752fa22b237e7f",
+      "sha256": "4f8808d06bc2d67f97418ef359473feabd418e203c9e9c5aa7ec5859e0a34e5d",
       "source": "src/runtime/App.lua"
     },
     "reframework/autorun/WildsMakeoverProject/App/LegacyCommands.lua": {
@@ -713,15 +713,15 @@
       "source": "src/runtime/Remote/VisualSlots.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementController.lua": {
-      "sha256": "6e5b5adbe423ee54b0f855172f1ee2fb91ccf3e6ea0b780cc2badd29b9b62488",
+      "sha256": "7609e616cb3f37c0de9a2b8b4ee47cb0ed465f0df2179cd5e804a9c8f687e122",
       "source": "src/runtime/ReplacementController.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementLayout.lua": {
-      "sha256": "25ed766f97cd3aeda1e0835f040889484781e9a8662303d7daa0d98bfa716385",
+      "sha256": "015743afd181a311da3e516e742fccd1c92c838ab3a18f62092778f11808f2de",
       "source": "src/runtime/ReplacementLayout.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementMenu.lua": {
-      "sha256": "6704f96c351d176a4a29971532cde67de309555fc2348a8b42e98814227cfc7b",
+      "sha256": "a728d38e1601737b4264ca964cf565b51d70d7922029d308e2d73c3c0495f789",
       "source": "src/runtime/ReplacementMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementRules.lua": {
@@ -729,7 +729,7 @@
       "source": "src/runtime/ReplacementRules.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementTable.lua": {
-      "sha256": "f8ed59dc5781ccf15a2346d4bcbb645add434839a790e26c5361925666b7cd46",
+      "sha256": "ddbc6b8c6f71ba213ee43eb769d94174a5ad83ebbfb43ff3ab75fe139e6fce02",
       "source": "src/runtime/ReplacementTable.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SavedOutfits.lua": {
