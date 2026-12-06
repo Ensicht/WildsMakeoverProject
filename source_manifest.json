@@ -281,7 +281,7 @@
       "source": "src/runtime/ArmorProfile.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BasicRulesMenu.lua": {
-      "sha256": "08aa962fcda57911f200ad42a466dc8672a012756e144513a67bfa2d1b61ba0a",
+      "sha256": "5fc1790be00c4706479001684acc19ef94c2f6e8a2706c7e95b5454e65571b8d",
       "source": "src/runtime/BasicRulesMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BatchSelection.lua": {
@@ -729,7 +729,7 @@
       "source": "src/runtime/ReplacementRules.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementTable.lua": {
-      "sha256": "c540867075e6302149ada9743f3294e140f29fad8658deec0e068306971c1987",
+      "sha256": "f8ed59dc5781ccf15a2346d4bcbb645add434839a790e26c5361925666b7cd46",
       "source": "src/runtime/ReplacementTable.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SavedOutfits.lua": {
@@ -801,7 +801,7 @@
       "source": "src/runtime/StockNpcCall.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/SearchSelect.lua": {
-      "sha256": "04878f96da2fea904561f14de608c627279b2b3a331c22128dc138b1a7d01d56",
+      "sha256": "42b8cf28af731d1413f4debe33762e5a4db73cb93cdc7b750a21a55d978d8259",
       "source": "src/runtime/UI/SearchSelect.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/Text.lua": {

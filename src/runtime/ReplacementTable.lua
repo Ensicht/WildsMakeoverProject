@@ -291,10 +291,9 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
                     if not active then return end
                     if row.toggle then
                         row.toggle()
-                    elseif self.single then
-                        selection:click(row.id, false, false)
                     else
-                        selection:click(row.id, use_ctrl, use_shift, true)
+                        -- 个人候选的普通点击替换整组，Ctrl 和 Shift 沿用表格选择。
+                        selection:click(row.id, use_ctrl, use_shift, not self.replace_on_click)
                     end
                     if on_selection then on_selection() end
                     selected = row.checked and row.checked() or selection.selected[row.id] == true

@@ -288,7 +288,7 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
                 imgui.table_set_column_index(2)
                 Select.draw(imgui, state.outfit_picker, picker_spec({
                     id = "WMPSimpleOutfit" .. id, value = outfit_preview(scope, id, by_outfit, t),
-                    width = math.max(46, widths[3] - 8), rows = outfits, single = true,
+                    width = math.max(46, widths[3] - 8), rows = outfits, personal = true,
                     columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
                     cells = outfit_cells, initial = function() return selected(not disabled and assigned and assigned.ids) end,
                     choose = function(_, choices)
@@ -300,7 +300,7 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
                 if face_panel then
                     Select.draw(imgui, state.face_picker, picker_spec({
                         id = "WMPSimpleFace" .. id, value = disabled and t.skip or face_preview(face, state, t),
-                        width = math.max(46, widths[4] - 8), rows = faces, single = true, enabled = not disabled,
+                        width = math.max(46, widths[4] - 8), rows = faces, personal = true, enabled = not disabled,
                         columns = {t.face, t.face_id, t.status}, units = {11, 13, 10},
                         cells = face_cells, initial = function()
                             return selected(face and face.action == "assign" and face.sources or nil)

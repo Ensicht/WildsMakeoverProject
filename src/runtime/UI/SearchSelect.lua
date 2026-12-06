@@ -81,7 +81,7 @@ end
 local function position_dropdown(imgui, spec, box, anchor, font)
     local labels = spec.labels
     local buttons = 0
-    if not spec.single then
+    if not spec.personal then
         buttons = imgui.calc_text_size(labels.select_all).x + imgui.calc_text_size(labels.invert).x
             + imgui.calc_text_size(spec.clear).x + 48
     end
@@ -89,7 +89,7 @@ local function position_dropdown(imgui, spec, box, anchor, font)
     local width = math.min(screen.x - popup_pad * 2, math.max(anchor.w, font * 36, buttons) + popup_pad * 2)
     local x = math.max(popup_pad, math.min(anchor.x, screen.x - width - popup_pad))
     local below = anchor.y + anchor.h
-    local height = box:render_height(font) + font * (spec.single and 1 or 2) + popup_pad * 5
+    local height = box:render_height(font) + font * (spec.personal and 1 or 2) + popup_pad * 5
     local space_below = screen.y - below - popup_pad
     local space_above = anchor.y - popup_pad
     local above = space_below < height and space_above > space_below
@@ -132,16 +132,15 @@ end
 local function open_picker(imgui, state, spec)
     local box = state.table or Table.new()
     state.table, state.opened, state.source = box, spec.id, nil
-    box.keep_filtered, box.reserved_height, box.single = true, true, spec.single
+    box.keep_filtered, box.reserved_height, box.replace_on_click = true, true, spec.personal
     box:clear()
     box:search("")
     state.saved = spec.initial()
-    if spec.single then
-        -- 进阶规则可以有多个候选，打开单选框时不把它们勾成多选。
-        local first = next(state.saved)
-        if first and next(state.saved, first) then state.saved = {} end
-    end
     set_selection(box, state.saved)
+    if spec.personal then
+        local first = next(state.saved)
+        if first and not next(state.saved, first) then box.selection.anchor = first end
+    end
     imgui.open_popup(spec.id)
 end
 
@@ -183,7 +182,7 @@ function Select.draw(imgui, state, spec)
             imgui.close_current_popup()
         else
             imgui.push_id(id)
-            local touched = not spec.single and toolbar(imgui, box, spec)
+            local touched = not spec.personal and toolbar(imgui, box, spec)
             box:render_page(imgui, spec.labels, "Pick", spec.columns, spec.units, nil, nil, width, font,
                 function() touched = true end)
             if box.pages > 1 then
@@ -191,7 +190,11 @@ function Select.draw(imgui, state, spec)
             end
             local picked = box.selection.selected
             if touched and not same(picked, state.saved) then
-                local ok, normalized = spec.choose(picked, box.selection:ids())
+                local ok, normalized
+                -- 个人列表至少保留一项。清除个人规则统一使用角色行的「跟随全局」。
+                if not spec.personal or next(picked) then
+                    ok, normalized = spec.choose(picked, box.selection:ids())
+                end
                 if ok then state.saved = copy(normalized or picked) end
                 if not ok or normalized then set_selection(box, state.saved) end
             end
