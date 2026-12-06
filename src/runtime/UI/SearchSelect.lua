@@ -44,7 +44,7 @@ local function rows(state, spec)
         }
         found[item.id] = true
     end
-    -- 已卸装的个人候选可从现有规则移除。搜索和重新勾选保留其他页的候选。
+    -- 已保存但当前不在目录中的选项仍显示在候选表内。
     for id in pairs(state.saved) do
         if not found[id] then
             projected[#projected + 1] = {id = id, cells = {id, "—", spec.unavailable}, search = id:lower()}
@@ -80,13 +80,16 @@ end
 
 local function position_dropdown(imgui, spec, box, anchor, font)
     local labels = spec.labels
-    local buttons = imgui.calc_text_size(labels.select_all).x + imgui.calc_text_size(labels.invert).x
-        + imgui.calc_text_size(spec.clear).x + 48
+    local buttons = 0
+    if not spec.single then
+        buttons = imgui.calc_text_size(labels.select_all).x + imgui.calc_text_size(labels.invert).x
+            + imgui.calc_text_size(spec.clear).x + 48
+    end
     local screen = imgui.get_display_size()
     local width = math.min(screen.x - popup_pad * 2, math.max(anchor.w, font * 36, buttons) + popup_pad * 2)
     local x = math.max(popup_pad, math.min(anchor.x, screen.x - width - popup_pad))
     local below = anchor.y + anchor.h
-    local height = box:render_height(font) + font * 2 + popup_pad * 5
+    local height = box:render_height(font) + font * (spec.single and 1 or 2) + popup_pad * 5
     local space_below = screen.y - below - popup_pad
     local space_above = anchor.y - popup_pad
     local above = space_below < height and space_above > space_below
@@ -108,7 +111,7 @@ local function toolbar(imgui, box, spec)
     if inverted then box:invert() end
     imgui.same_line()
     local cleared = Table.button(imgui, spec.clear .. "##ClearSelection", nil,
-        box.selection:count() ~= 0, spec.clear_hint)
+        box.selection:count() ~= 0)
     if cleared then box.selection:clear() end
     return selected_all or inverted or cleared
 end
@@ -129,10 +132,15 @@ end
 local function open_picker(imgui, state, spec)
     local box = state.table or Table.new()
     state.table, state.opened, state.source = box, spec.id, nil
-    box.keep_filtered, box.reserved_height = true, true
+    box.keep_filtered, box.reserved_height, box.single = true, true, spec.single
     box:clear()
     box:search("")
     state.saved = spec.initial()
+    if spec.single then
+        -- 进阶规则可以有多个候选，打开单选框时不把它们勾成多选。
+        local first = next(state.saved)
+        if first and next(state.saved, first) then state.saved = {} end
+    end
     set_selection(box, state.saved)
     imgui.open_popup(spec.id)
 end
@@ -175,15 +183,14 @@ function Select.draw(imgui, state, spec)
             imgui.close_current_popup()
         else
             imgui.push_id(id)
-            local touched = toolbar(imgui, box, spec)
+            local touched = not spec.single and toolbar(imgui, box, spec)
             box:render_page(imgui, spec.labels, "Pick", spec.columns, spec.units, nil, nil, width, font,
                 function() touched = true end)
             if box.pages > 1 then
                 box:set_page(Table.draw_pager(imgui, spec.labels, "Pick", box.page, box.pages, nil, font * 1.6))
             end
             local picked = box.selection.selected
-            -- 个人候选清空后可重新筛选。整行跟随全局负责撤销套装和捏脸规则。
-            if touched and (not spec.personal or next(picked)) and not same(picked, state.saved) then
+            if touched and not same(picked, state.saved) then
                 local ok, normalized = spec.choose(picked, box.selection:ids())
                 if ok then state.saved = copy(normalized or picked) end
                 if not ok or normalized then set_selection(box, state.saved) end

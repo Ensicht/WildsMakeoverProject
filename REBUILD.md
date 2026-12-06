@@ -28,8 +28,8 @@ dist/WildsMakeoverProject_v1.1.0/ 内有两个可安装 ZIP、LICENSE 和 licens
 以下 SHA-256 对应 GitHub 上的 v1.1.0 标签。
 
 ~~~
-BoneSystem  SHA-256 4f3ea2e437c8c2d75f57449d804ae55999322eb5faecb4623ad81e655b1ca51f
-UBS         SHA-256 36a914d3907896f656840fc6c4d410b7a19614237fbf5698a9620e24041a86bd
+BoneSystem  SHA-256 6871d27701ea74f525bd7b6ae4b25932545ba9390b7fea60fe94bb22dce4403c
+UBS         SHA-256 9f8ff41246e78e58464f643663cbf4cd701b2daffb0cfce9333fd1e2daa69a3c
 ~~~
 
 修改 README.md 或 README_ADVANCED.md 后重建，两个安装包会同时收录修改。 [原生构建](NATIVE.md)

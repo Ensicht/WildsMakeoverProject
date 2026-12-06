@@ -21,7 +21,6 @@ local labels = {
         restore = "恢复默认", clear = "清空选择",
         default = "跟随全局", skip = "禁用", keep = "保留原脸", advanced = "按进阶规则",
         external = "外置规则优先", unavailable = "当前不可用", skip_hint = "对此 NPC 排除全部套装",
-        clear_personal = "清空后重新勾选即保存。撤销两类个人规则可用整行的跟随全局。",
     },
     en = {
         random = "Randomize outfits for characters without an outfit assignment",
@@ -37,7 +36,6 @@ local labels = {
         default = "Follow global rules", skip = "Disable", keep = "Keep original face", advanced = "Advanced rule",
         external = "External rules take priority", unavailable = "Unavailable",
         skip_hint = "Exclude all outfits for this NPC",
-        clear_personal = "Select candidates again to save. Use Follow global rules to clear both personal rules.",
     },
 }
 
@@ -280,6 +278,7 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
             for index = first, last do
                 local role, id = roles.view[index], roles.view[index].id
                 local assigned, face = scope.assigned[id], state.personal_faces[id]
+                local disabled = scope.disabled[id]
                 local author = scope.external
                 local external = author and (author.assigned[id] or author.disabled[id] or author.category_assignment
                     or (author.states and author.states[id]) or author.excluded[id])
@@ -289,21 +288,20 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
                 imgui.table_set_column_index(2)
                 Select.draw(imgui, state.outfit_picker, picker_spec({
                     id = "WMPSimpleOutfit" .. id, value = outfit_preview(scope, id, by_outfit, t),
-                    width = math.max(46, widths[3] - 8), rows = outfits, personal = true,
-                    clear_hint = t.clear_personal, columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
-                    cells = outfit_cells, initial = function() return selected(assigned and assigned.ids) end,
+                    width = math.max(46, widths[3] - 8), rows = outfits, single = true,
+                    columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
+                    cells = outfit_cells, initial = function() return selected(not disabled and assigned and assigned.ids) end,
                     choose = function(_, choices)
                         return report(notify, main.replacement:set_personal_outfit("npc", id, choices))
                     end,
                 }, menu, t, available))
 
                 imgui.table_set_column_index(3)
-                local disabled = scope.disabled[id]
                 if face_panel then
                     Select.draw(imgui, state.face_picker, picker_spec({
                         id = "WMPSimpleFace" .. id, value = disabled and t.skip or face_preview(face, state, t),
-                        width = math.max(46, widths[4] - 8), rows = faces, personal = true, enabled = not disabled,
-                        clear_hint = t.clear_personal, columns = {t.face, t.face_id, t.status}, units = {11, 13, 10},
+                        width = math.max(46, widths[4] - 8), rows = faces, single = true, enabled = not disabled,
+                        columns = {t.face, t.face_id, t.status}, units = {11, 13, 10},
                         cells = face_cells, initial = function()
                             return selected(face and face.action == "assign" and face.sources or nil)
                         end,
