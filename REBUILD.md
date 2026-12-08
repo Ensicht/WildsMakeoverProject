@@ -39,3 +39,7 @@ python -B tools/build_release.py --out dist --check
 WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Work/build`。同目录的 AVM test23 用于合并参考。
 
 后续版本在独立源码目录更新 source_manifest.json 中的版本及 Main.lua 中的显示版本，刷新被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
+
+## 静态入口延迟发布回归
+
+在项目根目录用 Lua 5.4 运行 `lua54 tests/static_compensation.lua`。测试使用真实装配代码，覆盖原始 USER 先于发布被持有、共享 Catalog 被阻断、无访问日志时旧引用仍被使用、静态成功、动态模式、拒绝回滚及场景退役。使用 Python 与 `lupa.lua54` 可运行 `python -B tests/frozen_faces.py`，核对冻结脸源及随源码提供的真实脸部图谱合成。两项均为离线验证；游戏验收需另行核对 NPC 实例的实际装配。

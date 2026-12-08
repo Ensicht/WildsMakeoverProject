@@ -85,8 +85,18 @@ function Native:wrap_hunter_face(appearance)
     return wrapper
 end
 
-function Native:face_appearance(npc_id, same_gender, recipient, required)
+function Native:face_appearance(npc_id, same_gender, recipient, required, frozen)
     local service = self.appearance_source
+    if frozen then
+        if not frozen.customize then return nil, "original_face" end
+        local donor, reason = service:materialize_frozen_face(frozen.receipt)
+        if not donor then return nil, reason end
+        if same_gender then
+            donor, reason = service:face_on_female(recipient and recipient:call("get_Appearance"), donor)
+            if not donor then return nil, reason end
+        end
+        return self:wrap_hunter_face(donor), frozen.receipt.source
+    end
     local function appearance_userdata(_, original, source_kind, source_id)
         local copy, reason
         if same_gender then
@@ -161,10 +171,10 @@ function Native:builtin_hunter_appearance(gender)
     return donor
 end
 
-function Native:replacement_hunter_face(npc_id, gender)
+function Native:replacement_hunter_face(npc_id, gender, frozen)
     local appearance, source
     if gender == 1 then
-        appearance, source = self:face_appearance(npc_id, false, nil, true)
+        appearance, source = self:face_appearance(npc_id, false, nil, true, frozen)
     else
         -- 使用与静态发布相同的内置 01 号数据，每次装配独立创建。
         local donor, reason = self:builtin_hunter_appearance(0)

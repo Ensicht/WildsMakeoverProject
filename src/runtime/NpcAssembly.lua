@@ -8,6 +8,7 @@ local Schema = require("WildsMakeoverProject.Config.Schema")
 local RemoteSettings = require("WildsMakeoverProject.Remote.Settings")
 local PersonalCache = require("WildsMakeoverProject.PersonalFaceCache")
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local Armor = require("WildsMakeoverProject.ArmorProfile")
 local Assembly = {}
 Assembly.__index = Assembly
 local hunter_face_type = "app.characteredit.protagonist.cXXAppearance"
@@ -222,6 +223,8 @@ local function sealed_publication(self, bytes, coverage, materials)
         and type(published.states) == "table" and type(published.published) == "number",
         "native_publication_plan_changed")
     local pending, verified, count, faces_pending = {}, {}, 0, 0
+    local choices, fallback = {}, {}
+    for _, row in ipairs(self.plan.states) do choices[resource_key(row.asset)] = row end
     local face_states, face_index, staged, binding_rejections = {}, {}, {}, {}
     for _, row in ipairs(self.face_states or {}) do staged[resource_key(row.asset)] = row end
     for key, row in pairs(materials) do pending[key] = row end
@@ -314,6 +317,19 @@ local function sealed_publication(self, bytes, coverage, materials)
                 face_state.preparation_reason = staged[key] and staged[key].reason
             end
         end
+        -- Only a frozen, materialized choice can compensate for a late lookup.
+        -- Conflicts and unsupported material stay blocked by the native publisher.
+        local choice = choices[key]
+        local late = record.reason and record.reason:find("lookup_already_observed", 1, true)
+        if (record.status == "leased" or late) and choice and choice.outfit
+            and not choice.material_source and not row.legacy_native_route and not row.small_wyverian then
+            local profile = {body_id=row.body_id, gender=choice.gender, parts={}}
+            for i, name in ipairs(Armor.parts) do
+                profile.parts[name] = {id=choice.slots[i][1], sub_id=choice.slots[i][2]}
+            end
+            fallback[row.npc .. ":" .. resource_key(choice.source_visual or choice.asset)] = {
+                choice=choice, profile=profile, reason=record.reason or "static_input_not_adopted"}
+        end
     end
     assert(published.published == count + #binding_rejections and not next(pending) and
         published.publication_evidence == (published.published > 0 and "files_leased" or "no_files_leased"),
@@ -330,7 +346,33 @@ local function sealed_publication(self, bytes, coverage, materials)
     self.reason = self.binding_rejections and "partial_instance_binding" or
         (published.published == 0 and (published.reason or "no_files_leased") or nil)
     self.accepted, self.count, self.prepared = verified, count-faces_pending, true
+    self.fallback_states = fallback
     if #face_states > 0 then self.face_states, self.face_index = face_states, face_index end
+end
+
+-- A native setup input can still point at the original USER after files were
+-- leased. Reuse that input's frozen state, without consulting current menu rules.
+function Assembly:fallback(driver, info, origin)
+    if self.mode ~= "static" or not self.prepared or not info.input_event
+        or (self.stage ~= "published" and self.stage ~= "frozen") then return nil end
+    local uri = origin and origin.info.source_uri or info.source_uri
+    local key = resource_key(uri)
+    local state = key and self.fallback_states and self.fallback_states[info.npc_id .. ":" .. key]
+    if not state or not driver.native:valid(info) then return nil end
+    local choice = state.choice
+    local customized = choice.hunter_face_required or choice.female_face_pool
+    if customized and not state.face then
+        local faces, reason = self.face_service.prepare_faces(self)
+        local receipt
+        if faces then receipt, reason = faces:freeze(info.npc_id, not choice.hunter_face_required) end
+        if not receipt then return nil, reason or "static_fallback_face_unavailable" end
+        state.face = {receipt=receipt, customize=true}
+    end
+    return state
+end
+
+function Assembly:fallback_verified()
+    self.fallback_instances = (self.fallback_instances or 0) + 1
 end
 
 local function private_face_path(row)
@@ -1033,6 +1075,7 @@ function Assembly:report(include_files)
         native_bindings=self.count, face_states=self.face_states, publication=publication,
         author_states=self.author_states, binding_rejections=self.binding_rejections,
         verified_instances=self.verified_instances or 0, readback=self.readback, failure_stage=self.failure_stage,
+        dynamic_compensation_instances=self.fallback_instances or 0,
         early_catalog=self.early_catalog, materialization_us=self.native_materialization_us,
         retained_reasons=self.plan and self.plan.retained_reasons}
 end
