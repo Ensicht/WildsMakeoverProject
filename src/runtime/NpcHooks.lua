@@ -79,9 +79,8 @@ function Hooks:install()
     assert(not self.attempted, "NPC hooks already attempted")
     self.attempted = true
     local methods = {}
-    -- Static gear has already reached the engine. Observe only the two actual
-    -- controller inputs and their destruction. Package discovery has no input
-    -- to build and must not inspect each new actor while travelling.
+    -- Static adoption and late-lookup compensation both use the two actual
+    -- controller inputs and their destruction; no package discovery is needed.
     local static = self.driver.assembly and self.driver.assembly.mode == "static"
     for _, spec in ipairs(definitions) do
         if not static or spec.phase == "input" or spec.phase == "destroy" then

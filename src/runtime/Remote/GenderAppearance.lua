@@ -297,6 +297,18 @@ function Appearance:fixed_face(id)
     return face, reason
 end
 
+-- Rebuild the process-frozen donor rather than reading the current hunter or
+-- saved slot again. Fixed sources retain their complete built-in appearance.
+function Appearance:materialize_frozen_face(receipt)
+    if self:fixed_face_available(receipt.source) then return self:materialize_fixed_face(receipt.source) end
+    self:prepare()
+    local root = assert(self.style_factory:call(nil, 2), "cannot create frozen hunter appearance")
+    root:add_ref()
+    local recipient = Codec.capture_recipient(self.sdk, root)
+    local graph = Codec.merge(receipt.graph, recipient, receipt.gender_identity)
+    return Codec.restore_fixed(self.sdk, graph, root, 2)
+end
+
 function Appearance:discard_fixed_face(id)
     if self.fixed_faces then self.fixed_faces[id] = nil end
 end

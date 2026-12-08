@@ -155,6 +155,7 @@ function Driver:needs_inputs()
     if self.assembly and self.assembly.mode ~= "dynamic" then
         -- Published faces need an input callback before they count as verified.
         return self.count > 0 or #self.cleanup > 0 or next(self.assembly.accepted) ~= nil
+            or next(self.assembly.fallback_states or {}) ~= nil
     end
     -- Configuring the next load must not release a currently accepted input.
     return self.count > 0 or next(self.roots) ~= nil or #self.cleanup > 0
@@ -291,7 +292,8 @@ function Driver:prepare(event, owner, incoming, accessor)
     local disabled = policy and policy.config and policy.config.disabled_ids
     local rules = policy and policy.config and policy.config.rule_scope
     local author_states = rules and rules.external and rules.external.states
-    local strict_identity = author_states ~= nil or disabled ~= nil and next(disabled) ~= nil
+    local strict_identity = self.assembly and self.assembly.mode == "static"
+        or author_states ~= nil or disabled ~= nil and next(disabled) ~= nil
     local info = self.native:inspect(event, owner, incoming, accessor, strict_identity)
     if not info and incoming and generation == self.generation then
         local origin = self.roots[self.api.identity(incoming)]
@@ -314,12 +316,17 @@ function Driver:prepare(event, owner, incoming, accessor)
     self:actor_life(info)
     local source = info.source
     if not source then return nil end
+    local origin = self.roots[self.api.identity(source)]
+    local fallback
     if self.assembly and self.assembly.mode ~= "dynamic" then
-        return self.assembly:observe(self, info)
+        local observed = not (origin and origin.static_fallback) and self.assembly:observe(self, info) or nil
+        if observed and observed.entry then return observed end
+        local reason
+        fallback, reason = self.assembly:fallback(self, info, origin)
+        if not fallback then return observed, reason end
     end
     -- A later native stage may receive our earlier stage's private input.
     -- Start a new owner graph from its original resource, never clone a clone.
-    local origin = self.roots[self.api.identity(source)]
     if origin then
         source = origin.source
         info.source_gender = origin.info.source_gender or info.source_gender
@@ -330,7 +337,12 @@ function Driver:prepare(event, owner, incoming, accessor)
         and not (policy.disabled_reason and policy:disabled_reason(info)) then
         info.source_body_id, info.original_body = self.native:source_body_id(source, true)
     end
-    local profile, reason, selection_revision = self.service:select(info)
+    local profile, reason, selection_revision
+    if fallback then
+        profile, reason = fallback.profile, "static_dynamic_compensation"
+    else
+        profile, reason, selection_revision = self.service:select(info)
+    end
     if generation ~= self.generation then return nil end
     if profile and info.restore_only then return nil end
     local previous = self.entries[info.key]
@@ -362,7 +374,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     if generation ~= self.generation or size_plan and not self.native:valid(info) then return nil end
     local key = self:recipe_signature(recipe, core)
     if size_plan then key = key .. ":size:" .. size_plan.key end
-    local face_revision = input.gender == 1 and self.native.appearance_source
+    local face_revision = fallback and self.assembly.seed or input.gender == 1 and self.native.appearance_source
         and self.native.appearance_source.face_source_revision or nil
     local borrowing = origin and origin.inflight and origin.key == info.key and origin.life_key == info.life_key
         and origin.signature == key and origin.face_revision == face_revision and same_input_receiver(origin, info)
@@ -405,6 +417,11 @@ function Driver:prepare(event, owner, incoming, accessor)
         signature = key, info = info, outfit = profile.body_id, reason = reason, selection_revision = selection_revision,
         size_plan = size_plan, core_category = core, face_retry_attempted = retry_face or nil,
         face_revision = face_revision }
+    if fallback then
+        entry.static_fallback, entry.static_fallback_reason = true, fallback.reason
+        entry.visual_asset = fallback.choice.asset
+        entry.outfit_rule = fallback.choice.outfit ~= profile.body_id and fallback.choice.outfit or nil
+    end
     if self.outfit_policy then
         entry.hide_native_face, entry.hide_native_hair = self.outfit_policy:visibility(entry.outfit)
     end
@@ -413,6 +430,7 @@ function Driver:prepare(event, owner, incoming, accessor)
             size_plan = size_plan, human_size = self.native.size,
             face_native = self.native.appearance_source and self.native or nil,
             face_target_id = Identity.rule_id(info.npc_id),
+            frozen_face = fallback and (fallback.face or {customize=false}),
             small_wyverian = info.family == "wyverian_small" })
     if not built then
         self:dispose(entry)
@@ -443,7 +461,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     local checked, valid = pcall(function()
         entry.root_key = self.api.identity(replacement)
         return generation == self.generation and self.native:valid(info)
-            and (not face_revision or self.native.appearance_source.face_source_revision == face_revision)
+            and (fallback ~= nil or not face_revision or self.native.appearance_source.face_source_revision == face_revision)
     end)
     if not checked or not valid then
         self:dispose(entry)
@@ -462,6 +480,8 @@ function Driver:publish(entry, previous)
         self.count = self.count + 1
         if entry.static_input and self.assembly and self.assembly.instance_verified then
             self.assembly:instance_verified(entry)
+        elseif entry.static_fallback then
+            self.assembly:fallback_verified()
         end
     end
     entry.inflight, entry.nested_info = false, nil
@@ -540,7 +560,7 @@ function Driver:finish(tx, accepted)
         self:visibility_event("accepted", tx.entry)
     end
     self.stats.accepted = self.stats.accepted + 1
-    if tx.acknowledges_rule ~= false then
+    if tx.acknowledges_rule ~= false and not (tx.entry and tx.entry.static_fallback) then
         self.service:applied(tx.info.npc_id, tx.entry and tx.entry.selection_revision or tx.selection_revision)
     end
 end
@@ -637,6 +657,7 @@ function Driver:report()
             face_template = entry.ticket and entry.ticket.face_template, face_template_error = entry.ticket and entry.ticket.face_template_error,
             face_template_detail = entry.ticket and entry.ticket.face_template_detail,
             face_prefab = entry.ticket and entry.ticket.face_path, static_input = entry.static_input,
+            static_dynamic_compensation = entry.static_fallback, compensation_reason = entry.static_fallback_reason,
             hide_native_face = entry.hide_native_face == true, hide_native_hair = entry.hide_native_hair == true,
             owned_wyverian = entry.owned_wyverian ~= nil,
             human_size = plan and { native_height = plan.height, adult_baseline = plan.adult_baseline,

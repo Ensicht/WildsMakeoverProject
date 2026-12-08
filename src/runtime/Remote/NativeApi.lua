@@ -516,8 +516,8 @@ function NativeApi:resolve_saved_outfit(row, pending)
     end, nil, pending)
 end
 
-function NativeApi:resolve_outfit(body_id, hints, pending_hint)
-    if hints and hints.slot then return self:resolve_saved_outfit(hints, pending_hint) end
+function NativeApi:resolve_outfit(body_id, saved, pending_hint)
+    if saved then return self:resolve_saved_outfit(saved, pending_hint) end
     local family, id, sub = body_id:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
     if not family then return nil, "invalid_body_id" end
     local manager = self.sdk.get_managed_singleton("app.PlayerManager")
@@ -536,10 +536,7 @@ function NativeApi:resolve_outfit(body_id, hints, pending_hint)
     local package = packages:call("get_Item", pair)
     self.trace("catalog_dictionary_end")
     if not package then return nil, "package_missing" end
-    return Catalog.resolve_prefabs(body_id, hints, package, function(_, hint_id, hint_sub)
-        pair:set_field("_ID", hint_id); pair:set_field("_SubID", hint_sub)
-        if packages:call("ContainsKey", pair) == true then return packages:call("get_Item", pair) end
-    end, nil, pending_hint)
+    return Catalog.resolve_prefabs(body_id, package)
 end
 
 local function registered_packages(catalog, field)

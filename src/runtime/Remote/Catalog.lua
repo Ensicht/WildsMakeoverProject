@@ -3,32 +3,6 @@ local Catalog = {}
 local parts = require("WildsMakeoverProject.ArmorProfile").parts
 local model_digits = { "3", "2", "1", "5", "4" }
 
--- AVM stores material names, not armor slot IDs. Use only an unambiguous
--- same-family, same-slot model token from the selected default preset. Custom
--- labels and conflicting tokens retain the established complete-set fallback.
-function Catalog.equipment_hints(body_id, config)
-    local preset = type(config.presets) == "table" and config.presets[config.default_preset]
-    local hints = {}
-    if type(preset) ~= "table" then return hints end
-    for slot, part in ipairs(parts) do
-        local data = preset[tostring(slot - 1)] or preset[slot - 1]
-        local unique, conflict
-        for name in pairs(type(data) == "table" and type(data.materials) == "table" and data.materials or {}) do
-            if type(name) == "string" then
-                for family, id, sub, digit in name:lower():gmatch("(ch0[23])_(%d%d%d)_(%d%d%d)(%d)%f[%D]") do
-                    if family == body_id:sub(1, 4) and digit == model_digits[slot] then
-                        local token = family .. "_" .. id .. "_" .. sub .. "2"
-                        if unique and unique ~= token then conflict = true end
-                        unique = token
-                    end
-                end
-            end
-        end
-        if unique and not conflict and part ~= "Body" then hints[part] = unique end
-    end
-    return hints
-end
-
 -- Startup metadata only. No singleton, static value, native invocation or buffer.
 function Catalog.discover_native_only(sdk_api)
     local ids = {}
@@ -127,19 +101,10 @@ local function checked_profile(body_id, value)
     return profile
 end
 
-function Catalog.read_index(paths, read_json, native_only, handles_lbs)
+function Catalog.read_index(paths, read_json, native_only)
     assert(type(read_json) == "function", "missing config provider")
     if type(paths) ~= "table" then return nil, { scan_error = "invalid_file_list" } end
-    local result = { valid = {}, labels = {}, equipment_hints = {}, rejected = {}, ignored = 0 }
-    local presets = {}
-    local function lbs_helm(body)
-        if presets[body] == nil then
-            local helm = body:sub(1,-2) .. model_digits[1]
-            local ok, record = pcall(read_json,"lua bone system/custom/" .. helm .. ".json")
-            presets[body] = ok and type(record) == "table" and next(record) ~= nil
-        end
-        return presets[body]
-    end
+    local result = { valid = {}, labels = {}, rejected = {}, ignored = 0 }
     local files = {}
     for _, path in pairs(paths) do
         if type(path) ~= "string" then return nil, { scan_error = "invalid_file_list_entry" } end
@@ -162,13 +127,6 @@ function Catalog.read_index(paths, read_json, native_only, handles_lbs)
             result.rejected[id] = ok and "no_saved_variants" or "config_read_failed"
         else
             result.valid[id] = files[id]
-            local hints = Catalog.equipment_hints(id, config)
-            -- 材质名可能沿用作者原模板。已安装的同套装 LBS 头件预设优先于猜测。
-            -- 两边都有预设时，仍允许差分配置表达真正的混搭。
-            if handles_lbs and hints.Helm and hints.Helm ~= id and lbs_helm(id) and not lbs_helm(hints.Helm) then
-                hints.Helm = nil
-            end
-            result.equipment_hints[id] = hints
             local label = config.default_preset
             if type(label) == "string" and label:find("%S") and #label <= 512 and utf8.len(label) then
                 result.labels[id] = label:gsub("[%c]", " ")
@@ -181,42 +139,25 @@ function Catalog.read_index(paths, read_json, native_only, handles_lbs)
     return result
 end
 
-local function native_prefab(package, part, hint)
+local function native_prefab(package, part)
     local prefab = package:call("get_" .. part)
     if not prefab then return nil, "empty_prefab_" .. part end
-    local path
-    if hint then path = prefab:call("get_ResourcePath") end
-    if prefab:call("get_IsEmpty") == true then return path, "empty_prefab_" .. part end
-    if prefab:call("get_Exist") ~= true then return path, "prefab_not_existing_" .. part end
-    if not hint then path = prefab:call("get_ResourcePath") end
-    return path
+    if prefab:call("get_IsEmpty") == true then return nil, "empty_prefab_" .. part end
+    if prefab:call("get_Exist") ~= true then return nil, "prefab_not_existing_" .. part end
+    return prefab:call("get_ResourcePath")
 end
 
--- Resolve the same five slots from either the live methods or certified scalars.
-function Catalog.resolve_prefabs(body_id, hints, package, lookup, prefab, pending_hint)
+-- AVM material names may belong to the original MDF of an empty mod mesh.
+-- Keep all five slots on this outfit; explicit saved mixes use resolve_saved.
+function Catalog.resolve_prefabs(body_id, package, prefab)
     local family, id, sub = body_id:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
     if not family then return nil, "invalid_body_id" end
     prefab = prefab or native_prefab
     local result = { body_id = body_id, gender = family == "ch03" and "female" or "male", parts = {},
                      resource_validation_complete = true }
+    local part_id, part_sub = tonumber(id), tonumber(sub)
     for slot, part in ipairs(parts) do
-        local selected, part_id, part_sub = package, tonumber(id), tonumber(sub)
-        local hint = hints and hints[part]
-        if hint and part ~= "Body" and hint ~= body_id then
-            local hint_family, hint_id, hint_sub = hint:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
-            if hint_family == family then
-                local candidate = lookup(hint, tonumber(hint_id), tonumber(hint_sub))
-                if candidate then
-                    local path, issue = prefab(candidate, part, true)
-                    if type(path) == "string" and path:gsub("\\", "/"):lower():match("([^/]+)$")
-                        == hint:sub(1, -2) .. model_digits[slot] .. ".pfb" then
-                        if not issue then selected, part_id, part_sub = candidate, tonumber(hint_id), tonumber(hint_sub)
-                        elseif pending_hint and issue == "prefab_not_existing_" .. part then pending_hint(part) end
-                    end
-                end
-            end
-        end
-        local path, issue = prefab(selected, part)
+        local path, issue = prefab(package, part)
         if issue then return nil, issue end
         if type(path) ~= "string" or path == "" then return nil, "prefab_path_missing_" .. part end
         local normalized = path:gsub("\\", "/"):lower()
@@ -271,9 +212,9 @@ end
 function Catalog.resolve_next(work, resolve_outfit)
     local id = work.ids[work.cursor]
     if not id then return true, true end
-    local hints, result = work.index.equipment_hints, work.result
+    local result = work.result
     local saved = work.index.saved and work.index.saved[id]
-    local resolved, value, detail = pcall(resolve_outfit, id, saved or hints and hints[id])
+    local resolved, value, detail = pcall(resolve_outfit, id, saved)
     local profile, reason
     if not resolved then
         -- A thrown native call is not a missing outfit. Stop before retrying

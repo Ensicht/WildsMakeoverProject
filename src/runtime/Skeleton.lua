@@ -7920,7 +7920,7 @@ local function install_quest_result_hooks()
             body_id = body_id, avm_source = avm_source, identity = identity}
     end
 
-    local result_variant = require("WildsMakeoverProject.NpcResultVariant").new({
+    local result_variant = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcResultVariant.lua"))().new({
         enabled = function() return config.auto_sync_armor_variant ~= false end,
         current_scene = function(state) return state.generation == scene_generation end,
         phase = function(action) return tonumber(field(action, "_Phase")) end,

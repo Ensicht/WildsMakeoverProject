@@ -39,3 +39,11 @@ python -B tools/build_release.py --out dist --check
 WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Work/build`。同目录的 AVM test23 用于合并参考。
 
 后续版本在独立源码目录更新 source_manifest.json 中的版本及 Main.lua 中的显示版本，刷新被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
+
+## 静态入口延迟发布回归
+
+在项目根目录用 Lua 5.4 运行 `lua54 tests/static_compensation.lua`。测试使用真实装配代码，覆盖原始 USER 先于发布被持有、共享 Catalog 被阻断、无访问日志时旧引用仍被使用、静态成功、动态模式、拒绝回滚及场景退役。使用 Python 与 `lupa.lua54` 可运行 `python -B tests/frozen_faces.py`，核对冻结脸源及随源码提供的真实脸部图谱合成。两项均为离线验证；游戏验收需另行核对 NPC 实例的实际装配。
+
+`lua54 tests/private_skeleton_startup.lua` 在没有 autorun 模块搜索路径的隔离环境中执行完整骨骼入口，核对 BoneSystem 独立 VM 的依赖加载。游戏 SDK 和回调注册由测试替身提供，不代表真实游戏中的骨骼验收。
+
+`lua54 tests/avm_catalog.lua` 核对 AVM 原版材质名不改变同套五部件编号，覆盖早期静态 Catalog、运行时 Catalog、冻结计划，以及已保存搭配的明确混搭。
