@@ -24,14 +24,47 @@ function Module.matches(path, expected)
         and normalized(path) == normalized(expected)
 end
 
-local function current_path(skeleton)
-    local holder = skeleton:call("get_SkeletonResourceHandle")
-    local path = holder and holder:call("get_ResourcePath")
-    return path and tostring(path)
-end
-
 function Module.new(env)
     local resources = {}
+    local holder_type, resource_cell
+
+    local function resolve_resource_layout()
+        if holder_type then return true end
+        local find = env.sdk.find_type_definition
+        if not find then return false end
+        local holder = find("via.motion.SkeletonResourceHolder")
+        local base = holder and holder:get_parent_type()
+        if not base or base:get_full_name() ~= "via.ResourceHolder" then return false end
+        local size = holder:get_size()
+        if math.type(size) ~= "integer" or size <= 8 or size ~= base:get_size() then return false end
+        holder_type, resource_cell = holder, size - 8
+        return true
+    end
+
+    local function holder_resource(holder)
+        local type_definition = holder and holder:get_type_definition()
+        if not type_definition or type_definition:get_full_name() ~= holder_type:get_full_name()
+            or type_definition:get_size() ~= resource_cell + 8 then return nil end
+        local address = holder:read_qword(resource_cell)
+        return math.type(address) == "integer" and address > 0 and address or nil
+    end
+
+    local function current_resource(skeleton)
+        return holder_resource(skeleton:call("get_SkeletonResourceHandle"))
+    end
+
+    local function resource_for(path)
+        if type(path) ~= "string" or path == "" then return nil end
+        local key = normalized(path)
+        local known = resources[key]
+        if known then return known end
+        local object = env.sdk.create_resource("via.motion.SkeletonResource", path)
+        local address = object and object:get_address()
+        if not address or address == 0 then return nil end
+        local entry = {object = object, address = address}
+        resources[key] = entry
+        return entry
+    end
     local stats = { observed = 0, pending = 0, repaired = 0, retained = 0, failed = 0,
         private_preserved = 0, foot_ik_yielded = 0 }
     local result = {
@@ -90,8 +123,9 @@ function Module.new(env)
         local debug = env.debug
         if not debug or not debug.setlocal then return end
         local component = rawget(actor, "cs")
-        local mounted = component and current_path(component)
-        if not Module.matches(mounted, binding.desired) then return end
+        local mounted = binding.desired
+        local known = resources[normalized(mounted)]
+        if not component or not known or not known.holder or current_resource(component) ~= known.address then return end
         local depth = 2
         while true do
             local frame = debug.getinfo(depth, "S")
@@ -268,32 +302,47 @@ function Module.new(env)
         local native, reason = provider()
         if not native then return false, reason end
 
-        local current = current_path(skeleton)
-        if Module.matches(current, expected) then
-            if fallback or not Module.matches(expected, original) then stats.retained = stats.retained + 1
-            else stats.observed = stats.observed + 1 end
+        if not normalized(expected):match("^wmpskeleton/wmp_") then
+            -- 普通服装骨架仍由 UBS 自己挂载和管理。
+            local holder = skeleton:call("get_SkeletonResourceHandle")
+            local current = holder and holder:call("get_ResourcePath")
+            if Module.matches(current, expected) then
+                if fallback or not Module.matches(expected, original) then stats.retained = stats.retained + 1
+                else stats.observed = stats.observed + 1 end
+                return true, "outfit_skeleton_ready"
+            end
+            if not fallback and not Module.matches(current, original) then
+                stats.pending = stats.pending + 1
+                return false, "waiting_for_ubs_outfit_skeleton"
+            end
+            return false, "unsupported_special_skeleton"
+        end
+
+        -- Getter 会新建 holder 包装。比较底层资源身份，避免挂骨后读取未稳定的路径。
+        if not resolve_resource_layout() then return false, "wmp_skeleton_holder_layout_unavailable" end
+        local mounted = current_resource(skeleton)
+        local resource = resources[normalized(expected)]
+        if resource and resource.holder and mounted == resource.address then
+            stats.retained = stats.retained + 1
             return true, "outfit_skeleton_ready"
         end
-        if not fallback and not Module.matches(current, original) then
-            stats.pending = stats.pending + 1
-            return false, "waiting_for_ubs_outfit_skeleton"
+        if not fallback then
+            local source = resource_for(original)
+            if not source or mounted ~= source.address then
+                stats.pending = stats.pending + 1
+                return false, "waiting_for_ubs_outfit_skeleton"
+            end
         end
-        -- The shared outfit resource is UBS's to set. Only already-derived WMP
-        -- variants and the verified native Wyverian fallback enter this branch.
-        if not normalized(expected):match("^wmpskeleton/wmp_") then return false, "unsupported_special_skeleton" end
-
-        local resource = resources[expected]
-        if not resource then
-            local object = env.sdk.create_resource("via.motion.SkeletonResource", expected)
-            if not object then return false, "wmp_skeleton_resource_unavailable" end
-            local holder = object:create_holder_global("via.motion.SkeletonResourceHolder")
-            if not holder then return false, "wmp_skeleton_holder_unavailable" end
-            resource = { object = object, holder = holder }
-            resources[expected] = resource
+        resource = resource or resource_for(expected)
+        if not resource then return false, "wmp_skeleton_resource_unavailable" end
+        if not resource.holder then
+            local holder = resource.object:create_holder_global("via.motion.SkeletonResourceHolder")
+            if holder_resource(holder) ~= resource.address then return false, "wmp_skeleton_holder_unavailable" end
+            resource.holder = holder
         end
         resource.holder:add_ref() -- The engine owns this reference after assignment.
         skeleton:call("set_SkeletonResourceHandle", resource.holder)
-        if not Module.matches(current_path(skeleton), expected) then
+        if current_resource(skeleton) ~= resource.address then
             stats.failed = stats.failed + 1
             return false, "wmp_skeleton_readback_mismatch"
         end
