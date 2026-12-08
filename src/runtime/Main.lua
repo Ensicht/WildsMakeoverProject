@@ -9,7 +9,7 @@ local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
 Main.__index = Main
-Main.VERSION = "1.2.1"
+Main.VERSION = "1.2.2"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -513,6 +513,10 @@ function Main.start(env, options, entry_us)
         snapshot = function() return self:snapshot() end,
         report = function() return self:report() end,
         inspect_actor = function(spec) return self:inspect_actor(spec) end,
+        result_variant_source = function(root, body_id)
+            if self.closed or not self.driver then return nil end
+            return self.driver:result_variant_source(root, body_id)
+        end,
         owns_npc_outfit = function(root, body_id)
             return not self.closed and self.driver and self.driver:owns_outfit(root, body_id)
         end,

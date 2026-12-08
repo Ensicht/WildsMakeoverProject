@@ -12,9 +12,23 @@ local function address(object)
     return object and object:get_address()
 end
 
-local function data_for(source, alias)
+-- 没有独立配置名的 LBS 也可能是作者已选中的骨架。
+local function ordinary_lbs(actor, source)
+    local name = rawget(actor, "name")
+    return type(source.cfg) ~= "string" and source.kind == "lbs" and type(source.skel) == "string"
+        and type(name) == "string" and name:match("^NPC%d%d%d_%d%d_%d%d%d") ~= nil
+end
+
+local function same_skeleton_path(left, right)
+    local function normalized(path)
+        return path:gsub("\\", "/"):gsub("^@", ""):lower():gsub("%.fbxskel%.7$", ".fbxskel")
+    end
+    return type(left) == "string" and type(right) == "string" and normalized(left) == normalized(right)
+end
+
+local function data_for(source, alias, lbs)
     local data = {ubs_selected = true, Enable = source.kind ~= "off"}
-    local settings = source.t
+    local settings = not lbs and source.t
     if type(settings) == "table" then
         for _, key in ipairs(SETTINGS) do data[key] = settings[key] end
     end
@@ -102,25 +116,47 @@ function Module.new(env, changed)
     local owner, slot, original, wrapped, close_cbs_fit
     local observer = {}
 
-    local function publish(actor, source)
+    local function publish(actor, source, lbs)
         local root, region = rawget(actor, "go"), rawget(actor, "root")
         local row = roots[address(root)]
         if not row or row.id ~= actor.nid or row.generation ~= actor.ngen or not region then return end
-        -- 面部资源晚到会让 UBS 继续重试。骨架已经挂好时仍可公布本轮选中的来源。
-        if not actor.applied then
+        local before = profiles[row]
+        local previous = before and before.data
+        local data
+        if lbs then
+            -- 普通 LBS 只以同一实例已挂上的原生骨架为准，别把同槽未使用的 CBS 脸配置带过来。
             local holder = actor.cs and actor.cs:call("get_SkeletonResourceHandle")
-            if not source.skel or not holder or holder:call("get_ResourcePath") ~= source.skel then return end
+            if holder and same_skeleton_path(holder:call("get_ResourcePath"), source.skel) then
+                data = data_for(source, aliases[actor], true)
+                if data then data.BindFace = false end
+            end
+        else
+            -- 面部资源晚到会让 UBS 继续重试。骨架已经挂好时仍可公布本轮选中的来源。
+            if not actor.applied then
+                local holder = actor.cs and actor.cs:call("get_SkeletonResourceHandle")
+                if not source.skel or not holder or holder:call("get_ResourcePath") ~= source.skel then return end
+            end
+            if type(source.cfg) == "string" then data = data_for(source, aliases[actor]) end
         end
         local part = region:call("getPartsObject", CHEST)
         local chest = address(part)
-        if not chest then return end
-        local before = profiles[row]
-        local data = type(source.cfg) == "string" and data_for(source, aliases[actor]) or nil
-        local previous = before and before.data
-        cached[actor] = {source = source, id = row.id, generation = row.generation}
-        if before and before.chest == chest and same_data(previous, data) then return end
+        if not chest then
+            if lbs and before then
+                profiles[row] = nil
+                changed(root, before.part, previous, nil)
+            end
+            return
+        end
+        -- 已结算的作者来源只探测一次。来源、骨架重挂、角色代际变化会重新认证。
+        if not lbs or data or actor.applied then
+            cached[actor] = {source = source, id = row.id, generation = row.generation, applied = actor.applied, lbs = lbs}
+        end
+        if before and before.chest == chest and before.lbs == lbs and same_data(previous, data) then
+            before.source, before.region, before.skeleton = source, region, actor.cs
+            return
+        end
         profiles[row] = data and {chest = chest, part = part, name = part:call("get_Name"),
-            actor = actor, data = data} or nil
+            actor = actor, data = data, lbs = lbs, source = source, region = region, skeleton = actor.cs} or nil
         if data or previous then changed(root, part, previous, data) end
     end
 
@@ -140,11 +176,13 @@ function Module.new(env, changed)
                         local function observe(actor)
                             local result = update(actor)
                             local source, prior = rawget(actor, "src"), cached[actor]
-                            if type(source) == "table"
-                                and (prior or type(source.cfg) == "string")
-                                and (not prior or prior.source ~= source or prior.id ~= actor.nid
-                                    or prior.generation ~= actor.ngen) then
-                                pcall(publish, actor, source)
+                            if type(source) == "table" and
+                                (not prior or prior.source ~= source or prior.id ~= actor.nid
+                                    or prior.generation ~= actor.ngen or prior.lbs and prior.applied ~= actor.applied) then
+                                local lbs = ordinary_lbs(actor, source)
+                                if prior or type(source.cfg) == "string" or lbs then
+                                    pcall(publish, actor, source, lbs)
+                                end
                             end
                             return result
                         end
@@ -174,6 +212,8 @@ function Module.new(env, changed)
         local row = roots[address(root)]
         local record = profiles[row]
         if not record or record.actor.nid ~= row.id or record.actor.ngen ~= row.generation then return end
+        if record.lbs and (record.source ~= record.actor.src or record.region ~= record.actor.root
+            or record.skeleton ~= record.actor.cs or record.actor.go ~= root) then return end
         if record.chest == address(chest) then return record.data, record.part, record.name end
         -- 独立模型与龙人的 NPC Core 可能返回旧槽对象。以同一根节点实际消费的胸甲核对。
         local ok, actual = pcall(function() return record.actor.root:call("getPartsObject", CHEST) end)

@@ -26,7 +26,7 @@
       "source": "variants/UBS/src/runtime/UbsHunterFaceGate.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
-      "sha256": "e26b451fdbbafac4e97a6befec73ba29cde7a0f37dd9422c884921de6ca0fa94",
+      "sha256": "ff65bba8b3fdd0e2a4d6d69e36f648364504b1e3bfd10aa0f85a130ac542e2af",
       "source": "variants/UBS/src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {

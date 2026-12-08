@@ -612,6 +612,15 @@ function Driver:owns_outfit(root, body_id)
         and entry.info.generation == self.generation
 end
 
+-- 只读取同一现役根、实际胸甲和当前代次的接管回执。
+function Driver:result_variant_source(root, body_id)
+    if not self:owns_outfit(root, body_id) then return nil end
+    local entry = self.equipped_actors[self.api.identity(root)]
+    local source = entry.outfit_rule
+    if type(source) == "string" and source:match("^ch0[23]_%d%d%d_%d%d%d%d$") then return source end
+    return entry.outfit
+end
+
 function Driver:nearby()
     return self.native:nearby()
 end

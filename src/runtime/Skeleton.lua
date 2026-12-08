@@ -3693,6 +3693,10 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
                                             set_attempted = true
                                             can_reuse_meshes = false
                                             ok_set = safe_call(mesh, "setMaterialsEnable", material_index, desired_material)
+                                            if ok_set and options.result_avm_delivery then
+                                                local read_ok, read_value = safe_call(mesh, "getMaterialsEnable", material_index)
+                                                ok_set = read_ok and read_value == desired_material
+                                            end
                                             if ok_set then
                                                 operation.materials_changed = operation.materials_changed + 1
                                             else
@@ -3711,6 +3715,12 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
                 end
             end
         end
+    end
+    if options.result_avm_delivery and operation.material_set_failed > 0 then
+        operation.status = "result ArmorVariant native setter incomplete"
+        diagnostics.armor_variant = operation
+        remember_operation(operation)
+        return false, operation.status
     end
     if operation.materials_matched > 0 then
         operation.status = "builtin static ArmorVariant applied parts=" .. tostring(operation.parts_with_mesh) .. " material_matches=" .. tostring(operation.materials_matched) .. " material_changes=" .. tostring(operation.materials_changed) .. " carrier=" .. tostring(operation.armor_variant_carrier_strategy or "")
@@ -3763,6 +3773,10 @@ local function apply_armor_variant_with_api(character, target, body_id, options)
         configured_avm_id_empty = avm_body_id == ""
     end
 
+    if not avm_body_id or avm_body_id == "" then
+        local owned = options and options.result_avm_source
+        if type(owned) == "string" and owned:match("^ch0[23]_%d%d%d_%d%d%d%d$") then avm_body_id = owned end
+    end
     if not avm_body_id or avm_body_id == "" then
         if target then
             avm_body_id = target.body_id or body_id or target.bone_system_body_id
@@ -6092,7 +6106,7 @@ local function inspect_character(character, source, resolution, cache_entry, opt
 
     local armor_variant_ok = false
     local armor_variant_status = "not attempted"
-    if final_ok then
+    if final_ok and not options.skip_armor_variant then
         armor_variant_ok, armor_variant_status = apply_armor_variant_with_api(character, target, bone_body_id or body_id or target.body_id, options)
     end
 
@@ -7815,6 +7829,7 @@ local function install_quest_result_hooks()
         summary.hide_attempts, summary.hide_status = state.hide_attempts or 0, state.hide_status
         summary.phase, summary.mot_phase = state.face_phase, state.face_mot_phase
         summary.native_update_result = state.native_update_result
+        summary.variant = state.variant
         summary.variant_ok = state.variant and state.variant.ok
         local item = {
             time = os.clock(), mode = report_key, status = status,
@@ -7835,6 +7850,92 @@ local function install_quest_result_hooks()
         remember_operation(item)
         record_event(report_key, status)
     end
+
+    local function observe_variant(action, state)
+        local creator = field(action, "_NpcVisualCreator")
+        local motion = field(action, "_NpcMotionComponent")
+        local owner = motion and get_game_object_quiet(motion)
+        if not creator or not owner then return nil, "result_variant_actor_missing" end
+        if not same_runtime_object(owner, get_game_object_quiet(creator)) then
+            return nil, "result_variant_actor_mismatch", true
+        end
+        local player = field(action, "_Chara")
+        if get_component(owner, "app.HunterCharacter")
+            or (player and same_runtime_object(owner, get_game_object_quiet(player))) then
+            return nil, "result_variant_player_rejected", true
+        end
+        local owner_id, motion_id, creator_id = quest_object_address(owner), quest_object_address(motion), quest_object_address(creator)
+        if not owner_id or not motion_id or not creator_id then return nil, "result_variant_identity_missing" end
+        local identity = table.concat({owner_id, motion_id, creator_id}, ":")
+        if state.variant_identity and state.variant_identity ~= identity then
+            return nil, "result_variant_actor_replaced", true
+        end
+        state.variant_identity = identity
+        if not nonhuman_family.event_admitted(state, creator, nil, field(creator, "_VisualSetting"), true) then
+            return nil, "result_variant_actor_excluded", state.wmp_admitted == false
+        end
+        if call(creator, "get_IsCreated") ~= true then return nil, "result_variant_creator_pending" end
+        local controller = call(creator, "get_CharaMakeController")
+        if not controller or call(controller, "isFinishPartsSetup") ~= true then
+            return nil, "result_variant_parts_pending"
+        end
+
+        local parts, chest = {}, nil
+        for index = 0, 5 do
+            local part = call(controller, "getPartsObject(app.ArmorDef.ARMOR_PARTS)", index)
+            if part then parts[#parts + 1] = part end
+            if index == 1 then chest = part end
+        end
+        local chest_name = get_game_object_name_quiet(chest)
+        local body_id = body_id_from_object_name(chest_name)
+        local project = rawget(_G, "WildsMakeoverProject")
+        local source = body_id and project and project.result_variant_source
+        local avm_source = type(source) == "function" and source(owner, body_id) or nil
+        local resolution = resolve_target(creator, owner, new_event_cache_entry(), {
+            npc_id = state.npc_id,
+            chest_state = {chest_object = chest, chest_name = chest_name, chest_body_id = body_id,
+                source = report_key, cache_route = report_key},
+            extra_roots = parts, disable_session_cache = true,
+        })
+        local target = resolution and resolution.target
+        body_id = body_id or (resolution and resolution.body_id)
+        if not target and not avm_source then return nil, "result_variant_outfit_unverified" end
+        if not body_id then return nil, "result_variant_body_missing" end
+
+        -- Reacquire the actual component tree each attempt. A good resource holder or a
+        -- completed skeleton is no substitute for materials on this result actor.
+        local has_material = false
+        for _, part in ipairs(parts) do
+            for _, mesh in ipairs(collect_mesh_components_recursive(part)) do
+                local mesh_ready = call(mesh, "get_MeshReady")
+                local material_ready = call(mesh, "get_MaterialReady")
+                if mesh_ready == false or material_ready == false then
+                    return nil, "result_variant_materials_pending"
+                end
+                if (tonumber(call(mesh, "get_MaterialNum")) or 0) > 0 then has_material = true end
+            end
+        end
+        if not has_material then return nil, "result_variant_materials_pending" end
+        return {character = creator, root = owner, parts = parts, target = target or {body_id = body_id},
+            body_id = body_id, avm_source = avm_source, identity = identity}
+    end
+
+    local result_variant = require("WildsMakeoverProject.NpcResultVariant").new({
+        enabled = function() return config.auto_sync_armor_variant ~= false end,
+        current_scene = function(state) return state.generation == scene_generation end,
+        phase = function(action) return tonumber(field(action, "_Phase")) end,
+        clock = os.clock,
+        interval = function() return tonumber(config.readiness_retry_interval) or 0.1 end,
+        max_attempts = function() return tonumber(config.readiness_max_burst_checks) or 12 end,
+        observe = observe_variant,
+        apply = function(actor)
+            local ok, status = apply_armor_variant_with_api(actor.character, actor.target, actor.body_id, {
+                root_obj = actor.root, extra_roots = actor.parts, result_avm_source = actor.avm_source, result_avm_delivery = true,
+            })
+            return ok, status, diagnostics.armor_variant and diagnostics.armor_variant.config_source
+        end,
+    })
+
 
     local function new_state(key)
         local state = { key = key, generation = scene_generation, attempts = 0, checks = 0,
@@ -7936,9 +8037,9 @@ local function install_quest_result_hooks()
         state.before = state.diagnostics and snapshot(action, motion) or { motion = tostring(motion) }
         state.attempts = 1
         quest.attempts = quest.attempts + 1
-        local ok, status, _, _, _, variant, variant_ok = inspect_character(
+        local ok, status = inspect_character(
             creator, report_key, resolution, cache, {
-                root_obj = owner, extra_roots = parts, defer_report = true,
+                root_obj = owner, extra_roots = parts, defer_report = true, skip_armor_variant = true,
                 expected_readiness_signature = ready.signature
             }
         )
@@ -7947,7 +8048,6 @@ local function install_quest_result_hooks()
             state.sample_next = true
             state.sample_settled_at = os.clock() + 0.25
         end
-        state.variant = { ok = variant_ok == true, status = tostring(variant) }
         state.bone_ok = ok == true
         local read_holder, holder = safe_call(ready.custom_skeleton, "get_SkeletonResourceHandle")
         if read_holder and holder then
@@ -7967,11 +8067,13 @@ local function install_quest_result_hooks()
         local key = quest_object_address(action)
         if not key then return end
         local state = states[key]
-        if state and state.generation ~= scene_generation then
+        local variant_retired = state and state.generation ~= scene_generation
+        if variant_retired then
             stop_face_trace(state, "scene generation changed")
             face_relay.stop(state, "scene generation changed")
             stop_face_visibility(state, "scene generation changed")
             state.face_data = nil
+            result_variant.cancel(state, "result_variant_scene_changed")
             state.face_status = "scene generation changed; face wait cancelled"
             remember(state, state.status)
             state = nil
@@ -7986,22 +8088,26 @@ local function install_quest_result_hooks()
                 state.settled = snapshot(action, field(action, "_NpcMotionComponent"))
                 remember(state, "settled readback; " .. state.status)
             end
-            if state.face_data or state.trace_pending or state.relay_enabled or state.visibility_enabled then return state end
+            if state.face_data or state.trace_pending or state.relay_enabled or state.visibility_enabled
+                or result_variant.pending(state) then return state end
             return
         end
         state = state or new_state(key)
+        if variant_retired then result_variant.cancel(state, "result_variant_scene_changed") end
         if tonumber(field(action, "_Phase")) ~= 0 then
             state.finished = true
             remember(state, "WAIT exit not observed; no late skeleton write")
-            return
+            return result_variant.pending(state) and state or nil
         end
         state.checks = state.checks + 1
         if state.checks > 2400 or os.clock() - state.started > 15 then
             state.finished = true
             remember(state, "bounded WAIT budget exceeded; no late skeleton write")
+            result_variant.cancel(state, "result_variant_wait_expired")
             return
         end
-        return process(action, state)
+        local prepared = process(action, state)
+        return prepared or (result_variant.pending(state) and state or nil)
     end
 
     local function face_status(state, message, stop)
@@ -8220,6 +8326,7 @@ local function install_quest_result_hooks()
                     if not paused then
                         paused = true
                         for _, state in pairs(states) do
+                            result_variant.cancel(state, "result_variant_suspended")
                             stop_face_trace(state, "result suspended")
                             face_relay.stop(state, "result suspended")
                             stop_face_visibility(state, "result suspended")
@@ -8248,6 +8355,7 @@ local function install_quest_result_hooks()
                 if action and state then
                     state.native_update_result = native_update_result(retval)
                     if state.native_update_result == 1 then
+                        result_variant.cancel(state, "result_variant_native_end")
                         if state.face_data then state.face_status = "native update ended before face completion" end
                         state.face_data = nil
                         state.sample_next, state.sample_settled_at = nil, nil
@@ -8258,6 +8366,11 @@ local function install_quest_result_hooks()
                         return retval
                     end
                     if config.enabled and not scene_transition.active then
+                        local variant_ok, changed = pcall(result_variant.advance, action, state)
+                        if not variant_ok then
+                            result_variant.cancel(state, "result_variant_error: " .. tostring(changed))
+                        end
+                        if not variant_ok or changed then remember(state, state.status or "result variant observed") end
                         local ok, message = pcall(finish_face, action, state)
                         if not ok then record_error(action, message) end
                         if ok then
@@ -8271,6 +8384,7 @@ local function install_quest_result_hooks()
                             end
                         end
                     else
+                        result_variant.cancel(state, "result_variant_suspended")
                         face_status(state, "result suspended in original callback", true)
                         face_relay.stop(state, "result suspended in original callback")
                         stop_face_visibility(state, "result suspended in original callback")
@@ -8286,6 +8400,7 @@ local function install_quest_result_hooks()
                 if not key then return end
                 local state = states[key]
                 if state then
+                    result_variant.cancel(state, "result_variant_action_exited")
                     if state.face_data then state.face_status = "action exited before face completion" end
                     state.face_data = nil
                     face_relay.stop(state, "action exited")
