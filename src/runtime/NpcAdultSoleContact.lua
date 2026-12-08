@@ -22,19 +22,39 @@ function Contact.measure(args)
     if not (height and height>0 and height<math.huge) then return end
     local catalog = args.catalog[args.body]
     local match = catalog and catalog.rig==args.rig_key
-    local bounds,known = {},false
+    local bounds, packed_paths, known = {}, nil, false
+    local function add_support(support)
+        if support and (next(support.L or {}) or next(support.R or {})) then
+            bounds[#bounds+1]=support
+            return true
+        end
+    end
     for _,part in ipairs(args.parts) do
         local uri=args.path(part.mesh,"getMesh")
         local name=uri and uri:gsub("%.241111606$","")
         if name and name~="" then
-            local _,_,_,_,support=args.palette(name,true)
-            if support and (next(support.L or {}) or next(support.R or {})) then
-                bounds[#bounds+1]=support
+            local _,_,_,_,support,loose=args.palette(name,true)
+            if add_support(support) then
                 if catalog and catalog.sources[name] then known=true else match=false end
+            elseif not loose and part.adult_sole and args.packed_palette then
+                packed_paths = packed_paths or {}
+                packed_paths[#packed_paths+1] = name
             end
         end
     end
     if match and known then return catalog.metres,"measured_vertices" end
+    local from_pak = false
+    if #bounds == 0 and packed_paths then
+        local pending
+        -- 仅补没有散装覆盖、且参与鞋底映射的网格。外观包的实测结果优先。
+        for _, path in ipairs(packed_paths) do
+            local support, status = args.packed_palette(path)
+            if status == "pending" then pending = true end
+            add_support(support)
+        end
+        if pending then return nil,"packed_sole_pending" end
+        from_pak = #bounds > 0
+    end
     if #bounds==0 then return end
 
     -- For a newly installed shoe, project its actual skin bounds into the
@@ -83,7 +103,7 @@ function Contact.measure(args)
     -- 装备就绪仍可能采到悬空的脚踝。修鞋底接触面时，以当前套装的
     -- 鞋形和脚踝包络为依据，超出整只鞋的校正量交回装配队列重采。
     if math.abs(lift)>shoe_span then return nil,"skin_bounds_off_ground" end
-    return lift/height,"skin_bounds"
+    return lift/height,from_pak and "packed_skin_bounds" or "skin_bounds"
 end
 
 return Contact

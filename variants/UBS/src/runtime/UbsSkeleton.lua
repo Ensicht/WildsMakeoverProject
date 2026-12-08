@@ -7,6 +7,7 @@ local RigResource = require(prefix .. "NpcNeckResource")
 local FaceReceiver = require(prefix .. "NpcFaceReceiver")
 local Expressions = require(prefix .. "UbsExpressions")
 local HunterGate = require(prefix .. "UbsHunterFaceGate")
+local SelectedOutfit = require(prefix .. "UbsSelectedOutfit")
 local Module = {}
 
 local function normalized(path)
@@ -43,6 +44,12 @@ function Module.new(env)
         resource_path = Module.path,
     }
 
+    local selected = SelectedOutfit.new(env, function(...)
+        if result.outfit_profile_changed then result.outfit_profile_changed(...) end
+    end)
+    result.outfit_profile = selected.get
+    result.outfit_profile_observed = selected.available
+
     local checked, sees_cbs
     local rig_paths, paused_rigs = {}, {}
     local make_before, make_wrapper, templates_before, templates_wrapper
@@ -73,7 +80,8 @@ function Module.new(env)
     function result.record_wyverian_skeleton(entry, body, original, desired)
         -- 记录随现有角色登记释放。只有已提交的、从作者骨架派生的私有路径需要保留。
         local is_private = type(desired) == "string" and normalized(desired):match("^wmpskeleton/wmp_")
-        local is_author = type(original) == "string" and normalized(original):match("^bonesystem/")
+        local is_author = type(original) == "string"
+            and (normalized(original):match("^bonesystem/") or normalized(original):match("^unibonesystem/"))
         entry.ubs_private_skeleton = is_private and is_author and type(body) == "string"
             and {body = body, original = original, desired = desired} or nil
     end
@@ -104,6 +112,7 @@ function Module.new(env)
                     -- 保留同套装已挂好的派生骨架，UBS 的显隐、表情及换装仍按原流程执行。
                     if body == binding.body and Module.matches(requested, binding.original)
                         and debug.setlocal(depth, request_slot, mounted) == "skel" then
+                        selected.preserve(actor, binding.original, mounted)
                         stats.private_preserved = stats.private_preserved + 1
                     end
                     return
@@ -127,6 +136,7 @@ function Module.new(env)
 
     local function restore_observer()
         restore_actor_rigs()
+        selected.close()
         if checked then
             if make_wrapper and checked.make_rig == make_wrapper then checked.make_rig = make_before end
             if templates_wrapper and checked.templates_ready == templates_wrapper then checked.templates_ready = templates_before end
@@ -203,7 +213,7 @@ function Module.new(env)
         return native
     end
 
-    local expressions = Expressions.new(env, provider)
+    local expressions = Expressions.new(env, provider, selected.scan)
     result.bind_npc_face = expressions.bind
     result.allow_result_face = expressions.allow_result_face
     result.configure_expressions = expressions.configure
@@ -251,7 +261,10 @@ function Module.new(env)
     function result.apply_outfit(skeleton, data, original, fallback)
         local expected = Module.path(data)
         if data.Enable == false or data.FixBone == false then return true, "authored_skeleton_disabled" end
-        if not expected then return false, "skeleton_path_unavailable" end
+        if not expected then
+            if data.ubs_selected then return true, "ubs_native_skeleton" end
+            return false, "skeleton_path_unavailable"
+        end
         local native, reason = provider()
         if not native then return false, reason end
 

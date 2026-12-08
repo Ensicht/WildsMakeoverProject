@@ -165,13 +165,15 @@ local function attach()
     local command_ok, command = pcall(json.load_file, bridge_module.COMMAND)
     if not command_ok then command = nil end
     local startup_paths = type(command) == "table" and command.operation == "status" and command.startup_skeleton_paths
-    local function scan_startup_paths()
+    -- 原版 BoneSystem 有自己的 Lua 状态，通过现有模块入口取得只读资源接口。
+    local loaded, native = pcall(function()
         local open = package.loadlib("reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
-        local api = type(open) == "function" and open()
-        if api and type(api.scan_startup_paths) == "function" then return api.scan_startup_paths() end
-    end
+        if type(open) == "function" then return open() end
+    end)
+    if not loaded then native = nil end
+    backend.packed_foot_mesh = native and native.packed_foot_mesh
     bridge_module.run_skeleton_startup(environment, function() script(backend) end,
-        startup.glob, startup_paths, scan_startup_paths)
+        startup.glob, startup_paths, native and native.scan_startup_paths)
     assert(rawget(_G, "WMPSkeleton"), "WMP skeleton service did not start")
     if expression and expression.observe_stock then sdk.bind_face = expression.observe_stock end
     _G.__WMPBoneSystemBridgeReady = true

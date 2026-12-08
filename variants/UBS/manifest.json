@@ -13,7 +13,7 @@
       "source": "variants/UBS/src/runtime/Extensions/Registry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "b48863972b3098a05d6f5ec5e3da7ef96a645f6a8b5ace4911155ee4966a3b5f",
+      "sha256": "3ec745080086e14618b715c98f79d9cf7af2661338ac1d932afd23b9198bb2b2",
       "source": "variants/UBS/src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonClient.lua": {
@@ -24,6 +24,10 @@
     },
     "reframework/autorun/WildsMakeoverProject/UbsHunterFaceGate.lua": {
       "source": "variants/UBS/src/runtime/UbsHunterFaceGate.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
+      "sha256": "e26b451fdbbafac4e97a6befec73ba29cde7a0f37dd9422c884921de6ca0fa94",
+      "source": "variants/UBS/src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
       "source": "variants/UBS/src/runtime/UbsSkeleton.lua"

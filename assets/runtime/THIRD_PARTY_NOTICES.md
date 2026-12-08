@@ -83,3 +83,6 @@ Python, Windows SDK, MSVC and LLVM-MinGW are supplied by the developer.
 Runtime licenses for the statically linked toolchain remain at
 `licenses/LLVM-MinGW.txt`, `licenses/MinGW-w64.txt`,
 `licenses/MinGW-w64-runtime.txt` and `licenses/winpthreads.txt`.
+
+Zstandard 1.6.0 supplies the PAK mesh decompressor under its BSD license.
+See https://github.com/meta/zstd/releases/tag/v1.6.0 and Zstandard-LICENSE.txt.

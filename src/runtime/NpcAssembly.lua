@@ -26,17 +26,19 @@ local function resource_key(name)
     return name:lower():gsub("^@", ""):gsub("\\", "/"):gsub("^natives/stm/", ""):gsub("%.3$", "")
 end
 
-local function make_snapshot(self, store)
+local function make_snapshot(self, store, saved_outfits)
     local external = store.external or {}
     local value = store.value
     local sources = value.face_matching and FaceRules.references(value.face_matching) or value.general.face_sources
     local personal_faces, personal_status = PersonalCache.freeze(self.api, self.json, sources)
     return {schema="wmp.static-inputs.v1", settings=store.value,
         external={rules=external.rules or {}, rows=external.rows or {}},
-        previous_personal_faces=personal_faces, personal_face_initial=personal_status}
+        previous_personal_faces=personal_faces, personal_face_initial=personal_status,
+        saved_outfits_deferred=store.outfit_source == "saved" and saved_outfits
+            and not saved_outfits.cached_at_start or nil}
 end
 
-function Assembly.open(env, store)
+function Assembly.open(env, store, saved_outfits)
     local self = setmetatable({json=env.json, sdk=env.sdk, stage="unavailable", accepted={}, count=0}, Assembly)
     local step = "load_session_api"
     local ok, failure = pcall(function()
@@ -59,7 +61,7 @@ function Assembly.open(env, store)
         -- Freeze admission as well as selection. A menu save or a fresh Lua VM
         -- must not change which already-dressed NPCs keep their skeletons.
         step = "freeze_inputs"
-        local bytes = state.inputs or assert(self.api.inputs(self.json.dump_string(make_snapshot(self, store))))
+        local bytes = state.inputs or assert(self.api.inputs(self.json.dump_string(make_snapshot(self, store, saved_outfits))))
         step = "decode_inputs"
         local input = self.json.load_string(bytes)
         assert(type(input) == "table" and input.schema == "wmp.static-inputs.v1", "invalid_input_snapshot")
@@ -88,10 +90,26 @@ function Assembly.open(env, store)
             self.settings, self.index = nil, nil
         else
             assert(state.stage == "selected", "invalid_session_stage")
+            -- 首次没有保存套装缓存时，只为下一次游戏启动准备缓存。
+            -- 标志随静态输入冻结，读档、切图和 REF 重载都不会迟装或切换到动态方案。
+            if input.saved_outfits_deferred == true then
+                self.saved_outfits_deferred, self.stage = true, "deferred"
+                self:update_saved_outfit_state(saved_outfits)
+            end
         end
     end)
     if not ok then self.stage, self.reason, self.failure_stage = "unavailable", tostring(failure), step end
     return self
+end
+
+function Assembly:update_saved_outfit_state(source)
+    if not self.saved_outfits_deferred then return false end
+    local reason = "waiting_for_saved_outfits"
+    if source and source.write_failed then reason = "saved_outfit_cache_write_failed"
+    elseif source and source.snapshot then reason = "saved_outfits_restart_required" end
+    local changed = self.reason ~= reason
+    self.reason = reason
+    return changed
 end
 
 local function verified_rows(plan, coverage)
@@ -131,6 +149,9 @@ local function verified_rows(plan, coverage)
                     "unverified_private_author_asset")
                 row.helper_uri, row.author_appearance = helper:gsub("%.18$", ""), appearance
             end
+            -- 保存栏位的规则 ID 与实际装备编号各自保留。骨架和显隐使用已验明的胸甲。
+            local chest = row.slots[2]
+            row.body_id = string.format("ch%02d_%03d_%03d2", row.gender + 2, chest[1], chest[2])
             row.equipment, accepted[key] = equipment, row
         end
         if row.runtime_size then
@@ -439,7 +460,8 @@ end
 -- This may run again when the native equipment catalog becomes readable. An
 -- already frozen plan is always restored byte-for-byte, even after a Lua reset.
 function Assembly:prepare(resolve_catalog, inventory, compatibility, publisher, appearance, timing, initial_preparation)
-    if self.mode ~= "static" or self.stage == "failed" or self.stage == "unavailable" or self.prepared then return end
+    if self.mode ~= "static" or self.saved_outfits_deferred
+        or self.stage == "failed" or self.stage == "unavailable" or self.prepared then return end
     local step = "resolve_catalog"
     local ok, err = pcall(function()
         if not self.plan then
@@ -700,6 +722,7 @@ function Assembly:observe(driver, info)
     end
     local root = driver.api.identity(info.source)
     local expected_visual = row.instance_visual or row.asset
+    local body_id = row.body_id or row.outfit
     if row.relay_fixed_id then
         local reader = driver.native.reader
         if not registered_actor(info, row, reader, row.relay_fixed_id) then
@@ -708,7 +731,7 @@ function Assembly:observe(driver, info)
     end
     -- Keep instance ownership tied to the actual actor even when the visual input is shared.
     local reused = old and old.static_input and old.life_key == info.life_key and old.root_key == root
-        and old.info.actor_key == info.actor_key and old.outfit == row.outfit and old.visual_asset == expected_visual
+        and old.info.actor_key == info.actor_key and old.outfit == body_id and old.visual_asset == expected_visual
     local entry = old
     if row.face_generation then
         local ok, validated, reason = pcall(verify_process_face, self, row, info.source, driver.native, info)
@@ -751,7 +774,7 @@ function Assembly:observe(driver, info)
         if not ok or not retained then return reject("preserved_native_face_core_or_size_readback_mismatch") end
         if row.retained_head_package_policy then
             local face, hair = false, false
-            if driver.outfit_policy then face, hair = driver.outfit_policy:visibility(row.outfit) end
+            if driver.outfit_policy then face, hair = driver.outfit_policy:visibility(body_id) end
             if (not Compatibility.preserve_native_head(face,hair)) ~= row.native_head_hidden then
                 return reject("independent_native_head_visibility_changed")
             end
@@ -821,12 +844,13 @@ function Assembly:observe(driver, info)
             end
         end
         entry = {key=info.key, life_key=info.life_key, info=info, replacement=info.source,
-            source=info.source, root_key=root, outfit=row.outfit, visual_asset=expected_visual,
+            source=info.source, root_key=root, outfit=body_id, visual_asset=expected_visual,
+            outfit_rule=row.outfit ~= body_id and row.outfit or nil,
             reason="static_native", static_input=true, face_generation=row.face_generation,
             size_plan=row.runtime_size, core_category=row.runtime_size and row.native_core, retained_native_age=row.retained_native_age,
             small_wyverian=row.small_wyverian}
         if driver.outfit_policy then
-            entry.hide_native_face, entry.hide_native_hair = driver.outfit_policy:visibility(row.outfit)
+            entry.hide_native_face, entry.hide_native_hair = driver.outfit_policy:visibility(body_id)
         end
         assert(driver.api.retain(info.source) == true, "static_source_retain_failed")
         entry.source_held = true
@@ -885,7 +909,7 @@ function Assembly:size_received(entry, info, driver)
     end
     if retained then
         if driver.outfit_policy then
-            local face, hair = driver.outfit_policy:visibility(row.outfit)
+            local face, hair = driver.outfit_policy:visibility(entry.outfit)
             if (not Compatibility.preserve_native_head(face,hair)) ~= retained.head_hidden then
                 return reject("retained_age_visibility_changed")
             end

@@ -74,16 +74,7 @@ local function authored_toes(read, hierarchy, world, bones, joints, palette)
     return aliases
 end
 
-function M.read(file, measure_sole)
-    local size = assert(file:seek("end"))
-    local function read(offset, count)
-        assert(offset >= 0 and count >= 0 and offset <= size-count)
-        assert(file:seek("set", offset))
-        if count == 0 then return "" end
-        local raw = assert(file:read(count))
-        assert(#raw == count)
-        return raw
-    end
+local function read_palette(read, size, measure_sole)
     local head = read(0,160)
     assert(head:sub(1,4) == "MESH")
     local names = string.unpack("<I2",head,21)
@@ -124,17 +115,61 @@ function M.read(file, measure_sole)
     return used,height_ok and heights or nil,alias_ok and aliases or nil,flags,height_ok and support or nil
 end
 
+function M.read(file, measure_sole)
+    local size = assert(file:seek("end"))
+    local function read(offset, count)
+        assert(offset >= 0 and count >= 0 and offset <= size-count)
+        assert(file:seek("set", offset))
+        if count == 0 then return "" end
+        local raw = assert(file:read(count))
+        assert(#raw == count)
+        return raw
+    end
+    return read_palette(read, size, measure_sole)
+end
+
+local function mesh_key(path)
+    path = tostring(path or ""):lower():gsub("\\","/"):gsub("^@","")
+    local name = path:match("^(art/model/character/[cm]h0[23]/[%w_/%-]+%.mesh)$")
+        or path:match("^(art/model/character/[cm]h0[23]/[%w_/%-]+%.mesh)%.241111606$")
+    if name and #name <= 260 then return name end
+end
+
+-- 原包数据在工作线程读取，一次只缓存 Lua 解算所需的鞋底包络。
+function M.packed(read_mesh)
+    local cache = {}
+    return function(path)
+        local key = mesh_key(path)
+        if not key then return end
+        local result = cache[key]
+        if not result then
+            local bytes, provider = read_mesh(key .. ".241111606")
+            if provider == "pending" then return nil, "pending" end
+            result = {}
+            if type(bytes) == "string" then
+                local size = #bytes
+                local function read(offset, count)
+                    assert(offset >= 0 and count >= 0 and offset <= size - count)
+                    return bytes:sub(offset + 1, offset + count)
+                end
+                local ok, _, _, _, _, support = pcall(read_palette, read, size, true)
+                if ok then result.support = support end
+            end
+            cache[key] = result
+        end
+        return result.support
+    end
+end
+
 function M.new(io_api)
     local cache = {}
     return function(path, measure_sole)
-        path = tostring(path or ""):lower():gsub("\\","/"):gsub("^@","")
-        local name = path:match("^(art/model/character/[cm]h0[23]/[%w_/%-]+%.mesh)$")
-            or path:match("^(art/model/character/[cm]h0[23]/[%w_/%-]+%.mesh)%.241111606$")
-        if not name or #name > 260 then return nil end
+        local name = mesh_key(path)
+        if not name then return nil end
         local result = cache[name]
         if result == nil or (measure_sole and not result.measured) then
             local file = io_api.open("$natives/STM/"..name..".241111606","rb")
-            result = {measured=measure_sole or not file}
+            result = {measured=measure_sole or not file, loose=file~=nil}
             if file then
                 local ok,count,heights,toes,flags,support = pcall(M.read,file,measure_sole)
                 file:close()
@@ -145,7 +180,7 @@ function M.new(io_api)
             end
             cache[name] = result
         end
-        return result.count,measure_sole and result.heights or nil,result.toes,result.flags,result.support
+        return result.count,measure_sole and result.heights or nil,result.toes,result.flags,result.support,result.loose
     end
 end
 

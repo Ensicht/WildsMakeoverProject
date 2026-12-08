@@ -42,6 +42,7 @@ function Client:start(startup_paths)
     self.api = Ubs.new(scope)
     local scan = {}
     local native = env.WMPStaticSession
+    self.api.packed_foot_mesh = native and native.packed_foot_mesh
     Paths.run_skeleton_startup(runtime, function() script(self.api) end,
         scan, startup_paths, native and native.scan_startup_paths)
     if type(scope.WMPSkeleton) ~= "table" then return nil, "wmp_instance_repair_not_started" end

@@ -53,6 +53,7 @@ end
 
 function Module.game_path(fbx, private)
     if type(fbx) ~= "string" or fbx == "" then return nil end
+    if private and fbx:lower():match("^unibonesystem/.+%.fbxskel$") then return fbx end
     local folder = private and is_wmp_rig(fbx) and "WMPSkeleton" or "BoneSystem"
     return folder .. "/" .. fbx .. ".fbxskel"
 end

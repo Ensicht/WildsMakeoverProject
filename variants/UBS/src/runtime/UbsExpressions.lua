@@ -43,12 +43,12 @@ local function joint_names(root, face)
     if #names > 0 then return names end
 end
 
-function Module.new(env, provider)
+function Module.new(env, provider, on_scan)
     local settings = env.WMPNpcPerformance or {}
     local config = read_config(env)
     local reader = { sdk = env.sdk }
     local native = Native.new(env.sdk, config, Receiver, function() return Reader.origin(reader) end, true)
-    local hunter = HunterGate.new(env)
+    local hunter = HunterGate.new(env, on_scan)
     local records, copies, retiring = {}, {}, {}
     local load = env.package.loadlib
     local verify = load("reframework/plugins/WMPNpcFace.dll", "wmp_npc_face_validate")
@@ -92,7 +92,7 @@ function Module.new(env, provider)
     function self.bind(root, data, context)
         if not instance_enabled or not verify or not copy or data.Enable == false or records[context.life] then return end
         local explicit = config(data, "BindFace") == true
-        local fallback = not explicit and not context.event and settings.disable_npc_sks == true
+        local fallback = not data.ubs_selected and not explicit and not context.event and settings.disable_npc_sks == true
             and config({}, "BindFace") == true and native.allow_fallback(root)
         if not explicit and not fallback then return end
         local life = context.life

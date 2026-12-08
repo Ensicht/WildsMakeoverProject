@@ -1,0 +1,205 @@
+-- 复用 UBS 已匹配的装备配置。只在作者装配回调中收取结果，不重复匹配骨骼签名。
+local Module = {}
+local CHEST = 3471977595
+local SETTINGS = {"BindFace", "BindPart", "HideFace", "HideHair", "HideSlinger", "DispOffOutDoorCookingHelm"}
+
+local function author_source(info)
+    local path = info and info.source and info.source:gsub("\\", "/"):lower()
+    return path and (path == "@unifiedbonesystem.lua" or path:match("/unifiedbonesystem%.lua$"))
+end
+
+local function address(object)
+    return object and object:get_address()
+end
+
+local function data_for(source, alias)
+    local data = {ubs_selected = true, Enable = source.kind ~= "off"}
+    local settings = source.t
+    if type(settings) == "table" then
+        for _, key in ipairs(SETTINGS) do data[key] = settings[key] end
+    end
+    if type(source.skel) == "string" then
+        local path = source.skel:gsub("\\", "/"):gsub("^@", ""):gsub("%.fbxskel%.7$", ".fbxskel")
+        if alias and path == alias.mounted then path = alias.original end
+        data.FbxPath = path:match("^BoneSystem/(.+)%.fbxskel$")
+        if not data.FbxPath and path:lower():match("^unibonesystem/.+%.fbxskel$") then data.FbxPath = path end
+        if not data.FbxPath then return nil end
+    end
+    return data
+end
+
+local function same_data(a, b)
+    if a == b then return true end
+    if not a or not b or a.FbxPath ~= b.FbxPath or a.Enable ~= b.Enable then return false end
+    for _, key in ipairs(SETTINGS) do if a[key] ~= b[key] then return false end end
+    return true
+end
+
+local function upvalue(debug, callback, name)
+    if type(callback) ~= "function" then return end
+    local index = 1
+    while true do
+        local key, value = debug.getupvalue(callback, index)
+        if not key then return end
+        if key == name then return value, index end
+        index = index + 1
+    end
+end
+
+-- UBS 已经读过作者的网格与 CBS 骨架。实时骨点可能受 NPC 原生脸和重定向影响。
+-- 仅在源资源确实匹配时沿用其文件检查，由作者自己的流程完成挂骨。
+local function install_cbs_fit(env, native, debug, update)
+    if type(native.cbs_part_info) ~= "function" or not env.sdk then return end
+    local fit, slot = upvalue(debug, update, "cbs_fits")
+    local read_config = upvalue(debug, update, "load_part_json")
+    local installed = upvalue(debug, read_config, "cbs_installed")
+    local parts = upvalue(debug, installed, "part_info")
+    if type(fit) ~= "function" or type(parts) ~= "table" then return end
+    local mesh_type
+    local function fits_source(actor, body, fbx)
+        local known = parts[body]
+        if not known or known.part ~= body or known.fbx ~= fbx or known.fit ~= true
+            or known.fbx_found ~= true or known.mesh_found ~= true then return false end
+        local owns = env.WildsMakeoverProject and env.WildsMakeoverProject.owns_npc_outfit
+        if not owns or not actor.go or not actor.root or not owns(actor.go, body) then return false end
+        local family, set, variant = body:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
+        if not family then return false end
+        local part = actor.root:call("getPartsObject", CHEST)
+        if not part or part:call("get_Name") ~= body then return false end
+        mesh_type = mesh_type or env.sdk.typeof("via.render.Mesh")
+        local mesh = mesh_type and part:call("getComponent(System.Type)", mesh_type)
+        local resource = mesh and mesh:call("getMesh()")
+        local path = resource and resource:call("get_ResourcePath")
+        if type(path) ~= "string" then return false end
+        path = path:gsub("\\", "/"):lower():gsub("^@", ""):gsub("^natives/stm/", ""):gsub("%.mesh%.%d+$", ".mesh")
+        local expected = table.concat({"art/model/character",family,set,variant,"2",body .. ".mesh"},"/")
+        return path == expected
+    end
+    -- 旧补偿只改变匹配结论和说明。原生其余返回值沿用作者的判定。
+    local function prefer_proven_source(actor, body, fbx, result, reason, ...)
+        if result == false and type(reason) == "string" and reason:match("^body %d+/%d+ bones$") then
+            local ok, confirmed = pcall(fits_source, actor, body, fbx)
+            if ok and confirmed then return true, reason .. "; worn source mesh matches", ... end
+        end
+        return result, reason, ...
+    end
+    local function check(actor, body, fbx)
+        return prefer_proven_source(actor, body, fbx, fit(actor, body, fbx))
+    end
+    if debug.setupvalue(update, slot, check) ~= "cbs_fits" then return end
+    return function()
+        local _, current = debug.getupvalue(update, slot)
+        if current == check then debug.setupvalue(update, slot, fit) end
+    end
+end
+
+function Module.new(env, changed)
+    local debug = env.debug
+    local roots = {}
+    local profiles = setmetatable({}, {__mode = "k"})
+    local cached = setmetatable({}, {__mode = "k"})
+    local aliases = setmetatable({}, {__mode = "k"})
+    local owner, slot, original, wrapped, close_cbs_fit
+    local observer = {}
+
+    local function publish(actor, source)
+        local root, region = rawget(actor, "go"), rawget(actor, "root")
+        local row = roots[address(root)]
+        if not row or row.id ~= actor.nid or row.generation ~= actor.ngen or not region then return end
+        -- 面部资源晚到会让 UBS 继续重试。骨架已经挂好时仍可公布本轮选中的来源。
+        if not actor.applied then
+            local holder = actor.cs and actor.cs:call("get_SkeletonResourceHandle")
+            if not source.skel or not holder or holder:call("get_ResourcePath") ~= source.skel then return end
+        end
+        local part = region:call("getPartsObject", CHEST)
+        local chest = address(part)
+        if not chest then return end
+        local before = profiles[row]
+        local data = type(source.cfg) == "string" and data_for(source, aliases[actor]) or nil
+        local previous = before and before.data
+        cached[actor] = {source = source, id = row.id, generation = row.generation}
+        if before and before.chest == chest and same_data(previous, data) then return end
+        profiles[row] = data and {chest = chest, part = part, name = part:call("get_Name"),
+            actor = actor, data = data} or nil
+        if data or previous then changed(root, part, previous, data) end
+    end
+
+    local function connect(native)
+        if not debug or not debug.getinfo or not debug.getupvalue or not debug.setupvalue then return end
+        local depth = 2
+        while true do
+            local info = debug.getinfo(depth, "Sf")
+            if not info then return end
+            if author_source(info) then
+                local index = 1
+                while true do
+                    local key, update = debug.getupvalue(info.func, index)
+                    if not key then break end
+                    if key == "update_actor" and type(update) == "function"
+                        and author_source(debug.getinfo(update, "S")) then
+                        local function observe(actor)
+                            local result = update(actor)
+                            local source, prior = rawget(actor, "src"), cached[actor]
+                            if type(source) == "table"
+                                and (prior or type(source.cfg) == "string")
+                                and (not prior or prior.source ~= source or prior.id ~= actor.nid
+                                    or prior.generation ~= actor.ngen) then
+                                pcall(publish, actor, source)
+                            end
+                            return result
+                        end
+                        if debug.setupvalue(info.func, index, observe) == key then
+                            owner, slot, original, wrapped = info.func, index, update, observe
+                            close_cbs_fit = install_cbs_fit(env, native, debug, update)
+                        end
+                        return
+                    end
+                    index = index + 1
+                end
+            end
+            depth = depth + 1
+        end
+    end
+
+    function observer.scan(current, native)
+        roots = current
+        -- 这些入口用于 UBS 的独立配置功能。早期后端继续使用原有装配兼容。
+        if not owner and type(native.config_names) == "function" and type(native.part_bones) == "function" then
+            connect(native)
+        end
+    end
+
+    function observer.get(root, chest)
+        if not next(profiles) then return end
+        local row = roots[address(root)]
+        local record = profiles[row]
+        if not record or record.actor.nid ~= row.id or record.actor.ngen ~= row.generation then return end
+        if record.chest == address(chest) then return record.data, record.part, record.name end
+        -- 独立模型与龙人的 NPC Core 可能返回旧槽对象。以同一根节点实际消费的胸甲核对。
+        local ok, actual = pcall(function() return record.actor.root:call("getPartsObject", CHEST) end)
+        if ok and address(actual) == record.chest then return record.data, actual, record.name end
+    end
+
+    function observer.preserve(actor, original_path, mounted)
+        aliases[actor] = {original = original_path, mounted = mounted}
+    end
+
+    function observer.available() return owner ~= nil end
+
+    function observer.close()
+        if close_cbs_fit then close_cbs_fit(); close_cbs_fit = nil end
+        if owner then
+            local _, current = debug.getupvalue(owner, slot)
+            if current == wrapped then debug.setupvalue(owner, slot, original) end
+        end
+        owner, slot, original, wrapped = nil, nil, nil, nil
+        roots = {}
+        for _, cache in ipairs({profiles, cached, aliases}) do
+            for key in pairs(cache) do cache[key] = nil end
+        end
+    end
+
+    return observer
+end
+
+return Module

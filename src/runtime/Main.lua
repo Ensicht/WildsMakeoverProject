@@ -9,7 +9,7 @@ local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
 Main.__index = Main
-Main.VERSION = "1.1.0"
+Main.VERSION = "1.2.0"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -93,8 +93,14 @@ function Main:work_saved_outfits(runtime, now)
         ready = runtime:refresh_index()
         if ready then runtime:queue_catalog_warmup() end
     else ready = self.saved_outfits:refresh() end
+    if self.assembly:update_saved_outfit_state(self.saved_outfits) then
+        self:write_startup_receipt(self.startup_timing, false, true)
+    end
     job.attempts = job.attempts + 1
-    if ready or job.attempts >= 5 then self.saved_outfits_job = nil; return false end
+    if ready and not self.saved_outfits.write_failed or job.attempts >= 5 then
+        self.saved_outfits_job = nil
+        return false
+    end
     job.due = now + 0.5
     return true
 end
@@ -116,7 +122,7 @@ function Main:install(entry_us)
         if store.outfit_source then
             self.saved_outfits = require("WildsMakeoverProject.SavedOutfits").new(env.sdk, storage)
         end
-        self.assembly = require("WildsMakeoverProject.NpcAssembly").open(env, self.store)
+        self.assembly = require("WildsMakeoverProject.NpcAssembly").open(env, self.store, self.saved_outfits)
         self.personal_faces = PersonalCache.new(self.assembly.api, env.json)
         self.active_npc_mode = self.assembly.mode
         if self.active_npc_mode == "static" and config_timing then
@@ -232,7 +238,7 @@ function Main:install(entry_us)
         -- entering the script. Later catalog callbacks must use modules already loaded.
         local inventory, early_catalog
         if timing then timing:advance("static_tables_and_adapters") end
-        if assembly.mode == "static" and assembly.stage ~= "unavailable" then
+        if assembly.mode == "static" and assembly.stage ~= "unavailable" and not assembly.saved_outfits_deferred then
             inventory = m.StaticInventory or require("WildsMakeoverProject.StaticInventory")
             early_catalog = m.EarlyArmorCatalog or require("WildsMakeoverProject.EarlyArmorCatalog")
         end
@@ -507,6 +513,9 @@ function Main.start(env, options, entry_us)
         snapshot = function() return self:snapshot() end,
         report = function() return self:report() end,
         inspect_actor = function(spec) return self:inspect_actor(spec) end,
+        owns_npc_outfit = function(root, body_id)
+            return not self.closed and self.driver and self.driver:owns_outfit(root, body_id)
+        end,
         search = function()
             if not self.ready or self.closed then return nil, "not_ready" end
             local ok, err = self.service:search()

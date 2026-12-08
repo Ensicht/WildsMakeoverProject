@@ -69,6 +69,32 @@ local function read(api, json, selected)
     return entries, "ready", digest
 end
 
+local function native_empty_name()
+    local ok, value = pcall(function()
+        return sdk.find_type_definition("app.cNameHash"):get_field("EmptyHash"):get_data(nil)
+    end)
+    if ok and math.tointeger(value) then return math.tointeger(value) & 0xffffffff end
+end
+
+-- 缓存已经通过图谱校验。静态发布前单独筛掉含空槽或空名称的脸，
+-- 其余缓存来源及用户规则可继续使用。这一步只在进程冻结缓存时执行。
+local function has_named_edits(graph, empty)
+    for _, node in ipairs(graph) do
+        if node.type == "app.characteredit.cEditValues" then
+            local refs = node.fields._Values
+            if type(refs) == "table" then
+                for _, index in ipairs(refs) do
+                    local row = graph[index]
+                    local key = row and graph[row.fields._Key]
+                    local hash = key and math.tointeger(key.fields._Hash)
+                    if not hash or (hash & 0xffffffff) == empty then return false end
+                end
+            end
+        end
+    end
+    return true
+end
+
 function Cache.freeze(api, json, ids)
     local selected = {}
     for _, id in ipairs(ids or {}) do
@@ -77,8 +103,13 @@ function Cache.freeze(api, json, ids)
     if next(selected) == nil then return nil, {initial_load="unused"} end
     local called, entries, status, digest = pcall(read, api, json, selected)
     if not called then return nil, {initial_load="unavailable"} end
-    for id in pairs(entries) do
-        if not selected[id] then entries[id] = nil end
+    local empty = next(entries) and native_empty_name()
+    for id, row in pairs(entries) do
+        if not selected[id] or row.state == "female" and not has_named_edits(row.graph, empty) then
+            entries[id] = nil
+        elseif row.full_appearance and not has_named_edits(row.full_appearance.graph, empty) then
+            row.full_appearance = nil
+        end
     end
     return entries, {initial_load=status, initial_sha256=digest}
 end

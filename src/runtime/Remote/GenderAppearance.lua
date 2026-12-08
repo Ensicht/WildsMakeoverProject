@@ -3,6 +3,10 @@ local Codec = require("WildsMakeoverProject.StaticFaceCodec")
 local Appearance = {}
 Appearance.__index = Appearance
 local base_type = "app.characteredit.protagonist.cBaseAppearance"
+local edit_values_type = "app.characteredit.cEditValues"
+local incoming_edit_fields = {"_FaceDetails", "_BodyDetails"}
+local stock_edit_layouts = {"preset:17", "npc:NPC112_00_040", "npc:NPC112_01_040"}
+local load_method = "load(app.characteredit.cBaseEdit)"
 local physique_factory = "create(app.characteredit.Definition.PHYSIQUE_STYLE)"
 local protected = { _Helm=true, _Chest=true, _Arms=true, _Waist=true, _Legs=true,
     _Slinger=true, _Weapon=true, _Amulet=true }
@@ -22,17 +26,20 @@ function Appearance:prepare()
     if self.fields then return end
     assert(not self.unavailable, self.unavailable)
     local definition = assert(self.sdk.find_type_definition(base_type), "appearance metadata missing")
-    local fields, found = {}, {}
+    local fields, edit_fields, found = {}, {}, {}
     for _, field in ipairs(definition:get_fields()) do
         local name = field:get_name()
         assert(not found[name], "duplicate appearance field")
         found[name] = true
         fields[#fields+1] = name
+        if field:get_type():get_full_name() == edit_values_type then
+            edit_fields[#edit_fields+1] = name
+        end
     end
     assert(#fields == 48 and found._VoiceQuality and found._VoiceTone and found._GenderExpression,
         "appearance layout changed")
     for name in pairs(protected) do assert(found[name], "missing protected appearance node") end
-    assert(definition:get_method("load(app.characteredit.cBaseEdit)"), "appearance load overload missing")
+    assert(definition:get_method(load_method), "appearance load overload missing")
     self.compare_method = definition:get_method("compare(app.characteredit.protagonist.cBaseAppearance)")
     local factory = assert(self.sdk.find_type_definition("app.characteredit.cAppearance"), "appearance factory missing")
     self.style_factory = factory:get_method(physique_factory)
@@ -46,7 +53,7 @@ function Appearance:prepare()
     local gender = assert(self.sdk.find_type_definition("app.characteredit.Definition.GENDER_EXPRESSION"), "motion enum missing")
     self.female_motion = assert(gender:get_field("FEMALE"), "female motion enum missing"):get_data(nil)
     assert(type(self.female_motion) == "number" and self.female_motion == 1, "unexpected motion enum")
-    self.fields = fields
+    self.fields, self.edit_fields = fields, edit_fields
 end
 
 -- Native appearance comparison omits five WeaponEdit fields. Keep scalar
@@ -137,6 +144,77 @@ function Appearance:copy_weapon(source, target)
     assert(address(target:get_field("_Weapon")) == address(copy), "weapon assignment failed")
 end
 
+local function empty_edit_hash(self)
+    if self.empty_edit_hash == nil then
+        local name_hash = assert(self.sdk.find_type_definition("app.cNameHash"))
+        self.empty_edit_hash = assert(name_hash:get_field("EmptyHash"):get_data(nil), "empty edit key missing")
+    end
+    return self.empty_edit_hash
+end
+
+local function copy_edit_values(self, source)
+    return Codec.copy_edit_values(self.sdk, source, empty_edit_hash(self))
+end
+
+local function clone_appearance(self, source)
+    local detached = assert(self.api.clone_method:call(source), "appearance input clone failed")
+    assert(address(detached) ~= address(source)
+        and detached:get_type_definition():get_full_name() == source:get_type_definition():get_full_name(),
+        "invalid appearance input clone")
+    return detached
+end
+
+-- 官版候选只提供参数布局。只有来包出现空键才读取候选，角色的
+-- 捏脸来源配置、主角以及候选的实际捏脸数值均不参与补键。
+function Appearance:repaired_edit_field(name, node)
+    local values = node:get_field("_Values")
+    if not values then
+        self.empty_edits = self.empty_edits or Codec.copy_edit_values(self.sdk)
+        return self.empty_edits
+    end
+    local empty_hash = empty_edit_hash(self)
+    if not Codec.has_unnamed_edit(values, empty_hash) then return node end
+    for _, id in ipairs(stock_edit_layouts) do
+        local reference = self:fixed_face(id)
+        local field = reference and reference:get_field(name)
+        if field then
+            local repaired = Codec.repair_edit_values(self.sdk, values, field, empty_hash)
+            if repaired then return repaired, true end
+        end
+    end
+    return nil, "native_edit_layout_unavailable"
+end
+
+function Appearance:prepare_edit_input(source, fields)
+    local shadow, repaired
+    for _, name in ipairs(fields) do
+        local node = source:get_field(name)
+        if node and node:get_type_definition():get_full_name() == edit_values_type then
+            local safe, reason = self:repaired_edit_field(name, node)
+            if not safe then return nil, reason end
+            if address(safe) ~= address(node) then
+                shadow = shadow or clone_appearance(self, source)
+                shadow:set_field(name, safe)
+                assert(address(shadow:get_field(name)) == address(safe), "appearance input edit assignment failed")
+                if reason == true then repaired = true end
+            end
+        end
+    end
+    return shadow or source, repaired
+end
+
+function Appearance:load_appearance(target, source)
+    local input, reason = self:prepare_edit_input(source, self.edit_fields or {})
+    assert(input, reason)
+    if target then
+        target:call(load_method, input)
+    else
+        target = assert(self.copy_method:call(nil, input), "native appearance copy failed")
+        assert(address(target) ~= address(source) and address(target) ~= address(input), "shared appearance copy")
+    end
+    return target
+end
+
 function Appearance:copy(value, preserve_weapon)
     assert(value and self.sdk.is_managed_object(value), "appearance unavailable")
     local copy, style
@@ -149,7 +227,7 @@ function Appearance:copy(value, preserve_weapon)
         assert(copy:get_type_definition():get_full_name() == value:get_type_definition():get_full_name(),
             "detached appearance changed native type")
     else
-        copy = assert(self.copy_method:call(nil, value), "native appearance copy failed")
+        copy = self:load_appearance(nil, value)
     end
     assert(address(copy) ~= address(value), "shared appearance copy")
     copy:add_ref()
@@ -158,7 +236,7 @@ function Appearance:copy(value, preserve_weapon)
         assert(child and source and address(child) ~= address(source), "shared appearance node " .. name)
     end
     if style then
-        copy:call("load(app.characteredit.cBaseEdit)", value)
+        self:load_appearance(copy, value)
         assert(copy:call("get_PhysiqueStyle") == style, "detached appearance changed physique")
     end
     if preserve_weapon ~= false then self:copy_weapon(value, copy) end
@@ -183,27 +261,40 @@ end
 function Appearance:bind_fixed_faces(api, json)
     self.fixed_api = api and api.early_face_source
     self.fixed_json = json
-    self.fixed_faces = {}
+    self.fixed_faces, self.fixed_face_graphs = {}, {}
 end
 
 function Appearance:fixed_face_available(id)
     return self.fixed_api and self.fixed_api(id, "available") == true
 end
 
+-- 内置图谱按来源缓存。NPC 装配使用自己创建的原生对象。
+function Appearance:materialize_fixed_face(id)
+    if not self.fixed_api then return nil, "fixed_face_source_unavailable" end
+    local graph = self.fixed_face_graphs[id]
+    if not graph then
+        local bytes, reason = self.fixed_api(id, "appearance")
+        if not bytes then return nil, reason end
+        graph = self.fixed_json.load_string(bytes)
+        self.fixed_face_graphs[id] = graph
+    end
+    self:prepare()
+    local factory = assert(self.style_factory, "appearance physique factory missing")
+    local style = id == "preset:1" and 1 or 2
+    local root = assert(factory:call(nil, style), "cannot create fixed hunter appearance")
+    root:add_ref()
+    return Codec.restore_fixed(self.sdk, graph, root, style)
+end
+
 function Appearance:fixed_face(id)
     local faces = self.fixed_faces
     local face = faces and faces[id]
-    if face and self.sdk.is_managed_object(face) then return face end
-    if not self.fixed_api then return nil, "fixed_face_source_unavailable" end
-    local bytes, reason = self.fixed_api(id, "appearance")
-    if not bytes then return nil, reason end
-    self:prepare()
-    local factory = assert(self.style_factory, "appearance physique factory missing")
-    local root = assert(factory:call(nil, 2), "cannot create fixed female appearance")
-    root:add_ref()
-    face = Codec.restore_fixed(self.sdk, self.fixed_json.load_string(bytes), root)
-    faces[id] = face
-    return face
+    local style = id == "preset:1" and 1 or 2
+    if face and self.sdk.is_managed_object(face) and face:call("get_PhysiqueStyle") == style then return face end
+    local reason
+    face, reason = self:materialize_fixed_face(id)
+    if face then faces[id] = face end
+    return face, reason
 end
 
 function Appearance:discard_fixed_face(id)
@@ -323,14 +414,23 @@ local tribe_nodes = {"_GenderIdentity","_HairStyle","_EyebrowStyle","_BeardStyle
     "_Beard","_Moustache","_Eyes","_LeftEye","_RightEye","_Mouth","_Skin","_Paints","_EyeDetail",
     "_NoseDetail","_MouthDetail","_ContourDetail","_FaceDetails","_BodyDetails"}
 
-local function load_nodes(target, source, names)
+local function load_nodes(self, target, source, names, remote)
     for _, name in ipairs(names) do
         local src, dst = assert(source:get_field(name)), assert(target:get_field(name))
-        if src:get_type_definition():get_full_name() ~= dst:get_type_definition():get_full_name() then
+        local kind = src:get_type_definition():get_full_name()
+        if kind ~= dst:get_type_definition():get_full_name() then
             return nil, "unsupported"
         end
         assert(address(src) ~= address(dst), "shared NPC face field " .. name)
-        dst:call("load(app.characteredit.cBaseEdit)", src)
+        if kind == edit_values_type and remote then
+            local safe, reason = self:repaired_edit_field(name, src)
+            if not safe then return nil, reason end
+            dst:call(load_method, safe)
+        elseif kind == edit_values_type then
+            target:set_field(name, copy_edit_values(self, src))
+        else
+            dst:call(load_method, src)
+        end
     end
     return true
 end
@@ -377,7 +477,7 @@ function Appearance:snapshot_face_source(source, kind)
     local target = assert(create:call(nil, 2), "cannot create female appearance")
     target:add_ref()
     assert(target:call("get_PhysiqueStyle") == 2)
-    local loaded, why = load_nodes(target, source, tribe_nodes)
+    local loaded, why = load_nodes(self, target, source, tribe_nodes)
     if not loaded then return nil, why end
     return target
 end
@@ -394,7 +494,7 @@ end
 -- Build a private same-sex appearance without importing the donor's body,
 -- motion, equipment, voice, or identity. Independent heads may have no edit
 -- UserData. Their neutral body comes from the female physique constructor.
-function Appearance:face_on_female(recipient, donor)
+function Appearance:face_on_female(recipient, donor, remote)
     self:prepare()
     local target
     local subtype = recipient and recipient:get_type_definition():get_full_name()
@@ -407,12 +507,12 @@ function Appearance:face_on_female(recipient, donor)
         -- Tribal characters carry native body edits. Independent and age
         -- templates without these fields retain their assembly's size.
         if subtype == tribe_type then
-            local copied, why = load_nodes(target, recipient, body_nodes)
+            local copied, why = load_nodes(self, target, recipient, body_nodes)
             if not copied then return nil, why end
         end
     end
     assert(target:call("get_PhysiqueStyle") == 2, "expected female recipient")
-    local loaded, why = load_nodes(target, donor, assert(self.face_nodes, "face pool fields unavailable"))
+    local loaded, why = load_nodes(self, target, donor, assert(self.face_nodes, "face pool fields unavailable"), remote)
     if not loaded then return nil, why end
     return target
 end
@@ -700,7 +800,7 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
         local target, source
         if pool and (entry or self.count < 128) then
             target, source = pool:choose("hunter/" .. tostring(owner.hunter_id), true, function(_, donor)
-                return self:face_on_female(input, donor)
+                return self:face_on_female(input, donor, true)
             end, true, owner.assignment_id)
         end
         -- The clone still carries its incoming appearance. A pending face
@@ -711,7 +811,7 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
             -- Remove our prior cosmetic fields while keeping the incoming
             -- packet's latest equipment, voice, body and motion.
             source = nil
-            target = assert(self:face_on_female(input, original_face))
+            target = assert(self:face_on_female(input, original_face, true))
         end
         if self.face_source_revision ~= revision or not state:is_current(plan) then return false end
         assigned = true
@@ -741,7 +841,7 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
 end
 
 -- Factory-created XX nodes receive only cosmetic data. Equipment nodes retain the packet's values.
-function Appearance:apply(owner, original, replacement, plan, state, kind)
+local function apply_selected_appearance(self, owner, original, replacement, plan, state, kind)
     local key, record = owner.control_key, plan.record
     local entry = self.entries[key]
     if entry and (entry.hunter_id ~= owner.hunter_id or entry.instance_key ~= record.instance_key
@@ -817,12 +917,9 @@ function Appearance:apply(owner, original, replacement, plan, state, kind)
             return true
         end
         local donor = converting and template or assert(entry.original, "original appearance unavailable")
-        if converting then
-            replacement:call("set_Gender", 1)
-        else
-            replacement:call("set_Gender", 0)
-        end
-        local target = assert(replacement:call("get_Appearance"), "converted appearance unavailable")
+        -- 原生 set_Gender 会额外复制来包的捏脸。直接用同体型的来源
+        -- 建立私有外观，下方只恢复来包持有的装备字段。
+        local target = self:copy(donor, false)
         assert(address(target) ~= address(input) and address(target) ~= address(donor), "shared target appearance")
         local equipment = {}
         for _, name in ipairs(self.fields) do
@@ -833,14 +930,15 @@ function Appearance:apply(owner, original, replacement, plan, state, kind)
         end
         -- Keep native armor/motion node types. Only WeaponEdit needs a complete
         -- node copy; load is sufficient for the two-field armor/amulet values.
-        target:call("load(app.characteredit.cBaseEdit)", donor)
         for name, nodes in pairs(equipment) do
-            if name ~= "_Weapon" then nodes.target:call("load(app.characteredit.cBaseEdit)", nodes.source) end
+            if name ~= "_Weapon" then nodes.target:call(load_method, nodes.source) end
         end
         self:copy_weapon(input, target)
         if converting then
             target:get_field("_GenderExpression"):call("set_Value(app.characteredit.Definition.GENDER_EXPRESSION)", self.female_motion)
         end
+        replacement:set_field("_Appearance", target)
+        assert(address(replacement:call("get_Appearance")) == address(target), "converted appearance assignment failed")
         assert(replacement:call("get_Gender") == (converting and 1 or 0), "physique conversion failed")
         if converting then assert(replacement:call("get_MotionGender") == 1, "female motion conversion failed") end
         assert(self.api:equipment_unchanged(original, replacement), "conversion changed protected equipment")
@@ -883,6 +981,28 @@ function Appearance:apply(owner, original, replacement, plan, state, kind)
         return false, face_reason or "gender_conversion_unavailable", face_failure or {step=step, reason=reason}
     end
     return true
+end
+
+-- 仅换装的来包仍持有原脸。需要补键时，将独立的外观随本次
+-- 装备请求交给引擎。已由 WMP 完成捏脸装配的输入已核对过键。
+function Appearance:repair_unchanged_input(original, replacement)
+    local source = original:call("get_Appearance")
+    if not source or address(source) ~= address(replacement:call("get_Appearance")) then return true end
+    local ready, repaired = self:prepare_edit_input(source, incoming_edit_fields)
+    if not ready then return false, repaired end
+    if address(ready) ~= address(source) then
+        ready:add_ref()
+        replacement:set_field("_Appearance", ready)
+        assert(address(replacement:call("get_Appearance")) == address(ready), "repaired appearance assignment failed")
+    end
+    if repaired then self.stats.repaired_inputs = (self.stats.repaired_inputs or 0) + 1 end
+    return true
+end
+
+function Appearance:apply(owner, original, replacement, plan, state, kind)
+    local accepted, reason, failure = apply_selected_appearance(self, owner, original, replacement, plan, state, kind)
+    if not accepted then return accepted, reason, failure end
+    return self:repair_unchanged_input(original, replacement)
 end
 
 -- Manual diagnostics use typed getters, not serialized Fixed IDs or raw offsets.

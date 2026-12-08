@@ -22,7 +22,7 @@ function Driver.new(options)
         owned_wyverian = options.owned_wyverian,
         recipes = setmetatable({}, { __mode = "k" }),
         recipe_outfits = {}, recipe_outfit_count = 0,
-        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, cleanup = {},
+        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, equipped_actors = {}, cleanup = {},
         generation = 0, revision = 0, count = 0, max_entries = 1024,
         stats = { events = 0, built = 0, reused = 0, accepted = 0, rejected = 0, retired = 0,
             dynamic_bind_calls = 0, dynamic_input_rewrites = 0,
@@ -165,6 +165,8 @@ end
 
 function Driver:dispose(entry)
     if not entry or entry.disposed then return end
+    local actor = entry.info and entry.info.actor_key
+    if actor and self.equipped_actors[actor] == entry then self.equipped_actors[actor] = nil end
     self:skeleton_event("retire", entry)
     if not self:visibility_event("retire", entry) then self:quarantine(entry); return end
     if entry.terminal_input_pending then self:quarantine(entry); return end
@@ -246,6 +248,7 @@ function Driver:scene(generation)
     self:visibility_event("scene", generation)
     local entries = self.entries
     self.entries, self.roots, self.lives, self.actors, self.life_actors, self.count = {}, {}, {}, {}, {}, 0
+    self.equipped_actors = {}
     local cleanup = self.cleanup
     self.cleanup = {}
     for _, entry in pairs(entries) do self:dispose(entry) end
@@ -463,6 +466,8 @@ function Driver:publish(entry, previous)
     end
     entry.inflight, entry.nested_info = false, nil
     self.entries[entry.key] = entry
+    local actor = entry.info.actor_key
+    if actor then self.equipped_actors[actor] = entry end
     -- Only dynamic outputs are private clones. A static resource may be shared by several actors.
     if not entry.static_input then self.roots[entry.root_key] = entry end
     local life = self.lives[entry.life_key] or {}
@@ -600,6 +605,13 @@ function Driver:destroy(event, owner)
     end
 end
 
+-- 静态与动态共用接受回执，骨骼后端只需核对实例与胸甲。
+function Driver:owns_outfit(root, body_id)
+    local entry = self.equipped_actors[self.api.identity(root)]
+    return entry ~= nil and self.entries[entry.key] == entry and entry.outfit == body_id
+        and entry.info.generation == self.generation
+end
+
 function Driver:nearby()
     return self.native:nearby()
 end
@@ -609,7 +621,8 @@ function Driver:report()
     for _, entry in pairs(self.entries) do
         local plan = entry.size_plan
         rows[#rows + 1] = { npc_id = entry.info.npc_id, owner = entry.key, life = entry.life_key,
-            route = entry.info.route, outfit = entry.outfit, selection = entry.reason,
+            route = entry.info.route, outfit = entry.outfit_rule or entry.outfit, selection = entry.reason,
+            equipped_body = entry.outfit_rule and entry.outfit or nil,
             source_uri = entry.info.source_uri, family = entry.info.family,
             actor = entry.info.actor_key, assembly = entry.info.assembly_key,
             face_template = entry.ticket and entry.ticket.face_template, face_template_error = entry.ticket and entry.ticket.face_template_error,

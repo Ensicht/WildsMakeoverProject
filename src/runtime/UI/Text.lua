@@ -8,16 +8,17 @@ function Text.colored(imgui,value,color)
     else imgui.text(value) end
 end
 
-function Text.bold(imgui, value, id, width, height)
+function Text.bold(imgui, value, id, width, height, color)
+    color = color or 0xffeeeeee
     local list = imgui.get_window_draw_list and imgui.get_window_draw_list()
     if list and list.add_text and imgui.invisible_button and imgui.get_cursor_screen_pos then
         local position = imgui.get_cursor_screen_pos()
         -- Only one item contributes to layout, so the next control stays on this row.
         imgui.invisible_button(id, Vector2f.new(width, height))
-        list:add_text(position, 0xffeeeeee, value)
-        list:add_text(Vector2f.new(position.x + 1, position.y), 0xc0eeeeee, value)
+        list:add_text(position, color, value)
+        list:add_text(Vector2f.new(position.x + 1, position.y), (color & 0x00ffffff) | 0xc0000000, value)
     else
-        Text.colored(imgui, value, 0xffeeeeee)
+        Text.colored(imgui, value, color)
     end
 end
 
@@ -34,7 +35,7 @@ local function available_width(imgui)
         and imgui.get_window_size().x - imgui.get_cursor_pos().x - 32 or 400
 end
 
-function Text.wrap(imgui,value,color,inline,limit)
+function Text.wrap(imgui,value,color,inline,limit,bold_id)
     if inline then
         imgui.same_line()
         if available_width(imgui) < 100 then imgui.new_line() end
@@ -55,7 +56,12 @@ function Text.wrap(imgui,value,color,inline,limit)
         end
         cache.values[value]=display
     end
-    Text.colored(imgui,display,color)
+    if bold_id and imgui.calc_text_size then
+        local size = imgui.calc_text_size(display)
+        Text.bold(imgui, display, bold_id, size.x + 1, size.y, color)
+    else
+        Text.colored(imgui,display,color)
+    end
 end
 
 

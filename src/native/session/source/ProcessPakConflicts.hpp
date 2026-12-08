@@ -20,7 +20,7 @@ namespace wmp::static_npc::publication::pak {
 namespace fs = std::filesystem;
 struct OfficialPak { std::string_view name; std::uint64_t manifest_bytes; };
 struct PackedEntry {
-    std::uint64_t offset, bytes, flags;
+    std::uint64_t offset, bytes, flags, expanded;
 };
 using Entries = std::unordered_multimap<std::uint64_t, PackedEntry>;
 using VerifiedStock = std::map<std::wstring, std::unordered_set<std::uint64_t>>;
@@ -177,7 +177,7 @@ inline bool index(const fs::path& path, const std::unordered_set<std::uint64_t>&
         const auto record = [&](std::uint64_t key) {
             // 即使文件的压缩方式未知，也保留资源路径用于冲突识别。
             if (wanted.contains(key)) conflicts.insert(key);
-            if (packed) packed->emplace(key, PackedEntry{entry.offset, entry.packed, entry.flags});
+            if (packed) packed->emplace(key, PackedEntry{entry.offset, entry.packed, entry.flags, entry.expanded});
         };
         record(hash);
         auto [first,last] = aliases.equal_range(hash);

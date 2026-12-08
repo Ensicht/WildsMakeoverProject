@@ -14,7 +14,7 @@ import arm_resources
 import adult_support_resources
 
 PROJECT = Path(__file__).resolve().parents[1]
-WORK = PROJECT
+WORK = PROJECT.parents[1]
 PREFIX = "reframework/autorun/WildsMakeoverProject/"
 README_FILES = frozenset(("README.md", "README_ADVANCED.md"))
 MAX_BYTES = 64 * 1024 * 1024
@@ -108,6 +108,9 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         elif name in GENERATED_INPUTS:
             if source != GENERATED_INPUTS[name] or not pin:
                 raise BuildError(f"unexpected generated package input: {source}")
+        elif name == "licenses/Zstandard-LICENSE.txt":
+            if source != "vendor/zstd/LICENSE" or not pin:
+                raise BuildError("unexpected Zstandard license input")
         elif not source.startswith("assets/runtime/") and not (name in README_FILES and source == name):
             raise BuildError(f"unexpected asset input mapping: {name}")
         files[name] = raw
@@ -175,7 +178,7 @@ def archive(files: dict[str, bytes]) -> bytes:
 def write_archive(destination: Path, raw: bytes, *, check: bool = False) -> None:
     no_links(destination)
     if not destination.resolve().is_relative_to(WORK.resolve()):
-        raise BuildError('output must stay inside the source directory')
+        raise BuildError('output must stay inside NPCStaticReplacement_Work')
     relative(destination.resolve().relative_to(WORK.resolve()).as_posix())
     if destination.exists() and (not destination.is_file() or destination.read_bytes() != raw):
         raise BuildError('existing output differs; review or change the version, never overwrite it blindly')

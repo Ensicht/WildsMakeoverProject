@@ -29,7 +29,7 @@ function Module.find_upstream_actor(debug, matches, expected)
     end
 end
 
-function Module.new(env)
+function Module.new(env, on_scan)
     local sdk = env.sdk
     local types, actors, roots, bindings, leases = {}, {}, {}, {}, {}
     local scans = 0
@@ -104,6 +104,7 @@ function Module.new(env)
             if live[id] ~= lease.actor then leases[id] = nil end
         end
         actors, roots, scans = live, by_address, scans + 1
+        if on_scan then pcall(on_scan, by_address, native) end
         return rows, reason
     end
 

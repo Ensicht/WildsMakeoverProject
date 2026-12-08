@@ -60,7 +60,8 @@ def msvc(component, target, framework, msvc_root, sdk_root):
         command = [*standard, "/permissive-", "/DNOMINMAX", "/D_WIN32_WINNT=0x0A00",
                    "/DNTDDI_VERSION=0x0A000000", f"/I{sdk / 'include'}",
                    f"/I{sdk / 'dependencies'}", f"/I{lua}", f"/I{source / 'generated'}",
-                   "/LD", source / "source/Session.cpp", lib, "bcrypt.lib"]
+                   f"/I{ROOT / 'vendor/zstd'}", "/LD", source / "source/Session.cpp",
+                   "zstddeclib.obj", lib, "bcrypt.lib"]
     elif component == "guard-status":
         command = [compiler, "/nologo", "/std:c++17", "/W4", "/WX", "/O2", "/MT",
                    f"/I{lua}", "/LD", source / "LifetimeGuardStatus.cpp", lib]
@@ -138,6 +139,9 @@ def build(component, folder, framework, bin_dir, msvc_root, sdk_root):
     target = folder / TARGETS[component]
     if component in {"session", "guard-status", "stock-face-gate", "visibility"}:
         command, env = msvc(component, target, framework, msvc_root, sdk_root)
+        if component == "session":
+            run([command[0], "/nologo", "/c", "/TC", "/O2", "/MT", "/W3", "/Brepro",
+                 ROOT / "vendor/zstd/zstddeclib.c", "/Fozstddeclib.obj"], folder, env)
     else:
         command, env = mingw(component, target, bin_dir, framework), os.environ.copy()
     env["TEMP"] = env["TMP"] = str(folder)

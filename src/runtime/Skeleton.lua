@@ -479,6 +479,7 @@ function API.retire_expression_scope(entry)
 end
 
 API.event_face_entries = {}
+API.ubs_event_outfits = {}
 function API.retire_event_face(key)
     local entry = API.event_face_entries[key]
     API.event_face_entries[key] = nil
@@ -486,6 +487,7 @@ function API.retire_event_face(key)
 end
 
 function API.retire_event_faces()
+    API.ubs_event_outfits = {}
     for key in pairs(API.event_face_entries) do API.retire_event_face(key) end
 end
 
@@ -2299,6 +2301,18 @@ local function resolve_target(character, root_obj, entry, options)
     local manual_target = npc_id and manual_by_npc_id[npc_id] or nil
     local chest_state = options.chest_state or read_chest_state(character)
     local extra_roots = options.extra_roots
+    local ubs_profile
+    if API.outfit_profile then
+        local data, part, name = API.outfit_profile(root_obj, chest_state.chest_object)
+        local body = data and body_id_from_object_name(name)
+        if body then
+            ubs_profile = data
+            if not same_runtime_object(part, chest_state.chest_object) then
+                chest_state = {chest_object = part, chest_name = name, chest_body_id = body,
+                    source = "ubs_selected_equipment", cache_route = "direct"}
+            end
+        end
+    end
 
     if manual_target then
         local expected_body_id = manual_target.body_id and tostring(manual_target.body_id) or nil
@@ -2319,6 +2333,9 @@ local function resolve_target(character, root_obj, entry, options)
             local cache_changed = update_resolution_cache(entry, npc_id, matched_state)
             performance.manual_hits = performance.manual_hits + 1
             entry.resolved_target = manual_target
+            if matched_state ~= chest_state and API.outfit_profile then
+                ubs_profile = API.outfit_profile(root_obj, matched_state.chest_object)
+            end
             bs_log("[Match] source=manual npc_id=" .. tostring(npc_id)
                 .. " body_id=" .. tostring(matched_state.chest_body_id or expected_body_id or "")
                 .. " route=" .. tostring(matched_state.source))
@@ -2326,6 +2343,7 @@ local function resolve_target(character, root_obj, entry, options)
                 target = manual_target,
                 body_id = matched_state.chest_body_id or expected_body_id,
                 match_source = "manual_by_npc_id",
+                ubs_profile = ubs_profile,
                 npc_id = npc_id,
                 chest_state = matched_state,
                 cache_changed = cache_changed
@@ -2342,6 +2360,7 @@ local function resolve_target(character, root_obj, entry, options)
 
     local owned, owned_chest
     if not options.disable_session_cache and not npc_is_auto_blocked(npc_id)
+        and (not ubs_profile or ubs_profile.Enable ~= false and not ubs_profile.FbxPath)
         and not API.has_active_auto_bone_profile(auto_by_body_id[chest_state.chest_body_id]) then
         owned, owned_chest = API.owned_wyverian(character, root_obj, entry)
     end
@@ -2350,7 +2369,23 @@ local function resolve_target(character, root_obj, entry, options)
         local changed = update_resolution_cache(entry, npc_id, owned_chest)
         entry.resolved_target = owned
         return { target = owned, body_id = owned.body_id, match_source = "wmp_owned_wyverian",
-            npc_id = npc_id, chest_state = owned_chest, cache_changed = changed }
+            npc_id = npc_id, chest_state = owned_chest, cache_changed = changed,
+            ubs_profile = ubs_profile }
+    end
+
+    -- UBS 专用配置由作者按实际装备选出，同一实例可以没有 CBS 字典项。
+    if ubs_profile and chest_state.chest_body_id and not npc_is_auto_blocked(npc_id) then
+        local body_id = chest_state.chest_body_id
+        local target = auto_by_body_id[body_id] or entry.ubs_outfit_target
+        if not target or target.body_id ~= body_id then
+            target = {body_id = body_id, bone_system_body_id = body_id}
+            entry.ubs_outfit_target = target
+        end
+        clear_fallback_cache(entry)
+        local changed = update_resolution_cache(entry, npc_id, chest_state)
+        entry.resolved_target = target
+        return {target = target, body_id = body_id, match_source = "ubs_selected_outfit",
+            ubs_profile = ubs_profile, npc_id = npc_id, chest_state = chest_state, cache_changed = changed}
     end
 
     local existing_session_key = make_session_unmatched_key(npc_id, chest_state, root_obj, true)
@@ -2543,6 +2578,21 @@ local function load_bone_config(body_id)
     return nil, "failed to load " .. path .. ": " .. tostring(data)
 end
 
+-- 普通、艺术馆和结算共用同一份已选配置。未观测到 UBS 配置时沿用旧后端。
+function API.resolve_bone_data(resolution, bone_body_id)
+    local target, selected = resolution.target, resolution.ubs_profile
+    if selected then
+        if target.wyverian_fallback and not selected.FbxPath and selected.Enable ~= false then
+            local data = copy_table(selected)
+            data.FbxPath = target.wyverian_fallback.FbxPath
+            return data, "ubs_selected_native_wyverian"
+        end
+        return selected, "ubs_selected_outfit"
+    end
+    if target.wyverian_fallback then return target.wyverian_fallback, "wmp_stock_human" end
+    return load_bone_config(bone_body_id)
+end
+
 function API.has_active_auto_bone_profile(target)
     if not target then return false end
     if target.active_profile == nil then
@@ -2617,8 +2667,7 @@ local function begin_entry_readiness(entry, resolution)
     local target = resolution.target
     local body_id = resolution.body_id or target.body_id
     local bone_body_id = target.bone_system_body_id or body_id or target.body_id
-    local bone_data, bone_source = target.wyverian_fallback, "wmp_stock_human"
-    if not bone_data then bone_data, bone_source = load_bone_config(bone_body_id) end
+    local bone_data, bone_source = API.resolve_bone_data(resolution, bone_body_id)
     if type(bone_data) ~= "table" then
         clear_entry_readiness(entry, "bone config unavailable: " .. tostring(bone_source), true)
         return false
@@ -3898,7 +3947,7 @@ local function perform_stage(candidate, motion, custom_skeleton, target, bone_bo
     operation.status = status
     remember_operation(operation)
     -- 支持单独绑定的后端在实际部件提交后才登记表情。
-    if accepted and API.bind_npc_face and not target.wyverian_fallback then
+    if accepted and API.bind_npc_face and (not target.wyverian_fallback or data.ubs_selected) then
         local bound, message
         if event_setupper then
             bound, message = pcall(API.bind_event_expression, event_setupper, event_root, data)
@@ -5295,7 +5344,14 @@ local nonhuman_forefoot = (function()
         return normalized(read(read(object, method), "get_ResourcePath"))
     end
 
-    local linked
+    local linked, linked_pose
+    local function linked_pose_module()
+        if not linked_pose then
+            linked_pose = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcSmallLinkedPose.lua"))()
+        end
+        return linked_pose
+    end
+
     local adult_sole_math, adult_sole_binding, adult_contact, measured_soles
     local function load_adult_sole()
         if adult_sole_math then return end
@@ -5314,7 +5370,7 @@ local nonhuman_forefoot = (function()
     local function linked_runtime()
         if linked then return linked end
         local directory = "reframework/autorun/WildsMakeoverProject/"
-        local pose = assert(loadfile(directory .. "NpcSmallLinkedPose.lua"))()
+        local pose = linked_pose_module()
         local lifecycle = assert(loadfile(directory .. "NpcSmallLinkedRuntime.lua"))()
         local ground = assert(loadfile(directory .. "NpcSmallGroundSit.lua"))()
         local stats = {}
@@ -5544,12 +5600,21 @@ local nonhuman_forefoot = (function()
         return nil, nil, unchecked_skin, empty_layers
     end
 
-    local small_palette
+    local small_palette, packed_palette
     local function read_small_palette(path, measure_sole)
         if not small_palette then
-            small_palette = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcSmallSkinPalette.lua"))().new(io)
+            local geometry = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcSmallSkinPalette.lua"))()
+            small_palette = geometry.new(io)
+            -- 骨架脚本运行在各自的隔离环境，原包接口由宿主在启动时传入。
+            if type(API.packed_foot_mesh) == "function" then
+                packed_palette = geometry.packed(API.packed_foot_mesh)
+            end
         end
         return small_palette(path,measure_sole)
+    end
+
+    local function read_packed_palette(path)
+        if packed_palette then return packed_palette(path) end
     end
 
     -- 先只读验证自身骨链，再检查作者组件；无脚骨的占位模型无需等待 Motion。
@@ -5648,32 +5713,8 @@ local nonhuman_forefoot = (function()
         end
     end
 
-    local function linked_carrier_for(root, plan, parts, measure_sole)
-        local preferred = #parts > 1 and linked_part_name(root, plan.bind_part)
-        local best, best_count, best_rank, best_height, best_preference = nil, nil, -1, -1, -1
-        local heights = measure_sole and {}
-        local best_toes
-        local supports = {}
-        for _, part in ipairs(parts) do
-            local count,bounds,toes,_,support = read_small_palette(path_of(part.mesh,"getMesh"),true)
-            if support then supports[#supports+1] = support end
-            if not measure_sole then bounds = nil end
-            local height = bounds and math.max(bounds.L or 0, bounds.R or 0) or 0
-            if heights and bounds then
-                for side, value in pairs(bounds) do heights[side] = math.max(heights[side] or 0, value) end
-            end
-            -- Prefer the carrier with more leg joints in its weighted palette.
-            -- A padded chest can have two foot entries without carrying the shoes.
-            local rank = count and (count > 0 and count + 1 or 0) or 1
-            local preference = (part.name == preferred and 4 or 0)
-                + (part.slot == 4 and 2 or 0) + (part.name == plan.body_id and 1 or 0)
-            if rank > best_rank or rank == best_rank
-                and (height > best_height or height == best_height and preference > best_preference) then
-                best, best_count, best_rank, best_height, best_preference = part, count, rank, height, preference
-                best_toes = toes
-            end
-        end
-        return best, best_count, heights, best_toes, supports
+    local function small_carrier_skin(part)
+        return read_small_palette(path_of(part.mesh, "getMesh"), true)
     end
 
     local function update_parts(entry, plan, root, root_transform, ik, apply)
@@ -5724,6 +5765,7 @@ local nonhuman_forefoot = (function()
                     adult_sole = adult_sole or nil, small_linked = small_linked or nil }
             end
             if row.small_linked then linked_parts[#linked_parts + 1] = part end
+            part.adult_sole = row.adult_sole
             rows[#rows + 1] = row
             if row.status == "pending" then waiting = waiting + 1
             else completed[key] = row end
@@ -5740,13 +5782,16 @@ local nonhuman_forefoot = (function()
         if waiting > 0 then
             return "pending", "waiting for equipment render bindings; pending=" .. waiting, rows
         end
-        local linked, linked_count, heights, toes, supports
+        local carrier, heights, supports
         local pose_mode = entry.wmp_small_foot_pose == "toe" and "toe" or "ankle"
         if #linked_parts > 0 then
-            linked, linked_count, heights, toes, supports = linked_carrier_for(root,plan,linked_parts,pose_mode == "ankle")
+            local preferred = #linked_parts > 1 and linked_part_name(root, plan.bind_part)
+            carrier, heights, supports = linked_pose_module().select_carrier(
+                linked_parts, read, small_carrier_skin, preferred, plan.body_id, pose_mode == "ankle")
         end
-        if linked then
-            local linked_name = linked.name
+        local bound
+        if carrier then
+            local linked_name = carrier.part.name
             local function current_carrier()
                 local active_builder = read(get_component(root, "app.NpcCharacterCore"), "get_PartsBuilder")
                 for _, part in ipairs(current_parts(root_transform, plan, active_builder) or {}) do
@@ -5762,13 +5807,16 @@ local nonhuman_forefoot = (function()
                 plan.checks, plan.next_check = 0, 0
                 helper.finish(plan, true, entry)
             end
-            local bound = linked_runtime().register(entry, root, root_transform, linked.transform, plan.small_sockets,
-                current_carrier, rebind, {mode=pose_mode,heights=heights,toes=toes,supports=supports})
+            bound = linked_runtime().register(entry, root, root_transform, carrier.part.transform, plan.small_sockets,
+                current_carrier, rebind, {mode=pose_mode,heights=heights,render_joints=carrier.joints,supports=supports})
+        end
+        if #linked_parts > 0 then
             if not bound then
-                -- Mapping can be ready before its pose carrier. Keep completed mappings on retry.
+                -- 已完成的映射保留，等待装备关节完整后再绑定。
                 plan.linked_attempts = (plan.linked_attempts or 0) + 1
-                if plan.linked_attempts < 4 then return "pending", "linked leg carrier not ready", rows end
-                return "partial", "linked leg carrier could not bind", rows
+                local detail = carrier and "linked leg carrier could not bind" or "no complete render leg chain"
+                if plan.linked_attempts < 4 then return "pending", detail, rows end
+                return "partial", detail, rows
             end
             plan.linked_attempts = nil
         end
@@ -5790,9 +5838,13 @@ local nonhuman_forefoot = (function()
                 if not plan.sole_measured then
                     plan.measured_lift,plan.sole_source = adult_contact.measure({
                         transform=root_transform, parts=parts, read=read, path=path_of,
-                        palette=read_small_palette, catalog=measured_soles, body=plan.body_id,
+                        palette=read_small_palette, packed_palette=read_packed_palette,
+                        catalog=measured_soles, body=plan.body_id,
                         rig_key=rig_key, sole=adult_sole_math, reference=nonhuman_family.adult_sole_reference,
                     })
+                    if plan.sole_source == "packed_sole_pending" then
+                        return "pending", "waiting for packed shoe geometry", rows
+                    end
                     if plan.sole_source == "skin_bounds_off_ground" then
                         -- 沿用当前实例的装配队列，拒绝把过渡帧固定成持久位移。
                         plan.sole_pose_checks = (plan.sole_pose_checks or 0) + 1
@@ -5807,8 +5859,8 @@ local nonhuman_forefoot = (function()
         -- The native binding is ready before visibility is committed. A stock
         -- mapping on another slot does not invalidate a successful adult one.
         local detail = "equipment render bindings; applied=" .. applied .. "; skipped=" .. skipped .. "; errors=" .. errors
-        if linked then detail = detail .. "; linked_reference=" .. linked.name
-            .. "; linked_palette=" .. tostring(linked_count or "unknown") .. "; foot_pose=" .. pose_mode end
+        if carrier then detail = detail .. "; linked_reference=" .. carrier.part.name
+            .. "; linked_palette=" .. tostring(carrier.count or "unknown") .. "; foot_pose=" .. pose_mode end
         local contact, lift, timing = nonhuman_ik.apply_sole(entry, plan, root, root_transform, ik, rows)
         if contact == "scene_busy" or contact == "timing_pending" then
             plan.support_attempts = (plan.support_attempts or 0) + 1
@@ -5910,8 +5962,7 @@ local function inspect_character(character, source, resolution, cache_entry, opt
     stats.candidates_ready = 0
 
     local bone_body_id = target.bone_system_body_id or body_id or target.body_id
-    local bone_data, bone_source = target.wyverian_fallback, "wmp_stock_human"
-    if not bone_data then bone_data, bone_source = load_bone_config(bone_body_id) end
+    local bone_data, bone_source = API.resolve_bone_data(resolution, bone_body_id)
     local original_path = resource_path_from_bone_data(bone_data)
     local candidates, next_candidate, candidate_state = build_candidates(
         root_obj, body_id or target.body_id, options.extra_roots,
@@ -6308,6 +6359,15 @@ local function process_event_model_setupper(setupper)
         return false, diagnostic.status
     end
 
+    if API.outfit_profile_observed and API.outfit_profile_observed()
+        and context.chest_state and context.chest_state.chest_object then
+        -- 只有 setup 完成的实际播片演员才能在 UBS 稍后装配时重入原入口。
+        API.ubs_event_outfits[scene_object_key(setupper)] = {
+            setupper = setupper, root = scene_object_key(context.owner),
+            chest = scene_object_key(context.chest_state.chest_object),
+        }
+    end
+
     local resolution, match_status = resolve_target(setupper, context.owner, cache_entry, {
         npc_id = context.npc_id,
         chest_state = context.chest_state,
@@ -6461,6 +6521,7 @@ local function install_event_model_npc_hook()
             if not destroy then return false end
             return sdk.hook(destroy, function(args)
                 local key = tostring(sdk.to_int64(args[2]))
+                API.ubs_event_outfits[key] = nil
                 if API.event_face_entries[key] then API.retire_event_face(key) end
             end) ~= false
         end)
@@ -6545,6 +6606,33 @@ local function register_character(character, source, replace_entry)
         entry.character = character
         entry.source = source or entry.source
         entry.last_seen = now
+    end
+end
+
+if API.outfit_profile then
+    -- UBS 重新应用同一套装备时，单独唤醒这个 NPC 的装配与表情登记。
+    function API.outfit_profile_changed(root, chest, previous, current)
+        if scene_transition.active or not config.enabled then return end
+        local root_key, chest_key = scene_object_key(root), scene_object_key(chest)
+        for key, event in pairs(API.ubs_event_outfits) do
+            if event.root == root_key and event.chest == chest_key then
+                API.retire_event_face(key)
+                process_event_model_setupper(event.setupper)
+                return
+            end
+        end
+        local character = get_component(root, "app.NpcCharacter")
+        local entry = character and registered[tostring(character)]
+        if not entry or entry.scene_generation ~= scene_generation
+            or not same_runtime_object(get_game_object(character), root) then return end
+        if previous and current and previous.FbxPath == current.FbxPath and previous.Enable == current.Enable then
+            API.retire_expression_scope(entry)
+            clear_entry_readiness(entry, "UBS outfit settings changed", true)
+            entry.applied, entry.last_inspect = false, -9999
+            entry.session_unmatched_key, entry.session_unmatched_generation = nil, nil
+            return
+        end
+        register_character(character, entry.source, entry)
     end
 end
 
@@ -7839,7 +7927,7 @@ local function install_quest_result_hooks()
         state.owner = tostring(owner)
         state.npc_name = get_game_object_name_quiet(owner)
         state.body_id = resolution.body_id
-        local authored = load_bone_config(resolution.target.bone_system_body_id or resolution.body_id)
+        local authored = API.resolve_bone_data(resolution, resolution.target.bone_system_body_id or resolution.body_id)
         if not ready then
             queue_result_face(state, authored, authored, false)
             remember(state, "native creator completed but skeleton not ready: " .. tostring(reason))

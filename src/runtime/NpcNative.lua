@@ -10,8 +10,7 @@ local hunter_face_references = {
     [1] = "GameDesign/NPC/Character/Main/NPC112_00_040/Data/NPC112_00_040_02_VisualSetting.user",
 }
 local default_male_face = "preset:1"
-local default_male_face_resource = "GameDesign/NPC/Character/WMPStatic/DefaultMaleFace01.user"
-local default_female_face_resource = "GameDesign/NPC/Character/WMPStatic/DefaultFemaleFace17.user"
+local default_female_face = "preset:17"
 
 local function size_snapshot(plan)
     assert(type(plan) == "table" and type(plan.key) == "string", "invalid human size plan")
@@ -79,22 +78,28 @@ function Native.new(sdk, api, reader, binding, size, appearance_source)
     return self
 end
 
+function Native:wrap_hunter_face(appearance)
+    local wrapper = assert(self.sdk.create_instance("app.user_data.CharacterEditAppearance", false))
+    wrapper:call("set_Appearance(app.characteredit.cAppearance)", appearance)
+    assert(self:same(wrapper:call("get_Appearance"), appearance), "NPC appearance assignment failed")
+    return wrapper
+end
+
 function Native:face_appearance(npc_id, same_gender, recipient, required)
     local service = self.appearance_source
-    local function appearance_userdata(_, original, source_kind)
+    local function appearance_userdata(_, original, source_kind, source_id)
         local copy, reason
         if same_gender then
             local original_edit = recipient and recipient:call("get_Appearance")
             copy, reason = service:face_on_female(original_edit, original)
+        elseif source_id and service.fixed_face_available and service:fixed_face_available(source_id) then
+            copy, reason = service:materialize_fixed_face(source_id)
         else
             copy, reason = service:snapshot_face_source(original, source_kind)
         end
         if not copy then return nil, reason, "npc_detached_face_unavailable" end
         assert(not self:same(copy, original) and copy:call("get_PhysiqueStyle") == 2, "invalid NPC appearance copy")
-        local wrapper = assert(self.sdk.create_instance("app.user_data.CharacterEditAppearance", false))
-        wrapper:call("set_Appearance(app.characteredit.cAppearance)", copy)
-        assert(self:same(wrapper:call("get_Appearance"), copy), "NPC appearance assignment failed")
-        return wrapper
+        return self:wrap_hunter_face(copy)
     end
     if service.face_sources and npc_id then
         -- Copy once from the live source into this projection's private USER.
@@ -103,9 +108,7 @@ function Native:face_appearance(npc_id, same_gender, recipient, required)
         if appearance or not required then return appearance, source, detail end
         local donor, reason = self:builtin_hunter_appearance(1)
         if not donor then return nil, reason, detail end
-        local fallback, why = appearance_userdata(service, donor, "hunter")
-        if not fallback then return nil, why end
-        return fallback, "preset:17"
+        return self:wrap_hunter_face(donor), default_female_face
     end
     local donor, source, detail = service:female_source(npc_id)
     if not donor then return nil, source, detail end
@@ -148,15 +151,9 @@ function Native:female_face_prefab(prefab, replace_independent)
 end
 
 function Native:builtin_hunter_appearance(gender)
-    if not self.builtin_face_resources then self.builtin_face_resources = {} end
-    local resource = self.builtin_face_resources[gender]
-    if not resource then
-        local path = gender == 0 and default_male_face_resource or default_female_face_resource
-        resource = self.sdk.create_userdata("app.user_data.CharacterEditAppearance", path)
-        if not resource then return nil, "built_in_hunter_face_unavailable" end
-        self.builtin_face_resources[gender] = resource
-    end
-    local donor = resource:call("get_Appearance")
+    local service = self.appearance_source
+    if not service.materialize_fixed_face then return nil, "built_in_hunter_face_unavailable" end
+    local donor = service:materialize_fixed_face(gender == 0 and default_male_face or default_female_face)
     if not donor then
         return nil, gender == 0 and "built_in_male_face_pending" or "built_in_female_face_pending"
     end
@@ -169,15 +166,10 @@ function Native:replacement_hunter_face(npc_id, gender)
     if gender == 1 then
         appearance, source = self:face_appearance(npc_id, false, nil, true)
     else
-        local service = self.appearance_source
-        -- The packaged USER is the same frozen 01 data used by the static
-        -- publisher. Resolve the template once, then give each build a copy.
+        -- 使用与静态发布相同的内置 01 号数据，每次装配独立创建。
         local donor, reason = self:builtin_hunter_appearance(0)
         if not donor then return nil, reason end
-        service:prepare()
-        local copy = service:copy(donor, false)
-        appearance = assert(self.sdk.create_instance("app.user_data.CharacterEditAppearance", false))
-        appearance:call("set_Appearance(app.characteredit.cAppearance)", copy)
+        appearance = self:wrap_hunter_face(donor)
         source = default_male_face
     end
     if not appearance then return nil, source end

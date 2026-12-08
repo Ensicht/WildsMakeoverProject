@@ -3,6 +3,7 @@
 local Types = require("WildsMakeoverProject.StaticFaceSchema")
 local Codec = {}
 local root_type = "app.characteredit.protagonist.cXXAppearance"
+local male_root_type = "app.characteredit.protagonist.cXYAppearance"
 local npc_type = "app.characteredit.tribes.cXXAppearance"
 local wrapper_type = "app.user_data.CharacterEditAppearance"
 local identity_type = "app.characteredit.basic.cGenderIdentity"
@@ -28,10 +29,15 @@ local function array_size(rows, limit)
     return size
 end
 
-local function compatible(name, declared)
+-- 两个猎人根的固定数据有相同的字段，只有根类型和体格不同。
+local function face_type(name, fixed_root)
+    return Types[name] or (name == male_root_type and fixed_root == male_root_type and Types[root_type])
+end
+
+local function compatible(name, declared, fixed_root)
     while name and name ~= "" do
         if name == declared then return true end
-        local spec = Types[name]
+        local spec = face_type(name, fixed_root)
         name = spec and spec[3]
     end
     return false
@@ -60,12 +66,13 @@ local function scalar(kind, value, capture)
     return integer
 end
 
-local function validated(graph, shape)
+local function validated(graph, shape, fixed_root)
     local count = array_size(graph, 512)
     local wrapper, root = graph[count], graph[count-1]
     assert(type(wrapper) == "table" and wrapper.type == wrapper_type and type(wrapper.fields) == "table"
         and wrapper.fields._Appearance == count-1 and type(root) == "table"
-        and ((shape ~= "tribal_recipient" and root.type == root_type) or (shape ~= "donor" and root.type == npc_type)),
+        and (fixed_root and root.type == fixed_root or not fixed_root and (
+            (shape ~= "tribal_recipient" and root.type == root_type) or (shape ~= "donor" and root.type == npc_type))),
         "unexpected face graph roots")
     local projection = shape == "donor" and face_fields or shape == "tribal_recipient" and recipient_fields
     local reached = {[count] = true}
@@ -76,12 +83,12 @@ local function validated(graph, shape)
             assert(not required, "required face node missing")
             return
         end
-        assert(type(graph[ref]) == "table" and compatible(graph[ref].type, declared), "wrong face reference type")
+        assert(type(graph[ref]) == "table" and compatible(graph[ref].type, declared, fixed_root), "wrong face reference type")
         reached[ref] = true
     end
     for index = count, 1, -1 do
         local node = graph[index]
-        local spec = type(node) == "table" and Types[node.type]
+        local spec = type(node) == "table" and face_type(node.type, fixed_root)
         assert(reached[index] and spec, "unexpected or unreachable face node")
         local values, names = node.fields, {}
         if values == nil and #spec[4] == 0 then values = {} end
@@ -247,25 +254,29 @@ end
 
 -- Use recipient-derived fields for everything outside the facial subgraph,
 -- including both voice nodes, original appearance gear, and body proportions.
--- Restore an embedded hunter donor into a fresh native female factory object.
+-- 将内置捏脸还原到新建的原生猎人外观对象。
 -- Reuse its initialized children where possible. Only these owned objects are
 -- writable, and the donor values never come from an active character or file.
-function Codec.restore_fixed(sdk, graph, root)
-    validated(graph)
-    assert(root and sdk.is_managed_object(root) and root:call("get_PhysiqueStyle") == 2,
-        "fixed face needs a female factory object")
+function Codec.restore_fixed(sdk, graph, root, style)
+    style = style or 2
+    assert(style == 1 or style == 2, "unexpected fixed hunter physique")
+    local fixed_root = style == 1 and male_root_type or root_type
+    validated(graph, nil, fixed_root)
+    assert(root and sdk.is_managed_object(root) and root:call("get_PhysiqueStyle") == style,
+        "fixed face needs a matching hunter factory object")
     local target = #graph - 1
-    assert(graph[target].type == root_type, "fixed face root must be a hunter appearance")
     local instances, claimed = {}, {}
     local build
-    local function array_values(object, declared, refs)
-        if not object or claimed[object:get_address()] or object:get_size() ~= #refs then
+    local function array_values(object, declared, refs, field_type)
+        local ty = object and object:get_type_definition()
+        -- 以字段实际声明的类型核对数组。REF 对数组类型名称的格式可能不同。
+        if not ty or not ty:is_a(field_type) or claimed[object:get_address()] or object:get_size() ~= #refs then
             object = assert(sdk.create_managed_array(declared, #refs), "cannot allocate face array")
+            ty = object:get_type_definition()
         end
+        assert(ty and ty:is_a(field_type), "face array is not assignable to " .. field_type:get_full_name())
         claimed[object:get_address()] = true
-        local ty = object:get_type_definition()
-        assert(ty:get_full_name() == declared .. "[]", "unexpected face array type")
-        local setter = assert(ty:get_method("Set(System.Int32, " .. declared .. ")"), "face array setter unavailable")
+        local setter = assert(ty:get_method("Set(System.Int32, " .. declared .. ")"), "face array setter unavailable for " .. ty:get_full_name())
         for index, ref in ipairs(refs) do
             local before = object:get_element(index-1)
             local after = build(ref, before)
@@ -279,7 +290,10 @@ function Codec.restore_fixed(sdk, graph, root)
         if instances[index] then return instances[index] end
         local node = graph[index]
         local definition = object and object:get_type_definition()
-        if not definition or definition:get_full_name() ~= node.type or claimed[object:get_address()] then
+        -- 编辑集合可能已缓存名称索引，工厂的空名称也可能被共用。
+        -- 重新建立这些节点，保护原生默认值并让新数组生成自己的索引。
+        if node.type == "app.characteredit.cEditValues" or node.type == "app.cNameHash" or not definition
+            or definition:get_full_name() ~= node.type or claimed[object:get_address()] then
             assert(index ~= target, "unexpected female factory type")
             object = assert(sdk.create_instance(node.type, false), "cannot allocate face node")
             definition = object:get_type_definition()
@@ -287,7 +301,7 @@ function Codec.restore_fixed(sdk, graph, root)
         assert(sdk.is_managed_object(object) and definition:get_full_name() == node.type,
             "unexpected face node type")
         instances[index], claimed[object:get_address()] = object, true
-        for _, field in ipairs(Types[node.type][4]) do
+        for _, field in ipairs(face_type(node.type, fixed_root)[4]) do
             local name, kind, _, declared, array = table.unpack(field)
             local value = node.fields[name]
             local owner, component = name:match("^STRUCT__(.-)__(%a+)$")
@@ -300,7 +314,7 @@ function Codec.restore_fixed(sdk, graph, root)
                 local field_type = metadata:get_type()
                 if kind == "ref" then
                     local before = object:get_field(name)
-                    value = array and array_values(before, declared, value) or build(value, before)
+                    value = array and array_values(before, declared, value, field_type) or build(value, before)
                     assert(not value or value:get_type_definition():is_a(field_type), "wrong fixed face field type " .. name)
                     if not rawequal(value, before) then object:set_field(name, value) end
                 else
@@ -314,6 +328,95 @@ function Codec.restore_fixed(sdk, graph, root)
         return object
     end
     return build(target, root)
+end
+
+
+local function actual_edit_value(values, index, empty_hash)
+    local entry = values:get_element(index)
+    local key = entry and entry:get_field("_Key")
+    local hash = key and key:get_field("_Hash")
+    if hash == nil or hash == empty_hash then return nil end
+    return entry, hash
+end
+
+local function edit_values(sdk, rows)
+    local array = assert(sdk.create_managed_array("app.characteredit.cEditValue", #rows))
+    if #rows > 0 then
+        local setter = assert(array:get_type_definition():get_method("Set(System.Int32, app.characteredit.cEditValue)"))
+        for index, entry in ipairs(rows) do
+            setter:call(array, index - 1, entry)
+        end
+    end
+    local result = assert(sdk.create_instance("app.characteredit.cEditValues", false))
+    result:set_field("_Values", array)
+    -- 私有对象的索引表由引擎根据新数组惰性生成。
+    return result
+end
+
+-- 原生复制会跳过空键，却为它留下空槽。创建真正独立的编辑值，
+-- 供换脸、变性和保存来源的流程使用。
+function Codec.copy_edit_values(sdk, source, empty_hash)
+    local values = source and source:get_field("_Values")
+    local rows = {}
+    for index = 0, (values and values:get_size() or 0) - 1 do
+        local entry, hash = actual_edit_value(values, index, empty_hash)
+        if entry then
+            local result = assert(sdk.create_instance(entry:get_type_definition():get_full_name(), false))
+            local key = assert(sdk.create_instance("app.cNameHash", false))
+            key:set_field("_Hash", hash)
+            result:set_field("_Key", key)
+            result:set_field("_Value", entry:get_field("_Value"))
+            rows[#rows + 1] = result
+        end
+    end
+    return edit_values(sdk, rows)
+end
+
+function Codec.has_unnamed_edit(values, empty_hash)
+    for index = 0, values:get_size() - 1 do
+        if not actual_edit_value(values, index, empty_hash) then return true end
+    end
+    return false
+end
+
+local function edit_value_type(entry)
+    return entry:get_type_definition():get_full_name()
+end
+
+-- 用完整的官版布局补键。每项的类型和已知键都必须对得上，保留来包
+-- 的数值和位置。复制由原生集合完成，因此数组和各项均有原生所有权。
+function Codec.repair_edit_values(sdk, values, reference, empty_hash)
+    local named = reference:get_field("_Values")
+    local count = values:get_size()
+    if not named or named:get_size() ~= count then return end
+    local numeric, named_matches = {}, 0
+    for index = 0, count - 1 do
+        local source = values:get_element(index)
+        local expected, expected_hash = actual_edit_value(named, index, empty_hash)
+        if not source or not expected or edit_value_type(source) ~= edit_value_type(expected) then return end
+        local _, known_hash = actual_edit_value(values, index, empty_hash)
+        if known_hash then
+            if known_hash ~= expected_hash then return end
+            named_matches = named_matches + 1
+        end
+        local value = source:get_field("_Value")
+        if type(value) ~= "number" or not (math.abs(value) < math.huge) then return end
+        numeric[index+1] = value
+    end
+    if named_matches == 0 then return end
+
+    local result = assert(sdk.create_instance("app.characteredit.cEditValues", false))
+    result:call("load(app.characteredit.cEditValues)", reference)
+    local copy = assert(result:get_field("_Values"), "native edit copy did not produce an array")
+    assert(copy:get_size() == count and copy:get_address() ~= named:get_address(), "native edit copy has invalid ownership")
+    for index = 0, count - 1 do
+        local entry, hash = actual_edit_value(copy, index, empty_hash)
+        local template_value, expected_hash = actual_edit_value(named, index, empty_hash)
+        assert(entry and hash == expected_hash and entry:get_address() ~= template_value:get_address()
+            and edit_value_type(entry) == edit_value_type(template_value), "invalid copied edit value")
+        entry:set_field("_Value", numeric[index+1])
+    end
+    return result
 end
 
 local function merge_appearance(donor, recipient, selected_identity, body_only)

@@ -1,4 +1,4 @@
-"""Build the two WMP installers from the same editable release source."""
+"""Build the WMP installers declared by the editable release source."""
 from __future__ import annotations
 
 import argparse
@@ -11,9 +11,11 @@ from build_current import BuildError, PREFIX, README_FILES, archive, collect, no
 from rebuild_native import TARGETS
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = json.loads((ROOT / "source_manifest.json").read_bytes())["version"]
+MANIFEST = json.loads((ROOT / "source_manifest.json").read_bytes())
+VERSION = MANIFEST["version"]
 BUNDLE = "WildsMakeoverProject"
 BACKENDS = ("BoneSystem", "UBS")
+RELEASE_BACKENDS = tuple(MANIFEST.get("release_backends", BACKENDS))
 LANGUAGES = ("zh", "en")
 DEFAULT_LANGUAGE = "zh"
 COMPATIBILITY = ROOT / "compatibility"
@@ -154,7 +156,7 @@ def main() -> None:
     no_links(folder)
     expected: dict[str, bytes] = {}
     result = []
-    for backend in BACKENDS:
+    for backend in RELEASE_BACKENDS:
         files = package(backend, args.native.resolve() if args.native else None, args.compatibility.resolve(),
                         default_language=args.default_language)
         payload, licenses = split_distribution(files)

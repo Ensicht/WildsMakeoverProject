@@ -30,7 +30,9 @@ local labels = {
         small_foot_pose = "小型龙人足部姿态切换", hoof_ankle = "原生蹄尖在脚踝", hoof_toe = "原生蹄尖在脚尖",
         outfit_source = "套装源", source_avm = "差分管理器配置文件", source_saved = "游戏内保存的装备外观",
         source_pending = "（下次启动游戏时生效）", source_waiting = "（等待读取存档）",
-        source_first_static = "（首次读档完成。完整的静态替换在下次启动时生效）",
+        waiting_for_saved_outfits = "正在读取保存的装备外观。",
+        saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
+        saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
         npc_mode_hint = "（静态方案卡顿更少；动态方案无需重启就能切换外观，可用于调试）",
         small_foot_pose_hint = "（下次启动游戏时生效）",
@@ -90,7 +92,9 @@ local labels = {
         small_foot_pose = "Small Wyverian foot pose", hoof_ankle = "Native hoof at heel", hoof_toe = "Native hoof at toe",
         outfit_source = "Outfit source", source_avm = "Armor Variant Manager presets", source_saved = "Saved equipment appearances",
         source_pending = "(Applies on game restart)", source_waiting = "(Waiting for save data)",
-        source_first_static = "(Save loaded. Full static replacement applies on the next launch.)",
+        waiting_for_saved_outfits = "Reading saved equipment appearances.",
+        saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
+        saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
         npc_mode_hint = "(Static reduces stutter. Dynamic changes outfits without a restart and is useful for debugging.)",
         small_foot_pose_hint = "(Applies on next game launch)",
@@ -607,11 +611,20 @@ function Menu:header(imgui, main, t)
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
         status = t.static_original
     elseif assembly and assembly.stage ~= "active" and assembly.stage ~= "published" then
-        local waiting = assembly.stage == "selected" or assembly.stage == "frozen" and not assembly.reason
+        local waiting = assembly.stage == "selected" or assembly.stage == "deferred"
+            or assembly.stage == "frozen" and not assembly.reason
         status = waiting and t.static_waiting or t.static_inactive
     end
     header_field(imgui, status)
     self:feedback(imgui, t, true)
+    if assembly and assembly.saved_outfits_deferred then
+        local message = t[assembly.reason]
+        if assembly.reason == "saved_outfits_restart_required" then
+            Text.wrap(imgui, message, 0xff46a2ff, true, nil, "##WMPSavedOutfitsRestart")
+        else
+            Text.wrap(imgui, message, nil, true)
+        end
+    end
 end
 
 function Menu:report_button(imgui, main, t)
@@ -747,11 +760,9 @@ function Menu:settings(imgui, main, t, language)
         local _, _, index = App.catalog_view(main)
         if App.settings_view(main).outfit_source ~= main.store.outfit_source then
             Text.wrap(imgui, t.source_pending, nil, true)
-        elseif chosen == "saved" and index and index.pending then
+        elseif chosen == "saved" and index and index.pending
+            and not (main.assembly and main.assembly.saved_outfits_deferred) then
             Text.wrap(imgui, t.source_waiting, nil, true)
-        elseif chosen == "saved" and main.active_npc_mode == "static" and main.saved_outfits
-            and not main.saved_outfits.cached_at_start then
-            Text.wrap(imgui, t.source_first_static, nil, true)
         end
     end
     local npc_settings = App.settings_view(main).npc

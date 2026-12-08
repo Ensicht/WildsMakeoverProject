@@ -556,6 +556,64 @@ local function body_targets(rows, sample, track, heading, call, weight)
 end
 
 
+local function same(a, b)
+    return a and b and a:get_address() == b:get_address()
+end
+
+local function carrier_joints(call, transform, toes)
+    local joints = {}
+    for _, side in ipairs({"L", "R"}) do
+        local chain = {}
+        for index, name in ipairs(joint_names) do
+            local full_name = side .. "_" .. name
+            local joint = call(transform, "getJointByName(System.String)", full_name)
+            if not joint then
+                local alias = name == "Toe" and toes and toes[side]
+                joint = alias and call(transform, "getJointByName(System.String)", alias)
+                if not joint then return nil, full_name end
+                if not same(call(joint, "get_Parent"), chain[index - 1]) then
+                    return nil, "authored forefoot parent changed"
+                end
+            end
+            chain[index] = joint
+        end
+        joints[side] = chain
+    end
+    return joints
+end
+
+-- 映射过大腿的部件不一定有完整腿链。原版网格在 PAK 中时没有散装权重，
+-- 用实际关节确认可作为解算参考的部件。鞋底数据仍从所有适用部件汇总。
+function M.select_carrier(parts, call, read_skin, preferred, body_id, measure_sole)
+    local best, best_rank, best_height, best_preference = nil, -1, -1, -1
+    local heights = measure_sole and {}
+    local supports = {}
+    for _, part in ipairs(parts) do
+        local count, bounds, toes, _, support = read_skin(part)
+        if support then supports[#supports + 1] = support end
+        local height = 0
+        if heights and bounds then
+            height = math.max(bounds.L or 0, bounds.R or 0)
+            for side, value in pairs(bounds) do
+                heights[side] = math.max(heights[side] or 0, value)
+            end
+        end
+        local rank = count and (count > 0 and count + 1 or 0) or 1
+        local preference = (part.name == preferred and 4 or 0)
+            + (part.slot == 4 and 2 or 0) + (part.name == body_id and 1 or 0)
+        if rank > best_rank or rank == best_rank
+            and (height > best_height or height == best_height and preference > best_preference) then
+            local joints = carrier_joints(call, part.transform, toes)
+            if joints then
+                best = {part=part, count=count, joints=joints}
+                best_rank, best_height, best_preference = rank, height, preference
+            end
+        end
+    end
+    return best, heights, supports
+end
+
+
 function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expose, ownership, options)
     local joint_type = assert(sdk_api.find_type_definition("via.Joint"))
     local set_position = assert(joint_type:get_method("set_LocalPosition(via.vec3)"))
@@ -569,7 +627,12 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local function rest(j)
         return {p=assert(call(j, "get_BaseLocalPosition")), q=assert(call(j, "get_BaseLocalRotation"))}
     end
-    local function same(a, b) return a and b and a:get_address() == b:get_address() end
+    local render_joints = options and options.render_joints
+    if not render_joints then
+        local reason
+        render_joints, reason = carrier_joints(call, carrier, options and options.toes)
+        assert(render_joints, reason)
+    end
     local hip = joint(root_transform, "Hip")
     local use_ankle = options and options.mode == "ankle"
     local ground_track = options and options.ground_track
@@ -590,21 +653,10 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     end
     local sides = {}
     for _, side in ipairs({"L","R"}) do
-        local driven, render, proxies = {}, {}, {}
+        local driven, render, proxies = {}, render_joints[side], {}
         for i, name in ipairs(joint_names) do
             local full_name = side.."_"..name
             driven[i] = joint(root_transform,full_name)
-            if name == "Toe" then
-                render[i] = call(carrier,"getJointByName(System.String)",full_name)
-                local alias = options and options.toes and options.toes[side]
-                if not render[i] and alias then
-                    render[i] = joint(carrier,alias)
-                    assert(same(call(render[i],"get_Parent"),render[5]),"authored forefoot parent changed")
-                end
-                assert(render[i],full_name)
-            else
-                render[i] = joint(carrier,full_name)
-            end
             proxies[i] = joint(root_transform, "WMP_"..side.."_"..proxy_names[i])
             assert(not same(driven[i], proxies[i]), "proxy is a driver")
         end

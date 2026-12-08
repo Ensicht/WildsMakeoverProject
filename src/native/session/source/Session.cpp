@@ -28,6 +28,7 @@
 #include "ProcessResourcePublisher.hpp"
 #include "PublicationStartup.hpp"
 #include "OfficialPakInventory.generated.hpp"
+#include "PackedFootGeometry.hpp"
 #include "EarlyArmorCatalog.hpp"
 #include "SharedCatalogRelays.generated.hpp"
 #include "SettlementPrefabs.generated.hpp"
@@ -2600,6 +2601,29 @@ int peek(lua_State* state) {
     return 1;
 }
 
+int packed_foot_mesh(lua_State* state) {
+    size_t size{};
+    const char* path = luaL_checklstring(state,1,&size);
+    try {
+        wchar_t image[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr,image,MAX_PATH);
+        if (length && length < MAX_PATH) {
+            const std::filesystem::path executable{std::wstring_view(image,length)};
+            if (_wcsicmp(executable.filename().c_str(), L"MonsterHunterWilds.exe") == 0 &&
+                wmp::static_npc::packed_mesh::mesh_path({path,size})) {
+                auto reply = wmp::static_npc::packed_mesh::poll(executable.parent_path(),std::string(path,size));
+                if (!reply.result.bytes.empty())
+                    lua_pushlstring(state,reply.result.bytes.data(),reply.result.bytes.size());
+                else lua_pushnil(state);
+                lua_pushstring(state,reply.pending ? "pending" : reply.result.provider.c_str());
+                return 2;
+            }
+        }
+    } catch (...) {}
+    lua_pushnil(state);
+    return 1;
+}
+
 int open_library(lua_State* state) {
     static const luaL_Reg methods[] = {{"start",start},{"outfit_source",outfit_source},
                                        {"skeleton_installed",skeleton_installed},{"peek",peek},{"inputs",inputs},{"publish",publish},{"materialize",materialize},
@@ -2611,7 +2635,7 @@ int open_library(lua_State* state) {
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},
                                        {"personal_cache_full_version",personal_cache_full_version},{"stage_personal_whole_face",stage_personal_whole_face},
-                                       {"early_catalog",early_catalog},{"startup_timing",startup_timing},{"scan_startup_paths",scan_startup_paths},
+                                       {"early_catalog",early_catalog},{"packed_foot_mesh",packed_foot_mesh},{"startup_timing",startup_timing},{"scan_startup_paths",scan_startup_paths},
                                        {"stage_legacy",stage_legacy},{"verify_legacy_dependency",verify_legacy_dependency},
                                        {"stage_author",stage_author},
 #endif
