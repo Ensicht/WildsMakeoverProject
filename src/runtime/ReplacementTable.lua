@@ -293,8 +293,10 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
                     if row.toggle then
                         row.toggle()
                     else
-                        -- 个人候选的普通点击替换整组，Ctrl 和 Shift 沿用表格选择。
-                        selection:click(row.id, use_ctrl, use_shift, not self.replace_on_click)
+                        -- 个人候选普通点击替换整组，再点唯一选中项则清空。
+                        local toggle = not self.replace_on_click
+                            or not use_shift and selected and selection:count() == 1
+                        selection:click(row.id, use_ctrl, use_shift, toggle)
                     end
                     if on_selection then on_selection() end
                     selected = row.checked and row.checked() or selection.selected[row.id] == true

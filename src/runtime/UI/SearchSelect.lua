@@ -190,11 +190,7 @@ function Select.draw(imgui, state, spec)
             end
             local picked = box.selection.selected
             if touched and not same(picked, state.saved) then
-                local ok, normalized
-                -- 个人列表至少保留一项。清除个人规则统一使用角色行的「跟随全局」。
-                if not spec.personal or next(picked) then
-                    ok, normalized = spec.choose(picked, box.selection:ids())
-                end
+                local ok, normalized = spec.choose(picked, box.selection:ids())
                 if ok then state.saved = copy(normalized or picked) end
                 if not ok or normalized then set_selection(box, state.saved) end
             end

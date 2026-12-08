@@ -99,7 +99,12 @@ end
 
 local function set_face(main, id, choices)
     local value = App.settings_view(main).face_matching
-    local next_value, reason = Face.edit(value, "assign", false, {{kind = "npc", id = id}}, choices)
+    local next_value, reason
+    if #choices == 0 then
+        next_value, reason = Face.remove(value, {[Face.actor("npc", id)] = true})
+    else
+        next_value, reason = Face.edit(value, "assign", false, {{kind = "npc", id = id}}, choices)
+    end
     if not next_value then return false, reason end
     return main:configure("face_matching", next_value)
 end
@@ -292,7 +297,8 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
                     columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
                     cells = outfit_cells, initial = function() return selected(not disabled and assigned and assigned.ids) end,
                     choose = function(_, choices)
-                        return report(notify, main.replacement:set_personal_outfit("npc", id, choices))
+                        local choice = #choices == 0 and "default" or choices
+                        return report(notify, main.replacement:set_personal_outfit("npc", id, choice))
                     end,
                 }, menu, t, available))
 
