@@ -9,7 +9,7 @@ local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
 Main.__index = Main
-Main.VERSION = "1.2.2"
+Main.VERSION = "1.2.3"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",

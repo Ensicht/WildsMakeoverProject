@@ -13,7 +13,7 @@ local Menu = {}
 Menu.__index = Menu
 
 local labels = {
-    zh = {title = "少女荒野", version = "版本号：%s", author = "作者：Laz", basic = "基本设置", enabled = "开关", master = "总开关",
+    zh = {title = "少女荒野", version = "版本号：%s", author = "作者：Laz, MK", basic = "基本设置", enabled = "开关", master = "总开关",
         hunters = "联机猎人", npc = "NPC", random = "启用随机", chest = "优先匹配胸甲",
         female = "联机男猎人使用女性外观", face_sources = "捏脸数据来源",
         female_face_pool = "女性联机猎人与女性 NPC 也使用自选捏脸",
@@ -78,7 +78,7 @@ local labels = {
         unknown = "未知", distance = "距离", apply_many = "应用到所选角色", remove_many = "移除所选",
         select_all = "全选", clear_selection = "清空选择", selected = "已选", page = "页", outfits = "AVM 套装",
         search_hunter_id = "搜索猎人 ID", outfit_search = "搜索套装", outfit_hidden = "已选套装已隐藏（不可应用）"},
-    en = {title = "Wilds Makeover Project", version = "Version: %s", author = "Author: Laz", basic = "Basic Settings", enabled = "Enabled", master = "Master switch",
+    en = {title = "Wilds Makeover Project", version = "Version: %s", author = "Author: Laz, MK", basic = "Basic Settings", enabled = "Enabled", master = "Master switch",
         hunters = "Remote Hunters", npc = "NPCs", random = "Random outfits", chest = "Prioritize chest armor",
         female = "Use female appearances for male hunters", face_sources = "Face data sources",
         female_face_pool = "Use selected faces for female remote hunters and NPCs",

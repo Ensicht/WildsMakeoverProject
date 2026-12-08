@@ -112,7 +112,7 @@ def package(backend: str, compiled: Path | None = None,
     metadata = "\r\n".join((
         f"name=少女荒野 / Wilds Makeover Project {backend} v{VERSION}",
         f"version={VERSION}",
-        "author=Laz",
+        "author=Laz, MK",
         f"NameAsBundle={BUNDLE}",
         "",
     ))

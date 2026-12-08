@@ -48,6 +48,7 @@
 #include "SmallWyverianMaterial.hpp"
 #include "HunterHeads.generated.hpp"
 #include "FemaleFaceRecipients.generated.hpp"
+#include "EarlyStaticHost.hpp"
 #endif
 
 namespace {
@@ -2688,6 +2689,53 @@ extern "C" __declspec(dllexport) void reframework_plugin_required_version(REFram
     out->game_name = nullptr;
 }
 
+
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+namespace {
+int stock_ref_module_anchor;
+
+bool uses_game_plugin_directory(const std::filesystem::path& root) {
+    HMODULE module{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&stock_ref_module_anchor), &module)) return false;
+    wchar_t path[MAX_PATH];
+    const auto length = GetModuleFileNameW(module, path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return false;
+    const auto installed = std::filesystem::path(std::wstring_view(path, length));
+    std::error_code error;
+    return _wcsicmp(installed.filename().c_str(), L"WMPStaticSession.dll") == 0
+        && std::filesystem::equivalent(installed.parent_path(), root / L"reframework/plugins", error);
+}
+
+void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkSDKData* sdk) noexcept {
+    const auto started = std::chrono::steady_clock::now();
+    if (ref->log_info) ref->log_info("WMP_STOCK_REF_EARLY begin");
+    const char* status = "deferred";
+    const char* reason = "stock_ref_early_not_published";
+    try {
+        if (!uses_game_plugin_directory(root)) {
+            reason = "plugin_outside_game_directory";
+        } else if (!wmp::early_static::metadata_available(sdk)) {
+            reason = "public_sdk_metadata_unavailable";
+        } else if (wmp::early_static::run(root, sdk, open_library, activate, startup_clock_us, store_startup_timing)) {
+            status = "published";
+            reason = "ok";
+        }
+    } catch (...) {
+        status = "exception";
+        reason = "stock_ref_early_host_exception";
+    }
+    if (ref->log_info) {
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        ref->log_info("WMP_STOCK_REF_EARLY result=%s us=%lld reason=%s", status,
+                      static_cast<long long>(elapsed), reason);
+    }
+}
+} // namespace
+#endif
+
 extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFrameworkPluginInitializeParam* init) {
     if (ref || !init || !init->version || !init->version->game_name ||
         _stricmp(init->version->game_name, "mhwilds") != 0 || !init->functions ||
@@ -2706,6 +2754,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
                 ref->log_info("[WMPStaticSession] Archived %llu retired payloads before autorun in %lld us",
                               static_cast<unsigned long long>(moved), static_cast<long long>(elapsed));
             }
+            try_stock_ref_startup(*root, init->sdk);
         }
 #endif
         return true;

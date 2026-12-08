@@ -146,7 +146,7 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         if not separator or key in metadata:
             raise BuildError("invalid/duplicate modinfo field")
         metadata[key] = value
-    if metadata.get('version') != version or metadata.get('author') != 'Laz' or metadata.get('NameAsBundle') != 'WildsMakeoverProject':
+    if metadata.get('version') != version or metadata.get('author') != 'Laz, MK' or metadata.get('NameAsBundle') != 'WildsMakeoverProject':
         raise BuildError("version/author/bundle mismatch")
     if ('Main.VERSION = "' + version + '"').encode() not in files[PREFIX + 'Main.lua']:
         raise BuildError("Main.VERSION mismatch")
