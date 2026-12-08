@@ -755,7 +755,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "cd0b060bb470c1e795e8099b8ce591758ab011db50a22e56437255dc0a7a1380",
+      "sha256": "24c9de3761e3c8490c924e16718706e38a9074359c64169ca9f497d0e32ecb8b",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBridge.lua": {
