@@ -158,8 +158,7 @@ function Runtime:refresh_index(startup_paths)
         if scans == 0 then self:record_error("config_scan", table.concat(errors, "; ")); return false end
     end
     if #paths > 8192 then self:record_error("config_scan", "too many configuration paths"); return false end
-    local index, err = self.modules.Catalog.read_index(paths, self.env.json.load_file, self.native_only.prefixes,
-        self.env.handles_lbs)
+    local index, err = self.modules.Catalog.read_index(paths, self.env.json.load_file, self.native_only.prefixes)
     if not index then self:record_error("config_scan", err.scan_error); return false end
     self:cancel_catalog_warmup("index_refreshed")
     self.index, self.catalog_dirty = index, true
@@ -216,7 +215,7 @@ function Runtime:resolve_catalog()
     if next(self.index.valid) and not self.api:catalog_available() then return false end
     self:cancel_catalog_warmup("requested_before_ready")
     self:trace("catalog_resolve_begin")
-    local catalog = self.modules.Catalog.resolve_index(self.index, function(id, hints) return self.api:resolve_outfit(id, hints) end)
+    local catalog = self.modules.Catalog.resolve_index(self.index, function(id, saved) return self.api:resolve_outfit(id, saved) end)
     publish_catalog(self, catalog)
     return true
 end
@@ -271,7 +270,7 @@ local function catalog_warmup_slice(self, work)
         work.registration = registered
         work.resolution = self.modules.Catalog.begin_resolution(work.index)
         local function pending_hint() work.hint_pending = true end
-        work.resolve_outfit = function(id, hints) return self.api:resolve_outfit(id, hints, pending_hint) end
+        work.resolve_outfit = function(id, saved) return self.api:resolve_outfit(id, saved, pending_hint) end
     elseif not same_registration(work.registration, registered) then
         return nil, "registration_changed"
     end

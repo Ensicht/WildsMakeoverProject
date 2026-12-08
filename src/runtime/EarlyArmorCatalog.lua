@@ -5,12 +5,12 @@ local Early = {}
 -- rows, up to seven times over about 16 seconds per registration or settled scene.
 local prefab_retry_delays = {0.25, 0.5, 1, 2, 4, 4, 4}
 
-local function read_part(proof, package, part, want_hint)
+local function read_part(proof, package, part)
     local path = package[part]
     assert(type(path) == "string", "unverified armor package slot")
     if path == "" then return nil, "empty_prefab_" .. part end
     if proof.unproven_models[path] then
-        return want_hint and path or nil, "prefab_not_existing_" .. part
+        return nil, "prefab_not_existing_" .. part
     end
     return path
 end
@@ -31,16 +31,16 @@ function Early.resolve(index, env, guard, author_ids)
         return nil, "early_catalog_scalar_proof_unavailable"
     end
     local function lookup(id) return proof.packages[id] end
-    local function prefab(package, part, hint) return read_part(proof, package, part, hint) end
+    local function prefab(package, part) return read_part(proof, package, part) end
     local unproven
-    local result = Catalog.resolve_index(index, function(id, hints)
+    local result = Catalog.resolve_index(index, function(id, saved)
         local function missing(part)
             unproven = "hint_prefab_not_existing_" .. part
         end
-        if hints and hints.slot then return Catalog.resolve_saved(hints, lookup, prefab, missing) end
+        if saved then return Catalog.resolve_saved(saved, lookup, prefab, missing) end
         local package = lookup(id)
         if not package then return nil, "outfit_not_registered" end
-        local profile, why = Catalog.resolve_prefabs(id, hints, package, lookup, prefab, missing)
+        local profile, why = Catalog.resolve_prefabs(id, package, prefab)
         if not profile and why:match("^prefab_not_existing_") then unproven = why end
         return profile, why
     end)
@@ -49,7 +49,7 @@ function Early.resolve(index, env, guard, author_ids)
     if unproven then return nil, "early_catalog_stock_model_unverified:" .. unproven end
     Catalog.resolve_author_profiles(result, author_ids, function(id)
         local package = lookup(id)
-        if package then return Catalog.resolve_prefabs(id, nil, package, lookup, prefab) end
+        if package then return Catalog.resolve_prefabs(id, package, prefab) end
     end)
     return result, "guarded_official_armor_scalars", {steam_build=proof.steam_build,
         native_verification_us=proof.verification_us, profiles=#result.profiles,
@@ -57,9 +57,9 @@ function Early.resolve(index, env, guard, author_ids)
 end
 
 local function resolve_native(index, native)
-    return Catalog.resolve_index(index, function(id, hints)
+    return Catalog.resolve_index(index, function(id, saved)
         local pending
-        local profile, reason = native:resolve_outfit(id, hints, function(part)
+        local profile, reason = native:resolve_outfit(id, saved, function(part)
             pending = pending or "hint_prefab_not_existing_" .. part
         end)
         if pending then return nil, pending end
@@ -106,7 +106,7 @@ function Early.resolve_late(index, native, previous, now, settled_generation)
     elseif next(previous.pending) then
         if new_scene then previous.prefab_rechecks, previous.retry_at = 0, now end
         if previous.retry_at and now >= previous.retry_at then
-            local retry = resolve_native({valid=previous.pending, rejected={}, ignored=0, equipment_hints=index.equipment_hints,
+            local retry = resolve_native({valid=previous.pending, rejected={}, ignored=0,
                 saved=index.saved, source=index.source}, native)
             local result = previous.result
             for id in pairs(previous.pending) do

@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "a9dfb1382d6dc8148ce731a206633ab1259cd7594d71ab86212853b93a681133",
+      "sha256": "7afe5a94def9a349b69595dc67b5e5d19858dc6a5bd4c2cfe223335fe7b67ba1",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -363,7 +363,7 @@
       "source": "src/runtime/Config/Values.lua"
     },
     "reframework/autorun/WildsMakeoverProject/EarlyArmorCatalog.lua": {
-      "sha256": "2473e5607434205c1f7974c3554a007e5c4a5a2d4de6247f93aa65320ac8d758",
+      "sha256": "1f40f4060d5b625aeaf0e67dd6d1845fa2130d79485e8148026ad4588579991e",
       "source": "src/runtime/EarlyArmorCatalog.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ExpressionNative.lua": {
@@ -667,7 +667,7 @@
       "source": "src/runtime/Remote/ActionQueue.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Catalog.lua": {
-      "sha256": "98ba392cc0400b54465932f7abcecd656226eb41b0646d394a5d307f36e7ee3e",
+      "sha256": "2d43bdf998a057b15e92e28dbf8b0bf29d37d3233d5a0b1e13499811cca51711",
       "source": "src/runtime/Remote/Catalog.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/FaceSources.lua": {
@@ -691,11 +691,11 @@
       "source": "src/runtime/Remote/HookInstaller.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/NativeApi.lua": {
-      "sha256": "3a9c7fabe4386d98982be0c6710eed21620a193efbee3887930e140af686e789",
+      "sha256": "042534798c16160aefc54193b588c804ea90e605165dad58c9c9cc93f8102df9",
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "55985837564a7649ee1c5499b0e769575cb76413a1dd020dca2fdfa6379d1238",
+      "sha256": "73df30cc2fbd96ac53717cd18dca70b9741d1c42118db64934ff94cf8d1c1dc6",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
