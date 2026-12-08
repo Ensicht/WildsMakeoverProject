@@ -13,7 +13,7 @@
       "source": "variants/UBS/src/runtime/Extensions/Registry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "3ec745080086e14618b715c98f79d9cf7af2661338ac1d932afd23b9198bb2b2",
+      "sha256": "2ea9b2a9d7413239221c46ac68ecb078350b492e584f0f542631d2cfac591c4c",
       "source": "variants/UBS/src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonClient.lua": {

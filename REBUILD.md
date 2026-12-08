@@ -1,6 +1,6 @@
 # 从源码重建
 
-本次发行构建 BoneSystem 和 UBS 两版。两个安装 ZIP 与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.2.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+本次发行构建 BoneSystem 和 UBS 两版。两个安装 ZIP 与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.2.3` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
 
 在此源码目录运行。默认构建中文包，生成后可按字节核对整个交付目录。
 
@@ -13,7 +13,7 @@ python -B tools/build_release.py --out dist --check
 
 ## 便携源码复建
 
-1.2.2 源码 ZIP 包含重编全部 10 个 WMP 原生模块所需的固定输入。安装 [原生编译](NATIVE.md) 列出的工具链后，用下面的命令生成 BoneSystem 和 UBS 两个安装 ZIP。
+1.2.3 源码 ZIP 包含重编全部 10 个 WMP 原生模块所需的固定输入。安装 [原生编译](NATIVE.md) 列出的工具链后，用下面的命令生成 BoneSystem 和 UBS 两个安装 ZIP。
 
 ~~~powershell
 python -B tools/build.py --mingw "C:/tools/llvm-mingw/bin" --msvc-root "C:/tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10"
