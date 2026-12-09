@@ -9,12 +9,14 @@ local function equal(actual, expected, message)
 end
 local asset = "GameDesign/NPC/Character/Main/NPC102_00_001/Data/NPC102_00_001_00_VisualSetting.user"
 local native_asset = "natives/STM/" .. asset:lower() .. ".3"
+local setup_asset = "gamedesign/npc/character/wmpstatic/private/npc102_00_001/1768eaa571de2580_input.user"
 local path = "GameDesign/NPC/Character/WMPBaseline/123/VisualSetting_231.user"
 local native_pending, creates, holds = true, 0, 0
 local root = {fields={_Gender=-1}}
 function root:get_field(name) return self.fields[name] end
 function root:add_ref() holds = holds + 1 end
-local assembly = setmetatable({api={baseline=function(input)
+local assembly = setmetatable({accepted={[setup_asset]={setup_visual=setup_asset,setup_source=asset:lower()}},
+    api={baseline=function(input)
     equal(input, native_asset, "original visual identity")
     if native_pending then return nil, "baseline_pending" end
     return path, asset
@@ -55,7 +57,7 @@ root.fields._Gender = 1
 source, reason = assembly:live_source(asset)
 equal(source, root, "completed deserialization returns the same held root")
 equal(reason, asset, "completed baseline preserves the original visual identity")
-source, reason = assembly:live_source(asset)
+source, reason = assembly:live_source(setup_asset)
 equal(source, root, "ready resource is reused on subsequent input events")
 equal(reason, asset, "ready retry preserves the original visual identity")
 equal(creates, 1, "ready retries do not reload USER resources")

@@ -46,7 +46,7 @@ local labels = {
         npc_mode = "NPC替换模式", static_mode = "静态方案", dynamic_mode = "动态方案",
         static_waiting = "NPC 静态装配等待中", static_inactive = "NPC 静态装配未激活（详见高级排障）",
         static_detail = "NPC 静态装配状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
-        static_compensation = "静态方案（含动态补偿）", static_compensation_counts = "已核对 %d 次动态补偿装配",
+        static_rebound_counts = "已用预生成外观替换 %d 次缓存输入",
         static_saved = "已保存，联机猎人重载后生效，NPC 重启游戏生效", dynamic_saved = "已保存，重载后生效",
         mode_pending = "已保存，NPC 替换模式将于重启游戏后切换", mode_current = "已保存，继续使用当前 NPC 替换模式",
         mode_saved = "已保存，下次启动游戏时将读取 NPC 替换模式",
@@ -121,7 +121,7 @@ local labels = {
         npc_mode = "NPC replacement mode", static_mode = "Static", dynamic_mode = "Dynamic",
         static_waiting = "Waiting for static NPC assembly", static_inactive = "Static NPC assembly inactive (see diagnostics)",
         static_detail = "Static NPC assembly status", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
-        static_compensation = "Static with dynamic compensation", static_compensation_counts = "%d dynamic compensation setups verified",
+        static_rebound_counts = "%d cached inputs replaced with prepared appearances",
         static_saved = "Saved. Remote hunters update on character reload, NPCs on game restart.",
         dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. NPC mode changes on game restart.",
         mode_current = "Saved. Keeping the current NPC mode.", mode_saved = "Saved. NPC mode will be read on game start.",
@@ -686,7 +686,6 @@ function Menu:header(imgui, main, t)
     elseif main.last_error then status = t.failed
     elseif backend_status(main, t) then status = backend_status(main, t)
     elseif static and overrides > 0 then status = t.static_live
-    elseif assembly and (assembly.fallback_instances or 0) > 0 then status = t.static_compensation
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
         status = t.static_original
     elseif assembly and assembly.stage ~= "active" and assembly.stage ~= "published" then
@@ -730,8 +729,8 @@ function Menu:diagnostics(imgui, main, t, language)
         if assembly.stage == "published" then
             Text.wrap(imgui, t.static_counts:format(assembly.count or 0, assembly.verified_instances or 0))
         end
-        if (assembly.fallback_instances or 0) > 0 then
-            Text.wrap(imgui, t.static_compensation_counts:format(assembly.fallback_instances))
+        if (assembly.rebound_instances or 0) > 0 then
+            Text.wrap(imgui, t.static_rebound_counts:format(assembly.rebound_instances))
         end
     end
     local value = App.settings_view(main)

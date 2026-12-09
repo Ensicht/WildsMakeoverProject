@@ -16,13 +16,16 @@ end
 
 function Reload:observe(entry)
     local info = entry and entry.info
+    local job = info and self.jobs[info.npc_id]
+    local prepared = job and entry.static_input and job.prepared
+        and job.prepared.owner == info.key and job.prepared.actor == info.actor_key
     if not info or not info.context or not info.input_event or info.accept_field ~= "_VisualSetting"
         or info.generation ~= self.driver.generation or entry.disposed
-        or entry.hide_native_face == true or entry.hide_native_hair == true
+        or not prepared and (entry.hide_native_face == true or entry.hide_native_hair == true)
         or type(info.npc_id) ~= "string" or type(info.key) ~= "string"
         or type(info.actor_key) ~= "string" or type(entry.root_key) ~= "string"
         or type(entry.outfit) ~= "string" then return false end
-    local id = Identity.rule_id(info.npc_id)
+    local id = prepared and info.npc_id or Identity.rule_id(info.npc_id)
     local token = {owner=info.key, actor=info.actor_key, input=entry.root_key, outfit=entry.outfit}
     if self.driver.explicit_reload then
         self.observed[id] = token
@@ -30,7 +33,7 @@ function Reload:observe(entry)
     end
     for _, member in ipairs(Identity.members(id)) do
         local job = self.jobs[member]
-        if job and not job.observed then return false end
+        if job and not job.observed and (not prepared or member ~= id) then return false end
     end
     if same_input(self.observed[id], token) then return false end
     self.observed[id] = token
@@ -39,6 +42,16 @@ function Reload:observe(entry)
     self.rows[id] = {status="accepted", revision=self.revision}
     if self.wake then self.wake() end
     return true
+end
+
+function Reload:queue_prepared(info, input)
+    local id = info.npc_id
+    if not info.context or not info.actor_key or not input or self:owns(id) or self.jobs[id] then return end
+    self.revision = self.revision + 1
+    self.jobs[id] = {prepared={owner=info.key, actor=info.actor_key, input=input},
+        revision=self.revision, due=0, deadline=self.now()+15}
+    self.rows[id] = {status="queued", reason="static_userdata_pending", revision=self.revision}
+    if self.wake then self.wake() end
 end
 
 function Reload:retire(entry)
@@ -117,7 +130,7 @@ local function step(self, id, job)
             return
         end
     else
-        ok, token, reason = self.driver:reload(id)
+        ok, token, reason = self.driver:reload(id, job.prepared)
         if self.jobs[id] ~= job then return end
         if ok then
             job.token,job.due=token,now+0.05
@@ -126,7 +139,10 @@ local function step(self, id, job)
         end
     end
     job.reason,job.due=reason,now+0.1
-    if reason == "npc_not_loaded" then return "not_loaded" end
+    if reason == "npc_not_loaded" then
+        if job.prepared then job.reason = "static_owner_pending"; return end
+        return "not_loaded"
+    end
     if reason == "reload_owner_changed" then return "deferred",reason end
     if reason and not reason:find("pending",1,true) and reason ~= "npc_busy" then return "failed",reason end
 end

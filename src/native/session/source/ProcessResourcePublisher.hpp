@@ -54,6 +54,8 @@ struct Resource {
     std::span<const RelayCohortVariant> relay_cohort_variants{}; // Parents and exact inputs for each eligible state subset.
     bool shared_catalog_batch = false; // Actor-owned parent graph, verified by the session.
     std::string_view relay_catalog{}; // Exact typed Catalog USER, never a directory or arbitrary key.
+    bool setup_input = false;
+    bool setup_only = false;
 };
 // A secondary entrance is admitted only after the owner's private group
 // and regular public entrance have committed. Failure stays local to it.
@@ -261,6 +263,10 @@ inline bool check_face(const std::vector<std::string>& equipment, const std::vec
         && equipment.back().ends_with("_equip.user.3")
         && face.back() == equipment.back().substr(0, equipment.back().size() - 13) + "_face.user.3";
 }
+inline std::string setup_visual_alias(std::string_view equipment) {
+    return std::string(equipment.substr(0, equipment.size() - std::string_view("_Equip.user.3").size())) +
+        "_input.user.3";
+}
 inline bool check_auxiliary(const std::vector<std::string>& owner, const std::vector<std::string>& path,
                             const Companion& resource, std::size_t index) {
     if (path.size() != owner.size() || !std::equal(owner.begin(), owner.end() - 1, path.begin()) ||
@@ -426,6 +432,9 @@ struct Pair {
     std::vector<std::pair<Segments, std::uint64_t>> shared_sources;
     std::vector<std::pair<Segments, std::uint64_t>> face_dependencies;
     std::vector<std::uint64_t> author_dependencies;
+    Target setup_visual;
+    std::uint64_t setup_key{};
+    bool setup_only = false;
 };
 inline fs::path suffix(const Segments& path, std::size_t start) {
     fs::path result;
@@ -449,7 +458,10 @@ void visit_materials(const Pair& pair, bool equipment, Visitor visit) {
         visit(pair.equipment);
         if (!pair.face.path.empty()) visit(pair.face);
         if (pair.shared) visit(pair.visual);
+        if (!pair.setup_visual.path.empty()) visit(pair.setup_visual);
         for (const auto& asset : pair.auxiliary) visit(asset.first);
+    } else if (pair.setup_only) {
+        return;
     } else if (pair.shared) {
         for (const auto& parent : pair.parents) visit(parent.first);
     } else visit(pair.visual);
@@ -994,6 +1006,13 @@ class ProcessResourcePublisher {
                     {wide(face), row.face, row.face_sha256},
                     pak::key(visual_key), pak::key(equipment_key), wants_face ? pak::key(face_key) : 0,
                     {}, {}, shared, authored, cohort, {}, {}, {}};
+            pair.setup_only = row.setup_only;
+            if (row.setup_input && !shared) {
+                const auto alias = setup_visual_alias(equipment_key);
+                pair.setup_visual = {wide(segments(alias)), row.visual, row.visual_sha256};
+                pair.setup_key = pak::key(alias);
+                destinations.push_back(alias);
+            }
             std::unordered_set<std::uint64_t> dependencies;
             for (const auto source : row.face_dependencies) {
                 const auto path = stock_dependency(source);
@@ -1144,6 +1163,16 @@ class ProcessResourcePublisher {
                 result.reasons[i] = "invalid_relay_cohort_entrances";
             if (shared && !cohort && pair.parents.empty() && !result.reasons[i]) result.reasons[i] = "invalid_shared_parent_group";
             if (result.reasons[i]) continue;
+            if (row.setup_only) {
+                if (!row.setup_input || cohort || authored) {
+                    result.reasons[i] = "invalid_private_setup_route";
+                    continue;
+                }
+                // Keep checking overrides on every entrance even when the
+                // cached stock input will be replaced at the consumer.
+                if (!shared) pair.shared_sources.push_back({pair.visual.path, pair.visual_key});
+                for (const auto& [target, key] : pair.parents) pair.shared_sources.push_back({target.path, key});
+            }
             for (const auto& path : destinations) {
                 const auto [prior, inserted] = occupied.emplace(path, i);
                 if (!inserted) result.reasons[prior->second] = result.reasons[i] = "duplicate_resource_path";
@@ -1185,7 +1214,9 @@ class ProcessResourcePublisher {
         std::optional<Walk> catalog_tree;
         constexpr std::string_view catalog_marker_bytes = "WMP Static NPC Catalog directory anchor v1\n";
         Handle catalog_marker;
-        if (std::any_of(rows.begin(), rows.end(), [](const auto& row) { return row.shared_catalog_batch || !row.relay_catalog.empty(); })) {
+        if (std::any_of(rows.begin(), rows.end(), [](const auto& row) {
+                return (row.shared_catalog_batch && !row.setup_only) || !row.relay_catalog.empty();
+            })) {
             catalog_tree = inspect(call, base.value, catalog_path, catalog_path.size());
             if (!catalog_tree->absent && !catalog_tree->blocked)
                 catalog_marker = verified_bytes(root / suffix(catalog_path, 0) / L"WMPStaticCatalogDirectory.marker",
@@ -1229,6 +1260,8 @@ class ProcessResourcePublisher {
             else if (conflicts.changed.contains(pair.visual_key)) reason = "visual_changed_steam_pak_conflict";
             else if (conflicts.changed.contains(pair.equipment_key)) reason = "private_changed_steam_pak_conflict";
             else if (!pair.face.path.empty() && conflicts.changed.contains(pair.face_key)) reason = "private_face_changed_steam_pak_conflict";
+            else if (pair.setup_key && (conflicts.custom.contains(pair.setup_key) || conflicts.changed.contains(pair.setup_key)))
+                reason = "private_setup_pak_conflict";
             for (const auto& [_, key] : pair.auxiliary) {
                 if (reason) break;
                 if (conflicts.custom.contains(key) || conflicts.changed.contains(key)) reason = "private_auxiliary_pak_conflict";
@@ -1255,10 +1288,15 @@ class ProcessResourcePublisher {
                     return conflicts.custom.contains(key) || conflicts.changed.contains(key);
                 })) reason = "author_dependency_pak_conflict";
             if (reason) continue;
-            plan_target(call, base.value, pair.visual, reason, pair.shared);
+            if (!pair.setup_only || pair.shared) plan_target(call, base.value, pair.visual, reason, pair.shared);
             if (!reason) plan_target(call, base.value, pair.equipment, reason, true);
             if (!reason && pair.shared && anchor(pair.visual) != anchor(pair.equipment))
                 reason = "shared_private_atomic_lease_unavailable";
+            if (!reason && !pair.setup_visual.path.empty()) {
+                plan_target(call, base.value, pair.setup_visual, reason, true);
+                if (!reason && anchor(pair.setup_visual) != anchor(pair.equipment))
+                    reason = "private_setup_lease_unavailable";
+            }
             if (!reason && !pair.face.path.empty()) {
                 const char* face_failure = nullptr;
                 plan_target(call, base.value, pair.face, face_failure, true);
@@ -1271,7 +1309,7 @@ class ProcessResourcePublisher {
                 if (reason || anchor(asset) != anchor(pair.equipment)) reason = "private_auxiliary_lease_unavailable";
             }
             for (auto& [asset, _] : pair.parents) {
-                if (reason) break;
+                if (reason || pair.setup_only) break;
                 const bool catalog_relay = !rows[i].relay_sources.empty() && asset.path[3] == L"catalog";
                 const auto catalog_batch = rows[i].shared_catalog_batch;
                 if (catalog_batch && !catalog_marker) {
@@ -1285,7 +1323,7 @@ class ProcessResourcePublisher {
                     reason = "shared_parent_atomic_lease_unavailable";
             }
             if (reason || pair.cohort) continue;
-            if (rows[i].shared_catalog_batch) {
+            if (rows[i].shared_catalog_batch && !pair.setup_only) {
                 catalog_candidates.push_back(i);
                 continue;
             }
@@ -1293,7 +1331,8 @@ class ProcessResourcePublisher {
                 reason = "publisher_budget_exceeded";
                 continue;
             }
-            public_groups[anchor(pair.shared ? pair.parents.front().first : pair.visual)].push_back(i);
+            if (!pair.setup_only)
+                public_groups[anchor(pair.shared ? pair.parents.front().first : pair.visual)].push_back(i);
             private_groups[anchor(pair.equipment)].push_back(i);
         }
         std::vector<fs::path> cohort_mounts;
@@ -1451,7 +1490,7 @@ class ProcessResourcePublisher {
             }
         }
         result.verify_destinations_us = phase();
-        if (public_groups.empty() && cohort_mounts.empty() && catalog_groups.empty())
+        if (private_groups.empty())
             return fail_all(result, "no_leasable_resources");
         const auto name = generation_name();
         if (name.empty()) return fail_all(result, "wmp_payload_parent_unavailable");

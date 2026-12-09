@@ -40,9 +40,11 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 后续版本在独立源码目录更新 source_manifest.json 中的版本及 Main.lua 中的显示版本，刷新被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
 
-## 静态入口延迟发布回归
+## 静态 NPC 接管回归
 
-在项目根目录用 Lua 5.4 运行 `lua54 tests/static_compensation.lua`。测试使用真实装配代码，覆盖原始 USER 先于发布被持有、共享 Catalog 被阻断、无访问日志时旧引用仍被使用、静态成功、动态模式、拒绝回滚及场景退役。使用 Python 与 `lupa.lua54` 可运行 `python -B tests/frozen_faces.py`，核对冻结脸源及随源码提供的真实脸部图谱合成。两项均为离线验证；游戏验收需另行核对 NPC 实例的实际装配。
+在项目根目录用 Lua 5.4 运行 `lua54 tests/npc_static_input.lua`。测试覆盖游戏先持有原始 USER、有无访问日志、资源晚就绪、原生装配接受与回滚，以及场景或实例变化时取消过期提交。`python -B tests/frozen_faces.py` 使用 `lupa.lua54` 核对冻结脸源和真实脸部图谱的合成。
+
+`tests/native_static_setup.cpp` 使用 Session 的生产编译输入，验证真实 PAK 支持的静态发布。将测试程序命名为 `MonsterHunterWilds.exe`，分别在与游戏同盘的两个新目录内运行，参数为已安装游戏的绝对路径和 `observed` 或 `unobserved`。测试在独立目录硬链接原版 PAK，核对公共入口、缓存后只发布私有资源和第三方外观冲突。游戏验收仍需核对实际控制器采用的 USER、装备和捏脸。
 
 `lua54 tests/private_skeleton_startup.lua` 在没有 autorun 模块搜索路径的隔离环境中执行完整骨骼入口，核对 BoneSystem 独立 VM 的依赖加载。游戏 SDK 和回调注册由测试替身提供，不代表真实游戏中的骨骼验收。
 
@@ -60,9 +62,9 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 ## NPC 即时应用回归
 
-`lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对共用菜单在各后端中的中英文反馈。`tests/static_compensation.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。
+`lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对共用菜单在各后端中的中英文反馈。`tests/npc_static_input.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。
 
-`lua54 tests/npc_baseline_loading.lua` 核对异步原始 USER 的单次创建与持有。`lua54 tests/npc_face_prefab_loading.lua` 核对脸部模板的 Standby、Ready 与引用持有；共享 Prefab 的并存和退役由 `tests/static_compensation.lua` 覆盖。`lua54 tests/npc_live_native.lua` 核对原生重建适配器及体格消费者，并复现恢复无捏脸输入时旧角色编辑控制器继续生成头部部件的时序与提交失败回滚。 同时核对主 Lua 重载后无 URI 输入的实际来源恢复，以及身体就绪、头部仍生成时的完成屏障。
+`lua54 tests/npc_baseline_loading.lua` 核对异步原始 USER 的单次创建与持有。`lua54 tests/npc_face_prefab_loading.lua` 核对脸部模板的 Standby、Ready 与引用持有；共享 Prefab 的并存和退役由 `tests/npc_static_input.lua` 覆盖。`lua54 tests/npc_live_native.lua` 核对原生重建适配器及体格消费者，并复现恢复无捏脸输入时旧角色编辑控制器继续生成头部部件的时序与提交失败回滚。 同时核对主 Lua 重载后无 URI 输入的实际来源恢复，以及身体就绪、头部仍生成时的完成屏障。
 
 `tests/native_baseline.cpp` 使用真实游戏 PAK 读取纳塔、阿尔玛的原始 USER，并在独立测试目录核对私有资源租约、取消后私有路径的来源反查与 Lua 重载后的重复复用；不修改游戏目录。使用与 Session 相同的 MSVC、SDK 和 Zstandard 输入编译，运行参数依次为游戏根目录、尚不存在的绝对测试目录。游戏验收需在同一场景切换套装和捏脸，核对实际 VisualSetting、五部件与渲染 Mesh，并区分请求接受与装配完成。
 

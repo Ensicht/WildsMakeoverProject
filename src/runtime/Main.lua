@@ -255,6 +255,7 @@ function Main:install(entry_us)
                     early_reason=reason, late_reason=waiting, registration=registration, profiles=late and #late.profiles or nil}
                 return late, waiting or reason
             end, function() return inventory end, compatibility, self.options.static_publisher, runtime.state.appearance, timing, not late)
+            assembly:warm_setup_inputs()
             return not assembly.prepared and assembly.stage == "selected"
         end
         pending_static = prepare_static(false)

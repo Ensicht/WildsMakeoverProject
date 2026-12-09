@@ -339,7 +339,7 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
         local name = "app.cNpcVisualDataBase.cFaceModelInfo"
         expect(face and model._FaceInfo, "npc_face_unavailable: missing hunter face binding")
         capture(model._FaceInfo, name, 3)
-        local appearance, source, prefab, path = face:replacement_hunter_face(options.face_target_id, profile.gender, options.frozen_face, options.live_reload)
+        local appearance, source, prefab, path = face:replacement_hunter_face(options.face_target_id, profile.gender, options.live_reload)
         if not appearance or not prefab then error("npc_face_unavailable: " .. tostring(source), 0) end
         tx:hold_prefab(prefab)
         local info = tx:shallow(model._FaceInfo, name)
@@ -354,14 +354,10 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
     -- Keep the original FaceInfo and CharacterEdit references when the rule
     -- preserves a female NPC's face. The outfit follows its usual route.
     if not force_hunter_face and root._Gender == 1 and profile.gender == 1
-        and service and (options.frozen_face and options.frozen_face.customize
-            or not options.frozen_face and service.female_face_pool
-                and (not matching or matching:customizes_female("npc", options.face_target_id))) then
+        and service and service.female_face_pool
+        and (not matching or matching:customizes_female("npc", options.face_target_id)) then
         local ok, appearance, kind, detail = pcall(face.face_appearance, face, options.face_target_id, true,
-            root._CharacterEditAppearance, false, options.frozen_face, options.live_reload)
-        if options.frozen_face and (not ok or not appearance) then
-            error("npc_face_unavailable: " .. tostring(ok and kind or appearance), 0)
-        end
+            root._CharacterEditAppearance, false, options.live_reload)
         local head = model._FaceInfo and capture(model._FaceInfo, "app.cNpcVisualDataBase.cFaceModelInfo", 3)
         if ok and appearance and head and head._Prefab then
             local built, prefab, path = pcall(face.female_face_prefab, face, head._Prefab, true)

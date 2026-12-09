@@ -1,4 +1,4 @@
--- Run from the repository root: lua54 tests/static_compensation.lua [runtime-root]
+-- Run from the repository root: lua54 tests/npc_static_input.lua [runtime-root]
 local runtime = arg[1] or "src/runtime"
 table.insert(package.searchers, 1, function(name)
     local path = name:match("^WildsMakeoverProject%.(.+)$")
@@ -15,7 +15,13 @@ local function equal(actual, expected, message)
 end
 local Object = {}
 Object.__index = Object
-function Object:get_field(name) return self.fields[name] end
+function Object:get_field(name)
+    if self.name == "controller" and name == "_VisualSetting" then return self.current end
+    return self.fields[name]
+end
+function Object:get_type_definition()
+    return {get_full_name=function() return self.name end}
+end
 function Object:set_field(name, value) self.fields[name] = value end
 function Object:add_ref() self.wrapper_refs = self.wrapper_refs + 1 end
 function Object:call(name)
@@ -80,7 +86,9 @@ local alma_path = prefix .. "WMPStatic/Private/" .. alma .. "/1768eaa571de2580_V
 local slots = {{35,1},{35,1},{35,1},{35,1},{35,1}}
 local function key(path) return path:lower():gsub("^natives/stm/", ""):gsub("%.3$", "") end
 local function publication(npc, path, source, reason, with_face)
-    local equipment = prefix .. "WMPStatic/Private/" .. npc .. "/1768eaa571de2580_Equip.user.3"
+    local generation = with_face and string.rep("f",32)
+    local equipment = prefix .. "WMPStatic/Private/" .. npc .. "/1768eaa571de2580"
+        .. (with_face and ("_" .. generation) or "") .. "_Equip.user.3"
     local plan = {asset=path, source_visual=source, npc=npc, canonical=npc,
         outfit="ch03_035_0012", gender=1, slots=slots, hunter_face_required=with_face or nil}
     local material = {asset=path, source_visual=source, npc=npc, canonical=npc,
@@ -91,8 +99,14 @@ local function publication(npc, path, source, reason, with_face)
     if source then
         record.route,record.instance_visual,record.fixed_id,record.source_visual="owned_shared_catalog_relay",path,1,source
     end
+    if reason and reason:find("lookup_already_observed",1,true) then
+        record.status, record.reason, record.public_entrance_closed = "leased", nil, reason
+    end
+    if record.status == "leased" then
+        record.setup_visual = source and path or equipment:gsub("_Equip%.", "_input.")
+    end
     if with_face then
-        material.face_generation, material.private_face = "generation", equipment:gsub("Equip", "Face")
+        material.face_generation, material.private_face = generation, equipment:gsub("Equip", "Face")
         material.face_route, material.face_fixed_id, material.native_core = "process_private_face", 4, 1
         record.face_generation, record.private_face = material.face_generation, material.private_face
         record.public_lookup_observation, record.face_publication = "query_observed", "private_verified_before_redirect"
@@ -104,22 +118,40 @@ local function assemble(specs)
     local plan = {schema="wmp.static-plan.v1", seed=123, states={}, face_sources={"preset:17"}}
     local coverage = {schema="wmp.static-coverage.v1",states={},materialized=0,unsupported=0,retained=0,plan_sha256="plan"}
     local published = {schema="wmp.static-publication.v1",states={},published=0,plan_sha256="plan"}
+    local resources, loads = {}, {}
     for _, spec in ipairs(specs) do
         local choice, material, record = publication(table.unpack(spec))
         plan.states[#plan.states+1],coverage.states[#coverage.states+1] = choice, material
         published.states[#published.states+1] = record
         coverage.materialized = coverage.materialized + 1
         if record.status == "leased" then published.published=published.published+1 end
+        if record.setup_visual then
+            local input = visual(choice.npc, choice.gender, choice.slots[2][1], choice.slots[2][2])
+            input.uri, input.fields._ParamPackOwCategory = record.setup_visual, material.native_core
+            local equip = input.fields._HunterEquipData
+            equip.uri = record.private_equipment
+            for i=0,4 do equip.fields._ArmorData.fields._ArmorParts.fields[i].fields._IsInstantiate=true end
+            if record.private_face then
+                local face = object("app.user_data.CharacterEditAppearance",
+                    {_Appearance=object("app.characteredit.tribes.cXXAppearance")})
+                face.uri = record.private_face
+                input.fields._CharacterEditAppearance = face
+            end
+            resources[key(record.setup_visual)] = input
+        end
     end
     published.publication_evidence = published.published>0 and "files_leased" or "no_files_leased"
     local receipts = {coverage=coverage,publication=published}
     local self = setmetatable({mode="static",stage="frozen",seed=123,plan=plan,accepted={},count=0,
+        resources=resources, loads=loads, sdk={create_userdata_global=function(ty, path)
+            equal(ty,N.visual,"prepared USER type")
+            loads[path] = (loads[path] or 0) + 1
+            return resources[path]
+        end},
         json={load_string=function(s) return assert(receipts[s]) end},
         api={materialize=function() return "coverage" end,
             peek=function() return {stage="published", publication="publication"} end},
-        face_service={prepare_faces=function()
-            return {freeze=function() return {source="preset:17", graph={frozen=true}} end}
-        end}}, Assembly)
+        face_service={prepare_faces=function() error("static adoption called the live face factory") end}}, Assembly)
     self:prepare()
     assert(self.prepared and self.stage ~= "failed", self.reason)
     return self
@@ -136,9 +168,9 @@ local function driver(assembly)
                 family="human",route=event,input_event=true,actor_key=owner.id,owner=owner,source_gender=incoming.fields._Gender}
         end,
         accepted=function(_,info,replacement) return info.owner.current==replacement end,
+        owns_input=function(_,info,replacement) return info.owner.current==replacement end,
         bind=function(_,info,replacement) info.owner.current=replacement; return function() info.owner.current=info.source end end,
         appearance_source={face_source_revision=1,female_face_pool=true,
-            materialize_frozen_face=function(_,receipt) return receipt end,
             face_on_female=function(_,_,donor) return donor end},
         wrap_hunter_face=function(_,donor) return object("app.user_data.CharacterEditAppearance",{_Appearance=donor}) end,
         hunter_face_prefab=function() local prefab=object(N.prefab); prefab.path="hunter"; return prefab,"hunter" end,
@@ -172,7 +204,12 @@ original.uri=nata_path
 local assembly = assemble({{nata,nata_path,nil,nil,true}, {alma,alma_path,alma_source,"shared_catalog_lookup_already_observed"}})
 local d, service = driver(assembly)
 local who=owner(nata)
+local prepared_nata = assembly.setup_inputs[nata .. ":" .. key(nata_path)]
+local ready_nata = assembly.resources[prepared_nata.setup_visual]
+equal(assembly:report().verified_instances,0,"file publication is not instance adoption")
 local tx=accept(d,who,original)
+equal(tx.entry.ticket,nil,"cached USER must use the generated native input without a projection")
+equal(tx.replacement,ready_nata,"controller receives the exact generated USER")
 equal(tx.replacement.fields._Gender,1,"preloaded Nata gender")
 local chest=tx.replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1]
 equal(chest.fields._ArmorID,35,"preloaded Nata chest")
@@ -181,40 +218,42 @@ equal(chest.fields._IsInstantiate,true,"preloaded Nata armor enabled")
 equal(original.fields._Gender,0,"shared original left intact")
 equal(original.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1].fields._ArmorID,5,"original equipment left intact")
 equal(service.draws,nil,"frozen outfit bypasses interactive selector")
-equal(service.applied_count,nil,"compensation does not acknowledge next-process settings")
-equal(tx.entry.ticket.face_template,"preset:17","frozen face")
+equal(service.applied_count,nil,"static setup does not acknowledge next-process settings")
+equal(tx.entry.face_template,"preset:17","frozen face token")
+equal(tx.entry.info.source,ready_nata,"visibility receipt points at the accepted USER")
 equal(assembly.readback[key(nata_path)],"native_face_visual_readback_mismatch","instance failure recorded")
-equal(assembly:report().verified_instances,0,"file publication is not static instance adoption")
-equal(assembly:report().dynamic_compensation_instances,1,"compensation reported separately")
+equal(assembly:report().verified_instances,1,"engine accepted the prepared input")
+equal(assembly:report().rebound_instances,1,"cached input adoption is reported")
 local old=tx.entry
 service.policy.config.enabled=false
 d.native.appearance_source.face_source_revision=2
 local again=accept(d,who,original)
-equal(again.entry,old,"menu edits preserve compensation choice and ticket")
+equal(again.entry,old,"menu edits preserve the accepted static input")
 local nested=accept(d,who,old.replacement)
-equal(nested.entry,old,"projection of own output reuses original input")
-equal(d.stats.built,1,"no clone-of-clone")
+equal(nested.entry,old,"native setup with the same leased input reuses its receipt")
+equal(d.stats.built,0,"static setup never builds a projection")
+equal(assembly.loads[prepared_nata.setup_visual],1,"the native USER is created once")
 local alma_original=visual(alma,1,9,0)
 alma_original.uri=alma_source
 local alma_tx=accept(d,owner(alma),alma_original)
-equal(alma_tx.replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1].fields._ArmorID,35,"blocked Alma catalog compensated")
-equal(alma_tx.entry.ticket.face_template,nil,"preserved female face ignores current face-pool setting")
-equal(d:report().owners[1].static_dynamic_compensation,true,"owner report identifies compensation")
-print("PASS preloaded Nata, blocked Alma, frozen outfit/face, reuse, separate receipts")
+equal(alma_tx.replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1].fields._ArmorID,35,"cached Alma Catalog uses the leased native appearance")
+equal(alma_tx.entry.face_template,nil,"preserved female face ignores current face-pool setting")
+equal(d:report().owners[1].static_rebound,true,"owner report identifies the prepared input")
+print("PASS preloaded Nata and Alma use the baked outfit and face without projections")
 
 local blocked=assemble({{alma,alma_path,alma_source,"shared_catalog_lookup_already_observed"}})
 local bd=driver(blocked)
-equal(next(blocked.accepted),nil,"all-blocked fixture has no leases")
-equal(bd:needs_inputs(),true,"all-blocked plan still observes setup")
+equal(blocked.publication.states[1].public_entrance_closed,"shared_catalog_lookup_already_observed","public relay remains closed")
+equal(bd:needs_inputs(),true,"private lease observes setup even when no public entrance is available")
 accept(bd,owner(alma),alma_original)
-print("PASS all static entrances blocked")
+print("PASS private-only publication with a previously queried Catalog")
 
 local unobserved=assemble({{alma,alma_path,alma_source}})
 local ud=driver(unobserved)
 equal(unobserved.publication.published,1,"unobserved query permits file publication")
 accept(ud,owner(alma),alma_original)
-equal(unobserved:report().verified_instances,0,"leased catalog does not prove input adoption")
-equal(unobserved:report().dynamic_compensation_instances,1,"original input proves missed relay without access logging")
+equal(unobserved:report().verified_instances,1,"leased input reaches native setup")
+equal(unobserved:report().rebound_instances,1,"original input proves missed relay without access logging")
 print("PASS unobserved early lookup with leased private relay")
 
 local conflict=assemble({{alma,alma_path,alma_source,"loose_file_conflict"}})
@@ -237,7 +276,7 @@ local stable=accept(sd,owner(alma),adopted)
 equal(stable.passthrough,true,"adopted static input passes through")
 equal(sd.stats.built,0,"successful static NPC allocates no dynamic projection")
 equal(successful:report().verified_instances,1,"actual static adoption counted")
-equal(successful:report().dynamic_compensation_instances,0,"static success is not compensation")
+equal(successful:report().rebound_instances,0,"native route requires no input rewrite")
 equal(static_observation.accepted[1],stable.entry,"first frozen static adoption notifies completion observer")
 local reused_static=accept(sd,stable.info.owner,adopted)
 equal(reused_static.entry,stable.entry,"same static input reused")
@@ -254,11 +293,11 @@ fd:attach(rejected)
 fd:finish(rejected,false)
 equal(fw.current,alma_original,"rejected engine input rolled back")
 equal(fd.count,0,"rejected engine input not published")
-equal(failed:report().dynamic_compensation_instances,0,"rejection is not compensation success")
-equal(rejected.entry.disposed,true,"rejected projection released")
+equal(failed:report().rebound_instances,0,"rejection grants no acceptance receipt")
+equal(rejected.entry.disposed,true,"rejected static input released")
 local accepted=accept(fd,fw,alma_original)
 fd:scene(1)
-equal(accepted.entry.disposed,true,"scene retirement releases compensation")
+equal(accepted.entry.disposed,true,"scene retirement releases the accepted static input")
 equal(fd.count,0,"scene ownership retired")
 print("PASS rejection rollback and scene retirement")
 
@@ -270,23 +309,26 @@ local dyn=accept(dd,owner(alma),alma_original)
 equal(dyn.replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1].fields._ArmorID,99,"dynamic selector still controls outfit")
 equal(dynamic_service.draws,1,"dynamic selector invoked")
 equal(dynamic_service.applied_count,1,"dynamic rule acknowledged")
-equal(dyn.entry.static_fallback,nil,"dynamic instance is not compensation")
+equal(dyn.entry.static_input,nil,"dynamic instance stays on its original pipeline")
 equal(natural_observation.accepted[1],dyn.entry,"natural dynamic setup notifies completion observer")
 print("PASS dynamic mode unchanged")
 
 local Menu = require("WildsMakeoverProject.Menu")
-for language, expected in pairs({zh="静态方案（含动态补偿）",en="Static with dynamic compensation"}) do
+for language, expected in pairs({zh="已用预生成外观替换 1 次缓存输入",en="1 cached inputs replaced with prepared appearances"}) do
     local printed={}
     local imgui={same_line=function() end,tree_pop=function() end,
+        separator=function() end, button=function() return false end,
+        checkbox=function() return false end, begin_table=function() return false end,
         text=function(value) printed[#printed+1]=value end,
-        tree_node=function(label) return label:find("##WildsMakeoverProject",1,true)~=nil end}
-    local menu=setmetatable({checkbox=function() end,feedback=function() end,settings=function() end,language=function() end,
+        tree_node=function(label) return label:find("##WildsMakeoverProject",1,true)~=nil
+            or label:find("##WMPDiagnostics",1,true)~=nil end}
+    local menu=setmetatable({checkbox=function() end,feedback=function() end,settings=Menu.diagnostics,language=function() end,
         replacement={draw=function() end}},Menu)
     menu:draw(imgui,{ready=true,replacement=true,active_npc_mode="static",assembly=blocked,
-        store={value={general={language=language,enabled=true},npc={replacement_mode="static"}}}})
-    assert(table.concat(printed,"|"):find(expected,1,true),"compensation status missing: " .. language)
+        store={value={general={language=language,enabled=true},npc={replacement_mode="static"},skeleton={}}}})
+    assert(table.concat(printed,"|"):find(expected,1,true),"prepared input count missing: " .. language)
 end
-print("PASS compensation status in Chinese and English")
+print("PASS prepared input status in Chinese and English")
 
 local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local function live_fixture(assembly, npc, original, options)
@@ -317,10 +359,11 @@ local function live_fixture(assembly, npc, original, options)
         baseline_published = true
         return baseline_path, baseline_original
     end
-    assembly.sdk = {create_userdata=function(_, path)
+    assembly.sdk = assembly.sdk or {}
+    assembly.sdk.create_userdata=function(_, path)
         equal(path, baseline_path, "baseline resource path")
         return not options.baseline_pending and (options.baseline_source or original) or nil
-    end}
+    end
     service.policy.invalidate_npcs = function(_, targets)
         assert(targets[npc], "the changed outfit target must be invalidated")
     end
@@ -347,10 +390,13 @@ local function live_fixture(assembly, npc, original, options)
             info.key, info.owner, info.input_event = holder.id, holder, false
             return info
         end
-        return inspect(self, event, target, incoming, ...)
+        local info = inspect(self, event, target, incoming, ...)
+        if options.scene_npc then info.context, info.accept_field = true, "_VisualSetting" end
+        return info
     end
     d.native.reload_target = function(_, id)
         equal(id, npc, "reload target")
+        if options.not_loaded then return nil,"npc_not_loaded" end
         return {owner=who, source=who.current, actor=who.id}
     end
     d.native.request_reload = function(_, target, replacement, owned_input, is_accepted)
@@ -408,6 +454,55 @@ local function request_live(fixture, changes)
     return fixture.reload:report().instances[fixture.who.npc]
 end
 
+do
+    local assembly = assemble({{nata,nata_path,nil,nil,true}})
+    local fixture = live_fixture(assembly,nata,original,{scene_npc=true})
+    local row = assembly.setup_inputs[nata .. ":" .. key(nata_path)]
+    local input = assembly.resources[row.setup_visual]
+    local model = input.fields._ModelData
+    input.fields._ModelData = nil
+    local tx, reason = fixture.driver:prepare("setup",fixture.who,original)
+    equal(tx,nil,"an incomplete baked USER cannot enter native setup")
+    equal(reason,"static_userdata_pending","asynchronous USER load is visible")
+    fixture.who.current = original
+    fixture.options.not_loaded = true
+    fixture.reload:work()
+    equal(fixture.reload:report().pending,true,"a newly instantiating owner remains eligible")
+    fixture.options.not_loaded = false
+    fixture.advance()
+    fixture.reload:work()
+    equal(fixture.requests(),0,"pending USER cannot submit a rebuild")
+    equal(assembly.loads[row.setup_visual],1,"pending USER retains the same native root")
+    input.fields._ModelData = model
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.requests(),1,"ready USER submits one native rebuild")
+    equal(fixture.who.current,input,"retry submits the exact prepared USER")
+    equal(fixture.driver.stats.built,0,"retry performs no dynamic projection")
+    equal(assembly:report().rebound_instances,1,"ready retry reaches native acceptance")
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.reload.rows[nata].status,"applied","prepared rebuild reaches model and backend completion")
+    equal(fixture.reload:owns(nata),false,"startup adoption does not change menu rules")
+end
+
+do
+    local assembly = assemble({{alma,alma_path,alma_source}})
+    local fixture = live_fixture(assembly,alma,alma_original,{scene_npc=true})
+    local row = assembly.setup_inputs[alma .. ":" .. key(alma_source)]
+    local input = assembly.resources[row.setup_visual]
+    local model = input.fields._ModelData
+    input.fields._ModelData = nil
+    equal(fixture.driver:prepare("setup",fixture.who,alma_original),nil)
+    local other = visual(alma,1,9,0)
+    other.uri = alma_source
+    fixture.who.current = other
+    input.fields._ModelData = model
+    fixture.reload:work()
+    equal(fixture.requests(),0,"a different native input invalidates the queued rebuild")
+    equal(fixture.who.current,other,"the obsolete setup did not replace the new input")
+    equal(fixture.reload.rows[alma].reason,"reload_owner_changed")
+end
+print("PASS asynchronous prepared USER is retained and only retried for its original owner and input")
+
 -- Explicit prebuild runs on the Lua update callback, outside a native input
 -- event. The appearance factory must hand its result to a retained ticket
 -- before the engine can process deferred releases at the end of that scope.
@@ -437,12 +532,12 @@ do
 end
 print("PASS repeated explicit face prebuilds retain native temporaries inside GlobalFrame and reject missing context")
 
--- A late static compensation is replaced in place, and its per-process edit
+-- A prepared static input is replaced in place, and its per-process edit
 -- remains authoritative when the native game later sends the old source again.
 local live_assembly=assemble({{nata,nata_path,nil,nil,true}})
 local live=live_fixture(live_assembly,nata,original)
 local initial=accept(live.driver,live.who,original)
-equal(initial.entry.static_fallback,true,"initial live target is static compensation")
+equal(initial.entry.static_rebound,true,"initial live target is the prepared static USER")
 local accepted_before=live.driver.stats.accepted
 local row=request_live(live,{outfits={[nata]=true}})
 equal(row.status,"accepted","native acceptance is reported before model readiness")
@@ -452,13 +547,13 @@ equal(live.options.inner_retired,0,"nested setup cannot retire the prior owner")
 equal(live.driver.stats.accepted,accepted_before+1,"outer recreate records a single acceptance")
 equal(live.service.draws,1,"outer recreate selects the outfit once")
 equal(chest_id(live.who.current),99,"current NPC immediately uses the edited outfit")
-equal(live.driver.entries[live.who.id].source,original,"live projection reuses its held original input")
-equal(live.baseline_reads(),0,"static compensation edit does not side-load an existing original input")
+equal(live.driver.entries[live.who.id].source,original,"live projection uses the verified original")
+equal(live.baseline_reads(),1,"private static URI resolves to its original baseline")
 equal(live.driver.entries[live.who.id].info.source_uri,original.uri,"live override inherits original visual identity")
 equal(live.driver.entries[live.who.id].info.source_gender,0,"live override inherits original input gender")
-equal(live.driver.entries[live.who.id].live_override,true,"live owner is distinct from static compensation")
+equal(live.driver.entries[live.who.id].live_override,true,"live owner uses the edited rule")
 equal(live.service.current_faces,1,"live outfit uses the current face service")
-equal(live_assembly:report().dynamic_compensation_instances,1,"live override is not another frozen compensation")
+equal(live_assembly:report().rebound_instances,1,"live override leaves the startup acceptance count unchanged")
 live.options.model_pending=true
 live.advance();live.reload:work()
 equal(live.reload:report().instances[nata].status,"accepted","unfinished model cannot be reported applied")
@@ -468,7 +563,7 @@ equal(live.reload:report().instances[nata].status,"applied","completed model rec
 local natural=accept(live.driver,live.who,original)
 equal(chest_id(natural.replacement),99,"later natural input retains edited outfit")
 equal(natural.entry.live_override,true,"later input retains live ownership")
-print("PASS static compensation to immediate override, render completion and later natural input")
+print("PASS prepared input to immediate override, render completion and later natural input")
 
 -- Re-submitting an already selected outfit reuses the published entry. Its
 -- visibility certificate retains the accepted info table, not the fresh hook receipt.
@@ -491,7 +586,7 @@ cancel_baseline.uri=original.uri
 local cancel_live=live_fixture(assemble({{nata,nata_path,nil,nil,true}}),nata,original,{baseline_source=cancel_baseline})
 accept(cancel_live.driver,cancel_live.who,original)
 request_live(cancel_live,{outfits={[nata]=true}})
-equal(cancel_live.baseline_reads(),0,"compensation edit reuses original source without side-loading")
+equal(cancel_live.baseline_reads(),1,"static edit initially side-loads the verified baseline")
 local cancel_selections=0
 cancel_live.service.select=function() cancel_selections=cancel_selections+1;return nil,"disabled",7 end
 local cancel_owner=cancel_live.driver.entries[cancel_live.who.id]
@@ -504,7 +599,7 @@ equal(cancel_live.who.current,cancel_input,"outer restore rejection rolls back t
 equal(cancel_live.driver.entries[cancel_live.who.id],cancel_owner,"outer restore rejection retains the prior owner")
 equal(cancel_live.driver.stats.accepted,cancel_accepted,"rejected restore does not add an acceptance")
 equal(cancel_live.driver.stats.retired,cancel_retired,"rejected restore does not retire the prior owner")
-equal(cancel_live.baseline_reads(),0,"rejected restore does not side-load another original")
+equal(cancel_live.baseline_reads(),1,"rejected restore does not side-load another original")
 cancel_live.options.accept=true
 cancel_selections=0
 row=request_live(cancel_live,{outfits={[nata]=true}})
@@ -515,10 +610,10 @@ equal(cancel_live.options.inner_retired,0,"nested restore setup cannot retire th
 equal(cancel_selections,1,"restore selects current policy once")
 equal(cancel_live.driver.stats.accepted,cancel_accepted+1,"outer restore records a single acceptance")
 equal(cancel_live.driver.stats.retired,cancel_retired+1,"outer restore retires the prior owner once")
-equal(cancel_live.who.current,original,"cancelling a live compensation restores its held original input")
-equal(cancel_live.baseline_reads(),0,"cancelling a live compensation does not side-load baseline")
-equal(cancel_live.driver.count,0,"cancelled compensation retires projection ownership")
-print("PASS static compensation edit and cancellation reuse the held original source")
+equal(cancel_live.who.current,cancel_baseline,"cancelling a live override restores its held original input")
+equal(cancel_live.baseline_reads(),1,"cancellation reuses the held baseline")
+equal(cancel_live.driver.count,0,"cancelled override retires projection ownership")
+print("PASS a prepared input override and cancellation reuse the verified original source")
 
 -- A process that started with no replacement rule still receives the game's
 -- original input. Its first live assignment must not replace that source with
@@ -591,8 +686,7 @@ print("PASS adopted static input uses a distinct original baseline")
 local face_assembly=assemble({{nata,nata_path,nil,nil,true}})
 local face_live=live_fixture(face_assembly,nata,original)
 accept(face_live.driver,face_live.who,original)
-local frozen_ticket=face_live.driver.entries[face_live.who.id].ticket
-equal(frozen_ticket.face_template,"preset:17","starting face follows startup freeze")
+equal(face_live.driver.entries[face_live.who.id].face_template,"preset:17","starting face follows startup freeze")
 request_live(face_live,{faces={[nata]=true}})
 equal(chest_id(face_live.who.current),35,"face-only edit retains frozen outfit")
 equal(face_live.service.draws,nil,"face-only edit does not consult live outfit selector")
@@ -789,13 +883,13 @@ local shared_native=driver({mode="dynamic"}).native
 local shared_prefab=object(N.prefab)
 shared_prefab.path="hunter"
 shared_native.hunter_face_prefab=function() return shared_prefab,"hunter" end
-shared_native.appearance_source.materialize_frozen_face=function()
-    return object("app.characteredit.protagonist.cXXAppearance")
+shared_native.appearance_source.female_source=function()
+    return object("app.characteredit.protagonist.cXXAppearance"),"preset:17"
 end
+shared_native.appearance_source.snapshot_face_source=function(_,donor) return object(donor.name,donor.fields) end
 local shared_profile={body_id="ch03_035_0012",gender=1,parts={}}
 for _,name in ipairs({"Helm","Body","Arm","Waist","Leg"}) do shared_profile.parts[name]={id=35,sub_id=1} end
-local shared_options={api=api,types=Types,face_native=shared_native,face_target_id=nata,
-    frozen_face={receipt={source="preset:17"},customize=true}}
+local shared_options={api=api,types=Types,face_native=shared_native,face_target_id=nata}
 local first_source=visual(nata,0,5,0)
 local second_source=visual("NPC101_00_002",0,5,0)
 local first_input,first_ticket=Projection.build(first_source,shared_profile,shared_options)

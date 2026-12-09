@@ -54,7 +54,7 @@ for _,case in ipairs({{false,"preset:17"},{true,"preset:17"},{false,"npc:NPC112_
     local previous
     for i=1,5 do
         local wrapper,source=f.native:face_appearance("NPC102_00_001",true,
-            not independent and f.wrapper or nil,false,nil,true)
+            not independent and f.wrapper or nil,false,true)
         assert(wrapper and source==fixed_id,"repeated fixed-face prebuild read a retired cached donor")
         local face=wrapper:call("get_Appearance")
         assert(face~=previous and face.fields.face==fixed_id)
@@ -67,18 +67,18 @@ for _,case in ipairs({{false,"preset:17"},{true,"preset:17"},{false,"npc:NPC112_
     end
     assert(f.reads()==0 and f.materialized()==5,"NPC fixed faces still depended on a cached native root")
     f.host.pending=true
-    local face,reason,detail=f.native:face_appearance("NPC102_00_001",true,f.wrapper,false,nil,true)
+    local face,reason,detail=f.native:face_appearance("NPC102_00_001",true,f.wrapper,false,true)
     assert(not face and reason=="face_sources_pending" and detail.source==fixed_id)
 end
 
 local personal=fixture(true)
 for _,name in ipairs({"personal first","personal changed"}) do
     personal.cached.fields.face=name
-    local wrapper,source=personal.native:face_appearance("NPC102_00_001",true,personal.wrapper,false,nil,true)
+    local wrapper,source=personal.native:face_appearance("NPC102_00_001",true,personal.wrapper,false,true)
     assert(wrapper and source=="local" and wrapper:call("get_Appearance").fields.face==name)
 end
 assert(personal.materialized()==0,"personal face was replaced with a fixed preset")
 local converted=fixture()
-local wrapper,source=converted.native:face_appearance("NPC101_00_004",false,nil,true,nil,true)
+local wrapper,source=converted.native:face_appearance("NPC101_00_004",false,nil,true,true)
 assert(wrapper and source=="preset:17" and converted.materialized()==1)
 print("PASS repeated fixed NPC faces rebuild from graphs, preserve female body/voice and keep personal donors live")

@@ -110,7 +110,7 @@ do
     local prefab,reason=native:female_face_prefab(nil,true)
     assert(not prefab and reason=="hunter_face_reference_pending")
     local appearance
-    appearance,reason=native:replacement_hunter_face("NPC102_00_001",1,nil,true)
+    appearance,reason=native:replacement_hunter_face("NPC102_00_001",1,true)
     assert(not appearance and reason=="hunter_face_reference_pending")
     assert(calls.created==1)
 end

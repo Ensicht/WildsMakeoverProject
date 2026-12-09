@@ -22,7 +22,8 @@ function Driver.new(options)
         owned_wyverian = options.owned_wyverian,
         recipes = setmetatable({}, { __mode = "k" }),
         recipe_outfits = {}, recipe_outfit_count = 0,
-        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, equipped_actors = {}, modified_lives = {}, cleanup = {},
+        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, equipped_actors = {}, modified_lives = {},
+        static_inflight = {}, cleanup = {},
         generation = 0, revision = 0, count = 0, max_entries = 1024,
         stats = { events = 0, built = 0, reused = 0, accepted = 0, rejected = 0, retired = 0,
             dynamic_bind_calls = 0, dynamic_input_rewrites = 0,
@@ -156,7 +157,6 @@ function Driver:needs_inputs()
     if self.assembly and self.assembly.mode ~= "dynamic" then
         -- Published faces need an input callback before they count as verified.
         return self.count > 0 or #self.cleanup > 0 or next(self.assembly.accepted) ~= nil
-            or next(self.assembly.fallback_states or {}) ~= nil
     end
     -- Configuring the next load must not release a currently accepted input.
     return self.count > 0 or next(self.roots) ~= nil or #self.cleanup > 0
@@ -251,7 +251,7 @@ function Driver:scene(generation)
     self:visibility_event("scene", generation)
     local entries = self.entries
     self.entries, self.roots, self.lives, self.actors, self.life_actors, self.count = {}, {}, {}, {}, {}, 0
-    self.equipped_actors, self.modified_lives = {}, {}
+    self.equipped_actors, self.modified_lives, self.static_inflight = {}, {}, {}
     local cleanup = self.cleanup
     self.cleanup = {}
     for _, entry in pairs(entries) do self:dispose(entry) end
@@ -309,6 +309,8 @@ function Driver:prepare(event, owner, incoming, accessor)
     if explicit and not explicit.consumed and event == "reselect" and info.life_key == explicit.info.life_key then return nil end
     if explicit and not explicit.consumed and event == "recreate" and info.key == explicit.info.key
         and info.life_key == explicit.info.life_key and info.actor_key == explicit.info.actor_key then
+        if explicit.rebound and not self.native:same(info.source, explicit.info.source)
+            and not self.native:same(info.source, explicit.replacement) then return nil end
         info.source_uri, info.source_gender = explicit.info.source_uri, explicit.info.source_gender
         explicit.info = info
         if explicit.entry and not explicit.reused then explicit.entry.info = info end
@@ -320,6 +322,11 @@ function Driver:prepare(event, owner, incoming, accessor)
         and self.native:same(info.source,explicit.replacement) then
         -- The native recreate forwards the submitted input to setup. Its outer
         -- post hook alone accepts this transaction and retires the prior owner.
+        return nil
+    end
+    local pending = self.static_inflight[info.key]
+    if pending and event == "setup" and pending.info.life_key == info.life_key
+        and pending.info.actor_key == info.actor_key and self.native:same(info.source, pending.replacement) then
         return nil
     end
     -- An uncertain terminal write retains its existing credits, not a reusable
@@ -339,13 +346,12 @@ function Driver:prepare(event, owner, incoming, accessor)
     local previous = self.entries[info.key]
     local live = self.live_reload and self.live_reload:owns(info.npc_id)
     info.live_reload = live or nil
-    local fallback
     if not live and self.assembly and self.assembly.mode ~= "dynamic" then
-        local observed = not (origin and origin.static_fallback) and self.assembly:observe(self, info) or nil
-        if observed and observed.entry then return observed end
-        local reason
-        fallback, reason = self.assembly:fallback(self, info, origin)
-        if not fallback then return observed, reason end
+        local tx, reason = self.assembly:observe(self, info)
+        if reason == "static_userdata_pending" and self.live_reload then
+            self.live_reload:queue_prepared(info, self.api.identity(source))
+        end
+        return tx, reason
     end
     -- A later native stage may receive our earlier stage's private input.
     -- Start a new owner graph from its original resource, never clone a clone.
@@ -356,8 +362,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     if live and self.assembly and self.assembly.mode == "static" then
         local retained = not origin and not previous and self.assembly:retained_original(info.npc_id,info.source_uri)
         if origin and origin.source_held and not origin.static_input then
-            -- Dynamic compensation and previous live inputs already retain
-            -- their original source; keep its identity without another load.
+            -- Previous live inputs already retain their original source.
             info.source_uri = origin.info.source_uri
         elseif not retained then
             local asset = origin and origin.info.source_uri or previous and previous.visual_asset or info.source_uri
@@ -381,8 +386,6 @@ function Driver:prepare(event, owner, incoming, accessor)
     local profile, reason, selection_revision
     if live and self.assembly and self.assembly.mode == "static" and not self.live_reload:outfit_changed(info.npc_id) then
         profile, reason = self.assembly:live_profile(info.npc_id, info.source_uri)
-    elseif fallback then
-        profile, reason = fallback.profile, "static_dynamic_compensation"
     else
         profile, reason, selection_revision = self.service:select(info)
     end
@@ -420,7 +423,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     if generation ~= self.generation or size_plan and not self.native:valid(info) then return nil end
     local key = self:recipe_signature(recipe, core)
     if size_plan then key = key .. ":size:" .. size_plan.key end
-    local face_revision = fallback and self.assembly.seed or input.gender == 1 and self.native.appearance_source
+    local face_revision = input.gender == 1 and self.native.appearance_source
         and self.native.appearance_source.face_source_revision or nil
     local borrowing = origin and origin.inflight and origin.key == info.key and origin.life_key == info.life_key
         and origin.signature == key and origin.face_revision == face_revision and same_input_receiver(origin, info)
@@ -464,11 +467,6 @@ function Driver:prepare(event, owner, incoming, accessor)
         size_plan = size_plan, core_category = core, face_retry_attempted = retry_face or nil,
         face_revision = face_revision }
     entry.live_override = live or nil
-    if fallback then
-        entry.static_fallback, entry.static_fallback_reason = true, fallback.reason
-        entry.visual_asset = fallback.choice.asset
-        entry.outfit_rule = fallback.choice.outfit ~= profile.body_id and fallback.choice.outfit or nil
-    end
     if self.outfit_policy then
         entry.hide_native_face, entry.hide_native_hair = self.outfit_policy:visibility(entry.outfit)
     end
@@ -478,7 +476,6 @@ function Driver:prepare(event, owner, incoming, accessor)
             face_native = self.native.appearance_source and self.native or nil,
             face_target_id = Identity.rule_id(info.npc_id),
             live_reload = live or nil,
-            frozen_face = fallback and (fallback.face or {customize=false}),
             small_wyverian = info.family == "wyverian_small" })
     if not built then
         self:dispose(entry)
@@ -522,7 +519,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     local checked, valid = pcall(function()
         entry.root_key = self.api.identity(replacement)
         return generation == self.generation and self.native:valid(info)
-            and (fallback ~= nil or not face_revision or self.native.appearance_source.face_source_revision == face_revision)
+            and (not face_revision or self.native.appearance_source.face_source_revision == face_revision)
     end)
     if not checked or not valid then
         self:dispose(entry)
@@ -541,8 +538,6 @@ function Driver:publish(entry, previous)
         self.count = self.count + 1
         if entry.static_input and self.assembly and self.assembly.instance_verified then
             self.assembly:instance_verified(entry)
-        elseif entry.static_fallback then
-            self.assembly:fallback_verified()
         end
     end
     entry.inflight, entry.nested_info = false, nil
@@ -562,6 +557,7 @@ end
 function Driver:finish(tx, accepted)
     if tx.finished then return end
     tx.finished = true
+    if self.static_inflight[tx.info.key] == tx then self.static_inflight[tx.info.key] = nil end
     local ok = accepted and tx.generation == self.generation
     if ok then
         local checked, valid = pcall(self.native.accepted, self.native, tx.info, tx.replacement)
@@ -616,6 +612,14 @@ function Driver:finish(tx, accepted)
     if tx.borrowed then
         tx.entry.nested_info = tx.info
     elseif tx.entry and not tx.reused then
+        if tx.rebound then
+            -- From this point the static owner is certified against the actual
+            -- native graph. The stale incoming root has no WMP lifetime.
+            local info = {}
+            for key, value in pairs(tx.info) do info[key] = value end
+            info.source, info.source_uri = tx.replacement, tx.entry.visual_asset
+            tx.entry.info = info
+        end
         self:publish(tx.entry, tx.previous)
     elseif tx.previous and not tx.reused then
         self:retire(tx.previous)
@@ -625,7 +629,7 @@ function Driver:finish(tx, accepted)
         if self.live_reload then self.live_reload:observe(tx.entry) end
     end
     self.stats.accepted = self.stats.accepted + 1
-    if tx.acknowledges_rule ~= false and not (tx.entry and tx.entry.static_fallback) then
+    if tx.acknowledges_rule ~= false then
         self.service:applied(tx.info.npc_id, tx.entry and tx.entry.selection_revision or tx.selection_revision)
     end
 end
@@ -635,11 +639,12 @@ function Driver:attach(tx)
     if tx.passthrough then return end
     if tx.entry and not tx.reused then
         tx.entry.inflight = true
-        self.roots[tx.entry.root_key] = tx.entry
+        if not tx.entry.static_input then self.roots[tx.entry.root_key] = tx.entry end
     end
+    if tx.rebound then self.static_inflight[tx.info.key] = tx end
     local failure, gender_write
     local gender_owner = tx.gender_owner or tx.previous or tx.entry
-    self.stats.dynamic_bind_calls = self.stats.dynamic_bind_calls + 1
+    if not tx.rebound then self.stats.dynamic_bind_calls = self.stats.dynamic_bind_calls + 1 end
     tx.undo, failure, gender_write = self.native:bind(tx.info, tx.replacement,
         { restore = tx.restore == true, gender_write = gender_owner and gender_owner.gender_write })
     if tx.entry then tx.entry.gender_write = gender_write end
@@ -712,9 +717,13 @@ end
 
 -- Construct before asking the game to destroy any model. The normal input hook
 -- consumes this transaction when the entity schedules its visual controller.
-function Driver:reload(id)
+function Driver:reload(id, prepared)
     local target, reason = self.native:reload_target(id)
     if not target then return false, nil, reason end
+    if prepared and (self.api.identity(target.owner) ~= prepared.owner or target.actor ~= prepared.actor
+        or self.api.identity(target.source) ~= prepared.input or self.live_reload:owns(id)) then
+        return false, nil, "reload_owner_changed"
+    end
     local frame = self.native.with_global_frame
     if type(frame) ~= "function" then return false, nil, "native_global_frame_unavailable" end
     -- Appearance factories return native temporaries before Lua can retain
@@ -726,6 +735,13 @@ function Driver:reload(id)
             needs_restore=self.modified_lives[unchanged.life_key] == true}
     end
     if not tx then return false, nil, why or "reload_input_unavailable" end
+    if prepared and not tx.rebound then
+        if not tx.entry then return false, nil, "reload_owner_changed" end
+        self:finish(tx, true)
+        if not tx.accepted then return false, nil, "reload_owner_changed" end
+        return true, {owner=tx.info.key, actor=tx.info.actor_key, input=self.api.identity(tx.replacement),
+            outfit=tx.entry.outfit}
+    end
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
         tx.previous and tx.previous.replacement,function() return tx.accepted == true end)
@@ -748,10 +764,11 @@ function Driver:report()
             equipped_body = entry.outfit_rule and entry.outfit or nil,
             source_uri = entry.info.source_uri, family = entry.info.family,
             actor = entry.info.actor_key, assembly = entry.info.assembly_key,
-            face_template = entry.ticket and entry.ticket.face_template, face_template_error = entry.ticket and entry.ticket.face_template_error,
+            face_template = entry.face_template or entry.ticket and entry.ticket.face_template,
+            face_template_error = entry.ticket and entry.ticket.face_template_error,
             face_template_detail = entry.ticket and entry.ticket.face_template_detail,
             face_prefab = entry.ticket and entry.ticket.face_path, static_input = entry.static_input,
-            static_dynamic_compensation = entry.static_fallback, compensation_reason = entry.static_fallback_reason,
+            static_rebound = entry.static_rebound,
             live_override = entry.live_override,
             hide_native_face = entry.hide_native_face == true, hide_native_hair = entry.hide_native_hair == true,
             owned_wyverian = entry.owned_wyverian ~= nil,
