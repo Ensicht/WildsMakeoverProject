@@ -477,15 +477,9 @@ local function notify(result, report_success, ok, reason, effect)
     if not ok or (report_success and reason ~= "unchanged") then result(ok,reason,effect) end
 end
 
-function Panel:draw_behavior(imgui, main, language, result)
+function Panel:draw_behavior(imgui, main, language, result, combo)
     local t = words[language] or words.zh
-    local font = imgui.calc_text_size("Ag").y
-    local space = math.max(font * 5, imgui.get_window_size().x - imgui.get_cursor_pos().x - 20)
-    imgui.text(t.random_mode)
-    imgui.same_line()
-    local w = math.max(font * 5, space - imgui.calc_text_size(t.random_mode).x - 12)
-    imgui.set_next_item_width(math.min(font * 13, w))
-    local changed, value = imgui.combo("##WMPReplacementRandom",
+    local changed, value = combo(t.random_mode,"##WMPReplacementRandom",
         App.settings_view(main).replacement.random_mode == "session" and 1 or 2,{t.session,t.encounter})
     if changed then notify(result,true,main:configure("replacement",{random_mode=value == 1 and "session" or "load"})) end
     Text.wrap(imgui,t.static_timing_note,nil,true)

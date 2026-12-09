@@ -32,7 +32,7 @@ local labels = {
         source_pending = "正在准备套装来源，完成后刷新列表和 NPC。", source_waiting = "（等待读取当前角色存档）",
         source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
         source_ready = "套装来源已切换。",
-        source_hint = "切换来源无需重启；两种来源各自保留规则和权重。",
+        source_hint = "（切换来源无需重启；两种来源各自保留规则和权重。）",
         source_live = "保存的装备外观已接入本局即时装配。",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
@@ -107,7 +107,7 @@ local labels = {
         source_pending = "Preparing the outfit source; the list and NPCs will update when ready.", source_waiting = "(Waiting for the current character's save data)",
         source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
         source_ready = "Outfit source switched.",
-        source_hint = "Source changes apply without restarting. Each source keeps its own rules and weights.",
+        source_hint = "(Source changes apply without restarting. Each source keeps its own rules and weights.)",
         source_live = "Saved equipment appearances now use this session's immediate NPC assembly.",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
@@ -287,7 +287,7 @@ function Menu:checkbox(imgui, main, t, section, key, label, description)
     end
 end
 
-local function compact_combo(imgui, label, id, selected, choices)
+local function compact_combo(imgui, label, id, selected, choices, layout)
     local font = imgui.calc_text_size("Ag").y
     local widest = 0
     for _, choice in ipairs(choices) do
@@ -295,15 +295,34 @@ local function compact_combo(imgui, label, id, selected, choices)
     end
     -- Leave room for the combo arrow and frame padding after the longest option.
     local width = math.ceil(widest + font + math.max(font, 20))
-    local available = imgui.get_window_size().x - imgui.get_cursor_pos().x - 16
-    if imgui.calc_text_size(label).x + width + font <= available then
+    local origin = imgui.get_cursor_pos()
+    local available = imgui.get_window_size().x - origin.x - 16
+    if layout then width = math.min(layout.width, available) end
+    local label_width = layout and layout.label_width or imgui.calc_text_size(label).x
+    if label_width + width + font <= available then
         imgui.text(label)
         imgui.same_line()
+        if layout then
+            imgui.set_cursor_pos(Vector2f.new(origin.x + label_width + math.ceil(font / 2), imgui.get_cursor_pos().y))
+        end
     else
         Text.wrap(imgui, label)
     end
     imgui.set_next_item_width(width)
     return imgui.combo(id, selected, choices)
+end
+
+local function settings_layout(imgui, t)
+    local label_width, widest = 0, 0
+    for _, label in ipairs({t.outfit_source,t.npc_mode,t.wyverian_scope,t.small_foot_pose}) do
+        label_width = math.max(label_width,imgui.calc_text_size(label).x)
+    end
+    for _, choice in ipairs({t.source_avm,t.source_saved,t.static_mode,t.dynamic_mode,
+        t.scope_off,t.scope_adult,t.scope_all,t.hoof_ankle,t.hoof_toe}) do
+        widest = math.max(widest,imgui.calc_text_size(choice).x)
+    end
+    local font = imgui.calc_text_size("Ag").y
+    return {label_width=label_width,width=math.ceil(widest+font+math.max(font,20))}
 end
 
 function Menu:language(imgui, main, t)
@@ -612,10 +631,10 @@ function Menu:fixed(imgui, main, t, language)
     imgui.tree_pop()
 end
 
-function Menu:npc_pose_settings(imgui, main, t)
+function Menu:npc_pose_settings(imgui, main, t, layout)
     local settings = App.settings_view(main).npc
     local changed, choice = compact_combo(imgui, t.small_foot_pose, "##WMPFootPose",
-        settings.small_foot_pose == "toe" and 2 or 1, {t.hoof_ankle, t.hoof_toe})
+        settings.small_foot_pose == "toe" and 2 or 1, {t.hoof_ankle, t.hoof_toe}, layout)
     if changed then self:result(main:configure("npc", {small_foot_pose = choice == 2 and "toe" or "ankle"})) end
     Text.wrap(imgui, t.small_foot_pose_hint, nil, true)
 end
@@ -821,14 +840,15 @@ function Menu:settings(imgui, main, t, language)
         self.diagnostics_open = false
         return
     end
+    local layout = settings_layout(imgui,t)
     local chosen = main.outfit_sources and main.outfit_sources:requested() or App.settings_view(main).outfit_source
     if main.store.outfit_source then
         local changed, choice = compact_combo(imgui, t.outfit_source, "##WMPOutfitSource",
-            chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved})
+            chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved}, layout)
         if changed then self:result(main:set_outfit_source(choice == 2 and "saved" or "avm")) end
         local _, _, index = App.catalog_view(main)
         local source = main.outfit_sources and main.outfit_sources:report()
-        Text.wrap(imgui, t.source_hint)
+        Text.wrap(imgui, t.source_hint, nil, true)
         if source and source.status == "failed" then
             Text.wrap(imgui, t.source_failed, nil, true)
         elseif source and source.pending then
@@ -840,7 +860,7 @@ function Menu:settings(imgui, main, t, language)
     end
     local npc_settings = App.settings_view(main).npc
     local changed_mode, selected_mode = compact_combo(imgui, t.npc_mode, "##WMPNpcMode",
-        npc_settings.replacement_mode == "dynamic" and 2 or 1, {t.static_mode, t.dynamic_mode})
+        npc_settings.replacement_mode == "dynamic" and 2 or 1, {t.static_mode, t.dynamic_mode}, layout)
     if changed_mode then
         local selected = selected_mode == 2 and "dynamic" or "static"
         local ok, why = main:configure("npc", {replacement_mode = selected})
@@ -854,19 +874,20 @@ function Menu:settings(imgui, main, t, language)
     end
     Text.wrap(imgui, t.npc_mode_hint, nil, true)
     if self.replacement then
-        self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end)
+        self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end,
+            function(label,id,selected,choices) return compact_combo(imgui,label,id,selected,choices,layout) end)
     end
     local npc = App.settings_view(main).npc
     local mode = not npc.wyverian_enabled and 1 or npc.small_wyverian_enabled and 3 or 2
     local changed, choice = compact_combo(imgui, t.wyverian_scope, "##WMPWyverianScope", mode,
-        {t.scope_off, t.scope_adult, t.scope_all})
+        {t.scope_off, t.scope_adult, t.scope_all}, layout)
     if changed then
         local settings = {wyverian_enabled=choice ~= 1}
         if choice ~= 1 then settings.small_wyverian_enabled = choice == 3 end
         self:result(main:configure("npc", settings))
     end
     npc = App.settings_view(main).npc
-    if npc.wyverian_enabled and npc.small_wyverian_enabled then self:npc_pose_settings(imgui,main,t) end
+    if npc.wyverian_enabled and npc.small_wyverian_enabled then self:npc_pose_settings(imgui,main,t,layout) end
 
     reset_category(self,imgui,main,t,"behavior")
     self:diagnostics(imgui, main, t, language)

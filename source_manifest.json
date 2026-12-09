@@ -439,7 +439,7 @@
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "5f68f2331cd23b4d38b037c9d5a21859374fc98b82242b1a7913d1e0dc5273cf",
+      "sha256": "fd89bad3acf21dde4c7a7d96b9fe3875d66bd79c571024854dd673de6dc7a6f5",
       "source": "src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NativeFaceProvider.lua": {
@@ -755,7 +755,7 @@
       "source": "src/runtime/ReplacementLayout.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementMenu.lua": {
-      "sha256": "fa765d0bfaa020db488cbd7b03dffa625cca824f44cabaa1de55a6608cc6217f",
+      "sha256": "3fb4fefb63c8a299db895910fdb3b8f5d42a6fb500f587f6f1b481195d5abd4e",
       "source": "src/runtime/ReplacementMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementRules.lua": {
