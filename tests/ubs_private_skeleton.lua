@@ -11,6 +11,7 @@ stub("UbsSelectedOutfit", {new=function() return {close=function() end} end})
 
 local body = "BoneSystem/TS_Eku.fbxskel"
 local private = "WMPSkeleton/WMP_AdultLeg1_07e1da070b2289af.fbxskel"
+local next_private = "WMPSkeleton/WMP_AdultLeg1_17e1da070b2289af.fbxskel"
 local holder_name = "via.motion.SkeletonResourceHolder"
 local function type_def(name, size)
     return {get_full_name=function() return name end, get_size=function() return size end}
@@ -42,11 +43,11 @@ local function fixture(options)
         find_type_definition=function(name) assert(name == holder_name); return via_type end,
         create_resource=function(kind, path)
             assert(kind == "via.motion.SkeletonResource")
-            local address = assert(({[body]=32, [private]=64})[path], path)
+            local address = assert(({[body]=32, [private]=64, [next_private]=160})[path], path)
             return {
                 get_address=function() return address end,
                 create_holder_global=function(_, name)
-                    assert(name == holder_name and path == private)
+                    assert(name == holder_name and (path == private or path == next_private))
                     return make_holder(options.bad_witness and 96 or address)
                 end,
             }
@@ -82,6 +83,15 @@ local api, actor, seen = verify({native_resource=32}, true, "wmp_special_skeleto
     {sets=1, applied=1, refs=1, path_queries=0})
 local reused, why = api.apply_outfit(actor, {FbxPath=private}, body, false)
 assert(reused and why == "outfit_skeleton_ready" and seen.sets == 1 and seen.path_queries == 0)
+
+local pending, reason = api.apply_outfit(actor, {FbxPath=next_private, FixBone=true}, body, false)
+assert(not pending and reason == "waiting_for_ubs_outfit_skeleton" and seen.sets == 1,
+    "another outfit's private skeleton was accepted as the new author source")
+actor.address = 32 -- UBS has committed the new outfit's author skeleton.
+local changed, detail = api.apply_outfit(actor, {FbxPath=next_private, FixBone=true}, body, false)
+assert(changed and detail == "wmp_special_skeleton_applied" and actor.address == 160
+    and seen.sets == 2 and seen.applied == 2)
+actor.address = 64
 
 assert(api.skeleton_path(actor) == private and seen.path_queries == 0,
     "shared reload read the private holder path instead of its resource identity")

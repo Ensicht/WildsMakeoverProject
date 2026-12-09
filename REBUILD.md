@@ -70,4 +70,6 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 `lua54 tests/npc_skeleton_reload.lua` 在完整私有骨骼入口中复现同一 NPC 根对象命中旧缓存后换装，核对定向刷新、原装骨架独立持有、取消恢复、构造完成回读及玩家隔离。`tests/private_skeleton_startup.lua` 同时核对 BoneSystem、UBS 和无骨骼前置时的跨 VM 收尾协议。游戏验收还需检查实际骨架路径、关节构造和头发显隐。
 
+`lua54 tests/npc_adult_leg_reload.lua` 使用完整骨架字节和实际派生、缓存模块，核对跨套装重新生成成人腿部修正、同源复用和连续双向切换。`npc_skeleton_reload.lua` 同时核对 BS、UBS 换装后复用原始腿部参考，不从已替换的关节重新采样。
+
 `lua54 tests/npc_visibility_late_head.lua` 运行实际显隐适配器、事件路由与材质策略，核对晚登记的头发和眉毛、晚就绪材质、当前脸部归属及本角色显隐队列完成；保留原注册子物和 UBS 独立头发契约。

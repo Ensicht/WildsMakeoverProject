@@ -5075,10 +5075,14 @@ local human_aux = (function()
     local leg_metrics = {}
     local select_adult = select_legs.new(resource, cache, cache.files(io), leg_metrics)
     local adult_references = {}
-    local function adult_reference(candidate, path)
-        path = tostring(path or ""):lower():gsub("\\", "/"):gsub("^@", ""):gsub("%.7$", "")
+    local function adult_reference(candidate, state)
+        local path = tostring(state.resource_path or ""):lower():gsub("\\", "/"):gsub("^@", ""):gsub("%.7$", "")
         -- Read only the native character rig, never a BoneSystem/WMP replacement.
-        if not path:match("^art/model/character/[%w_/%-]+%.fbxskel$") then return nil end
+        if not path:match("^art/model/character/[%w_/%-]+%.fbxskel$") then
+            local original = API.original_npc_bone_path(candidate.obj, state.motion, state.custom_skeleton)
+            local key = original and original:lower():gsub("\\", "/"):gsub("^@", ""):gsub("%.7$", "")
+            return key and adult_references[key]
+        end
         local reference = adult_references[path]
         if reference then return reference end
         reference = select_legs.reference(get_transform(candidate.obj), function(obj, method, ...)
@@ -5132,7 +5136,7 @@ local human_aux = (function()
             local rig = get_component(candidate.obj, "via.motion.RetargetRig")
             local readable, mode = call_any(rig, "get_IkCalcType")
             return readable and mode == 3
-        end, function() return adult_reference(candidate, state.resource_path) end)
+        end, function() return adult_reference(candidate, state) end)
         return ok and selected or data
     end
     performance.human_leg_bind = leg_metrics
@@ -7018,6 +7022,13 @@ end
 
     function API.forget_npc_bone(entry)
         if entry and entry.npc_bone_root then originals[entry.npc_bone_root] = nil end
+    end
+
+    function API.original_npc_bone_path(root, motion, skeleton)
+        local original = originals[address(root)]
+        if original and original.motion == address(motion) and original.skeleton == address(skeleton) then
+            return original.path or original.backend and original.backend.path
+        end
     end
 
     function API.record_npc_bone(root, motion, skeleton, expected, status)

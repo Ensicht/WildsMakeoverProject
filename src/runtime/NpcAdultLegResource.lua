@@ -305,8 +305,10 @@ function Module.new(resource, cache, files, metrics)
         if current_reach then
             path = retain_reach(data.FbxPath,current_path)
         elseif current then
-            path = retain(data.FbxPath, current_path) or current
-        elseif eligible() then
+            path = retain(data.FbxPath, current_path)
+        end
+        local retained = path ~= nil
+        if not path and eligible() then
             local original = reference and reference()
             if original then path = resolve_reach(data.FbxPath,original) end
             if not path then path = resolve(data.FbxPath) end
@@ -315,7 +317,7 @@ function Module.new(resource, cache, files, metrics)
         local result = {}
         for k, v in pairs(data) do result[k] = v end
         result.FbxPath = path
-        if current or current_reach then result.FixBone = false end
+        if retained then result.FixBone = false end
         return result
     end
 end

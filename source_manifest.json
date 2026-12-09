@@ -463,7 +463,7 @@
       "source": "src/runtime/NpcAdultForward.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultLegResource.lua": {
-      "sha256": "77a6ee8daad8741b52babc9d511746c54b2b9d6123dcb70ea425bf3ef5b98c33",
+      "sha256": "db2ca4af179851b231af1f03ec254644388573bf76f36d597d34d87384c5de20",
       "source": "src/runtime/NpcAdultLegResource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultMeasuredSoles.lua": {
@@ -779,7 +779,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "5610d9a9eaa90ad371aba585fee9a61696065cac96856dae2da1510319889ae2",
+      "sha256": "c8ed63c0e93983c9dcc52d185b52d5e37c1dd5c9608cc3d354c1e7aaab2d6a46",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {

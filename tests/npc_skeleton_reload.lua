@@ -3,7 +3,9 @@ local native_loadfile = loadfile
 local function fixture(options)
     options = options or {}
     local next_address, now, depth = 0x1000, 0, 0
-    local calls = { stages = 0, resources = 0, restore = 0, joints = 0, unsafe_paths = 0, backend_paths = 0 }
+    local calls = { stages = 0, resources = 0, restore = 0, joints = 0, unsafe_paths = 0, backend_paths = 0,
+        reference_reads = 0, reference_uses = 0 }
+    local native_reference = {{demand = -0.5}, {demand = -0.5}}
     local hooks, callbacks, actors = {}, {}, {}
     local function object(fields, methods)
         next_address = next_address + 0x10
@@ -32,7 +34,7 @@ local function fixture(options)
         end })
     end
     local function actor(id, fixed)
-        local original = holder("Art/Native/" .. id .. ".fbxskel")
+        local original = holder((options.adult_reference and "Art/Model/Character/" or "Art/Native/") .. id .. ".fbxskel")
         local motion = object({ ready = true, epoch = 1, count = 236 }, {
             get_JointsConstructed = function(self) return self.fields.ready end,
             get_SkeletonConstructCount = function(self) return self.fields.epoch end,
@@ -62,8 +64,17 @@ local function fixture(options)
         -- Alma's real root carries HunterCharacter, not NpcCharacter. The NPC
         -- identity still comes from NpcManager -> NpcAccessor.
         character.type_name = fixed == 1 and "app.HunterCharacter" or "app.NpcCharacter"
+        local rig
+        if options.adult_reference then
+            local context = object({Species = 0, SkeletonType = 1})
+            character.methods.get_NpcContext = function() return context end
+            local transform = object()
+            root.methods.get_Transform = function() return transform end
+            rig = object({}, {get_IkCalcType = function() return 3 end})
+        end
         root.methods["getComponent(System.Type)"] = function(_, name)
             return ({ ["via.motion.Motion"] = motion, ["via.motion.CustomSkeleton"] = skeleton,
+                ["via.motion.RetargetRig"] = rig,
                 [character.type_name] = character })[name]
         end
         local input = object()
@@ -103,6 +114,13 @@ local function fixture(options)
     env.sdk = {
         find_type_definition = function(name)
             if name == "app.NpcCharacter" then return { get_method = function(_, method) return method end } end
+            if options.adult_reference and (name == "app.NpcDef.SPECIES" or name == "app.NpcDef.SKELETON_TYPE") then
+                return {get_field = function(_, field)
+                    local value = ({HUMAN = 0, HUMAN_ADL = 1, HUMAN_CLD = 2, HUMAN_OLD = 3,
+                        RYUJIN_NML = 4, RYUJIN_SML = 5})[field]
+                    return value and {get_data = function() return value end}
+                end}
+            end
         end,
         typeof = function(name) return name end,
         get_native_singleton = function() end,
@@ -140,6 +158,25 @@ local function fixture(options)
     end })
     env.loadfile = function(path, mode, child)
         path = path:gsub("^reframework/autorun/WildsMakeoverProject/", "src/runtime/")
+        if options.adult_reference and path == "src/runtime/NpcAdultLegResource.lua" then
+            return function()
+                local module = assert(native_loadfile(path, mode, child or env))()
+                module.reference = function(transform)
+                    assert(transform)
+                    calls.reference_reads = calls.reference_reads + 1
+                    return native_reference
+                end
+                module.new = function()
+                    return function(data, _, eligible, reference)
+                        assert(eligible() and reference() == native_reference,
+                            "reload lost the original adult leg reference")
+                        calls.reference_uses = calls.reference_uses + 1
+                        return data
+                    end
+                end
+                return module
+            end
+        end
         return native_loadfile(path, mode, child or env)
     end
     local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
@@ -211,6 +248,21 @@ local function fixture(options)
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
         tick = tick, request = request, status = status, object = object }
+end
+
+-- Explicit entry replacement must recover the native reference after the root
+-- already carries a replacement. Neither backend may sample the modified joints.
+for _, options in ipairs({{adult_reference = true}, {adult_reference = true, ubs = true, ubs_restore = true}}) do
+    local reference = fixture(options)
+    for revision, outfit in ipairs({'ch03_034_0012', 'ch03_035_0012', 'ch03_034_0012'}) do
+        reference.alma.chest.fields.name = outfit
+        reference.alma.controller.fields._VisualSetting = reference.object()
+        local req = reference.request(reference.alma, outfit, revision)
+        assert(reference.service.npc_reload(req)); reference.tick()
+        assert(reference.status(req).status == 'ready', reference.status(req).reason)
+    end
+    assert(reference.calls.reference_reads == 1 and reference.calls.reference_uses == 3,
+        'adult reference was resampled from a modified skeleton')
 end
 
 local f = fixture()
