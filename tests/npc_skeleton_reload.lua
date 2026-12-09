@@ -162,6 +162,26 @@ local function fixture(options)
         return true, "test_stage_ok"
     end
     if options.ubs then backend.outfit_profile = function() end end
+    if options.ubs_restore then
+        backend.capture_original = function(root)
+            assert(depth > 0, "UBS baseline capture escaped native global frame")
+            calls.captures = (calls.captures or 0) + 1
+            for _, value in pairs(actors) do
+                if value.root == root then return {path=value.original_path} end
+            end
+        end
+        backend.restore_original = function(root, motion, skeleton, source, task)
+            assert(depth > 0, "UBS restore escaped native global frame")
+            assert(source.path:match("^Art/Native/"), "female author skeleton became the original")
+            if not task.backend_restoring then
+                task.backend_restoring = true
+                skeleton.fields.holder = holder(source.path)
+                motion.fields.epoch, motion.fields.count = motion.fields.epoch + 1, 236
+                return "pending", "waiting_for_native_joint_construction"
+            end
+            return "ready", "native_restored", source.path
+        end
+    end
     if options.backend_resource_path then
         backend.skeleton_path = function(skeleton)
             calls.backend_paths = calls.backend_paths + 1
@@ -365,4 +385,21 @@ local ubs = fixture({ ubs = true })
 local restore = ubs.request(ubs.alma, nil, 1)
 assert(ubs.service.npc_reload(restore)); ubs.tick()
 assert(ubs.status(restore).status == "failed" and ubs.status(restore).reason == "restore_baseline_unavailable")
+
+for _, id in ipairs({"alma","nata"}) do
+    local native = fixture({ubs=true,ubs_restore=true})
+    local actor = native[id]
+    actor.chest.fields.name = "ch03_034_0012"
+    local equip = native.request(actor,"ch03_034_0012",1)
+    assert(native.service.npc_reload(equip)); native.tick()
+    assert(native.status(equip).status == "ready")
+    actor.chest.fields.name = "native_chest"
+    local cancel = native.request(actor,nil,2)
+    assert(native.service.npc_reload(cancel)); native.tick()
+    assert(native.status(cancel).status == "restore_pending", "UBS original source was never requested")
+    native.tick()
+    assert(native.status(cancel).status == "native_restored")
+    assert(actor.skeleton.fields.holder.fields.path == actor.original_path and actor.motion.fields.count == 236)
+    assert(native.calls.captures == 1 and native.calls.stages == 1)
+end
 print("PASS private skeleton targeted reload, native baseline inverse, alias/identity/revision and global-frame boundaries")

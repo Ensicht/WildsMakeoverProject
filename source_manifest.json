@@ -15,7 +15,7 @@
       "source": "README.md"
     },
     "README_ADVANCED.md": {
-      "sha256": "2f4ef5756a58f4763c1cb4cc3f535a0a1b820b6499a12eb9ff03b985b5cc5218",
+      "sha256": "88a0b47d315e0d332aefedf973ba2af71b8443885c2424c90fa1e6cc498cb6a3",
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
@@ -775,7 +775,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "22b07ead5dd936f56b6ccaee90073d767a2415a67659347c7a9e1cd9b61a6520",
+      "sha256": "5610d9a9eaa90ad371aba585fee9a61696065cac96856dae2da1510319889ae2",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -855,11 +855,11 @@
       "source": "src/runtime/UbsHunterFaceGate.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
-      "sha256": "ff65bba8b3fdd0e2a4d6d69e36f648364504b1e3bfd10aa0f85a130ac542e2af",
+      "sha256": "350aaa3c52e565beadc5e0389ec7501bd7bb88c3020090e941947cf848869bab",
       "source": "src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
-      "sha256": "3ee29e8568dbfd55feafd627c4500a00a6ae467fdbfe26953879b30abc73259e",
+      "sha256": "9ea15611067569cd3cf2f854068df4ce08be4c35eaf68713a4d08b643173b8fb",
       "source": "src/runtime/UbsSkeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/VariantPass.lua": {

@@ -56,6 +56,8 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 `python -B tests/unified_package.py` 直接从当前统一 ZIP 运行启动、热加载和显隐消费者，并执行打包后的 BS 查表入口隔离测试；可用第一个参数指定其它安装 ZIP。
 
+`lua54 tests/ubs_native_restore.lua` 运行实际 UBS 观察器和适配器，复现换回原装后没有注册胸甲、前置更新提前返回的时序，核对原骨架、动作 Rig、姿态混合及足部修正的恢复；同时覆盖延迟关节构造、前置名册移除、缺少 Rig 和过期来源。
+
 ## NPC 即时应用回归
 
 `lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对共用菜单在各后端中的中英文反馈。`tests/static_compensation.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。

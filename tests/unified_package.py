@@ -52,7 +52,7 @@ def runtime():
     ''')
     return env
 
-for test in ('skeleton_backend','private_skeleton_startup','early_static_startup','ubs_private_skeleton',
+for test in ('skeleton_backend','private_skeleton_startup','early_static_startup','ubs_private_skeleton','ubs_native_restore',
              'npc_live_menu','static_compensation','npc_skeleton_reload','npc_live_reload','npc_live_native',
              'npc_visibility_late_head'):
     runtime().execute((root / f'tests/{test}.lua').read_text(encoding='utf-8'))

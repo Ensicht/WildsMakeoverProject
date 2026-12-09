@@ -1,0 +1,166 @@
+local prefix = "WildsMakeoverProject."
+local Selected = assert(loadfile("src/runtime/UbsSelectedOutfit.lua"))()
+
+local paths = {bone="Art/Native/Nata.fbxskel",rig="Motion/Npc/NpcRig_Test.retargetrig",
+    female="BoneSystem/Female.fbxskel",female_rig="UniBonesystem/rig/female.retargetrig"}
+local next_id = 100
+local function fixture(options)
+    options = options or {}
+    local depth, sets, seen = 0, 0, nil
+    local function object()
+        next_id = next_id + 1
+        local value = {id=next_id}
+        function value:get_address() return self.id end
+        return value
+    end
+    local function holder(kind, path)
+        local value = object()
+        value.path, value.kind = path, kind
+        function value:add_ref() self.refs=(self.refs or 0)+1 end
+        function value:call(method) assert(method=="get_ResourcePath"); return self.path end
+        function value:get_type_definition()
+            return {get_full_name=function() return "via.motion."..kind.."ResourceHolder" end,get_size=function() return 24 end}
+        end
+        function value:read_qword(offset) assert(offset==16); return self.path and #self.path+1000 end
+        return value
+    end
+    local root, motion, skeleton, rig, region, layer = object(),object(),object(),object(),object(),object()
+    root.components={['via.motion.RetargetRig']=not options.no_rig and rig or nil,['app.CharacterEditRegion']=region}
+    motion.epoch, motion.ready, motion.count = 1,true,236
+    function motion:call(method)
+        if method=="get_SkeletonConstructCount" then return self.epoch end
+        if method=="get_JointsConstructed" then return self.ready end
+        if method=="get_JointCount" then return self.count end
+        error(method)
+    end
+    skeleton.holder, rig.holder, layer.rate = holder("Skeleton",paths.bone),holder("RetargetRig",paths.rig),1
+    function skeleton:call(method,value)
+        if method=="get_SkeletonResourceHandle" then return self.holder end
+        assert(depth>0,"skeleton write escaped native scope")
+        if method=="set_SkeletonResourceHandle" then self.holder=value; sets=sets+1
+        elseif method=="applyCustomJoint" then
+            motion.ready=false
+            if not options.epoch_pending then motion.epoch=motion.epoch+1 end
+            motion.count=236
+        else error(method) end
+    end
+    function rig:call(method,value)
+        if method=="get_RetargetRigAsset" then return self.holder end
+        assert(method=="set_RetargetRigAsset" and depth>0)
+        if not options.rig_ignored or value.path==paths.female_rig then self.holder=value end
+    end
+    function layer:call(method,value)
+        if method=="get_BlendRate" then return self.rate end
+        assert(method=="set_BlendRate" and depth>0)
+        if not options.pose_ignored or value==0 then self.rate=value end
+    end
+    function region:get_field(name) assert(name=="_SequentialPoseBlendLayer"); return layer end
+    local actor={go=root,cs=skeleton,rr=not options.no_rig and rig or nil,region=region,root={},
+        name="NPC101_00_004",nid=7,ngen=1,own_skel=paths.bone,own_rig=not options.no_rig and paths.rig or nil,body=true}
+    local native={config_names=function() end,part_bones=function() end}
+    local rows={[root.id]={address=root.id,id=7,generation=1}}
+    native.scan=function()
+        seen.scan(rows,native)
+        return rows
+    end
+    local scope={native=native,paths=paths,skeleton=skeleton,rig=rig,layer=layer,holder=holder,
+        selected_actor=actor,no_rig=options.no_rig}
+    setmetatable(scope,{__index=_G})
+    local tick=assert(load([[
+        local function set_feet(a,path)
+            a.feet=path
+            a.feet_zero=not path and true or nil
+        end
+        local function clear_bind(a) a.bind=nil end
+        local function update_actor(a)
+            if not a.body or a.applied and a.worn then return end
+            clear_bind(a)
+            a.cs:call("set_SkeletonResourceHandle",holder("Skeleton",paths.female))
+            if a.rr then a.rr:call("set_RetargetRigAsset",holder("RetargetRig",paths.female_rig)) end
+            a.pose={layer,layer:call("get_BlendRate")}; layer:call("set_BlendRate",0)
+            set_feet(a,paths.female); a.bind={}; a.hidden={old_destroyed_mesh=true}
+            a.applied="female"; a.worn="female"; a.src={kind="cbs",skel=paths.female}; a.touched=true
+        end
+        return function(a) native.scan(); update_actor(a) end
+    ]],"@UnifiedBonesystem.lua","t",scope))()
+    local resource_type={get_full_name=function() return "via.motion.SkeletonResourceHolder" end,
+        get_size=function() return 24 end,get_parent_type=function()
+            return {get_full_name=function() return "via.ResourceHolder" end,get_size=function() return 24 end}
+        end}
+    local env={sdk={find_type_definition=function() return resource_type end,
+        create_resource=function(kind,path)
+            assert(depth>0,"resource snapshot escaped native scope")
+            return {create_holder_global=function(_,name)
+                local short=assert(name:match("^via.motion.(.-)ResourceHolder$"))
+                assert(kind=="via.motion."..short.."Resource")
+                return holder(short,path)
+            end}
+        end},re={},debug=debug,ubs_native=native}
+    local original_new=Selected.new
+    local selected_provider=setmetatable({new=function(...)
+        seen=original_new(...); return seen
+    end},{__index=Selected})
+    -- The production adapter resolves the same actual observer factory.
+    local local_scope=setmetatable({require=function(name)
+        if name==prefix.."UbsSelectedOutfit" then return selected_provider end
+        if name==prefix.."NpcNeckResource" then return {game_path=function(path) return path end} end
+        if name==prefix.."VariantPass" then return {new=function() end} end
+        if name==prefix.."UbsExpressions" then return {new=function() return {} end} end
+        return {}
+    end},{__index=_G})
+    local api=assert(loadfile("src/runtime/UbsSkeleton.lua","t",local_scope))().new(env)
+    api.initialize_skeleton({get_component=function(who,name) assert(who==root); return root.components[name] end})
+    local function protected(callback)
+        depth=depth+1; local result=table.pack(pcall(callback)); depth=depth-1
+        assert(result[1],result[2]); return table.unpack(result,2,result.n)
+    end
+    protected(function() tick(actor) end)
+    motion.count=228
+    return {api=api,actor=actor,root=root,motion=motion,skeleton=skeleton,rig=rig,region=region,layer=layer,
+        protected=protected,tick=function() protected(function() tick(actor) end) end,
+        sets=function() return sets end,object=object,drop=function() rows={} end}
+end
+
+local function capture(f)
+    return f.protected(function() return f.api.capture_original(f.root,f.motion,f.skeleton) end)
+end
+local function restore(f,source,task)
+    return f.protected(function() return f.api.restore_original(f.root,f.motion,f.skeleton,source,task) end)
+end
+
+for _, options in ipairs({{}, {no_rig=true}}) do
+    local f=fixture(options)
+    local source=assert(capture(f))
+    assert(source.path==paths.bone and f.motion.count==228,"author rig was captured as original")
+    f.actor.body=false -- Original NPC no longer has a registered hunter chest.
+    local task={}
+    assert(restore(f,source,task)=="pending")
+    assert(f.skeleton.holder.path==paths.bone and f.layer.rate==1)
+    if not options.no_rig then assert(f.rig.holder.path==paths.rig) end
+    assert(not f.actor.pose and not f.actor.bind and not next(f.actor.hidden))
+    local count=f.sets()
+    assert(restore(f,source,task)=="pending","old joints were accepted as restored")
+    f.motion.ready=true
+    assert(restore(f,source,task)=="pending","foot offset cleanup was not awaited")
+    f.actor.feet_zero=nil
+    assert(restore(f,source,task)=="ready")
+    f.tick()
+    assert(f.skeleton.holder.path==paths.bone and f.sets()==count,"UBS replayed the female outfit after restore")
+end
+
+for _, options in ipairs({{rig_ignored=true},{pose_ignored=true},{epoch_pending=true}}) do
+    local f=fixture(options); local source=assert(capture(f)); local task={}; f.actor.body=false
+    assert(restore(f,source,task)=="pending"); f.motion.ready=true; f.actor.feet_zero=nil
+    local status,reason=restore(f,source,task)
+    assert(status~="ready",reason)
+end
+local stale=fixture({}); local source=assert(capture(stale)); source.skeleton=-1
+assert(restore(stale,source,{})=="failed")
+for _, path in ipairs({paths.female,"WMPSkeleton/WMP_old.fbxskel","UniBonesystem/lbs/old.fbxskel"}) do
+    local f=fixture({}); f.actor.own_skel=path
+    assert(capture(f)==nil,"Lua reset's author skeleton became an original baseline")
+end
+local dropped=fixture({}); local saved=assert(capture(dropped)); dropped.actor.body=false; dropped.drop(); dropped.tick()
+local task={}; assert(restore(dropped,saved,task)=="pending"); dropped.motion.ready=true
+assert(restore(dropped,saved,task)=="ready","lost UBS roster discarded the retained native baseline")
+print("PASS UBS native skeleton/rig/pose inverse, absent chest, delayed construction and stale-source exclusion")

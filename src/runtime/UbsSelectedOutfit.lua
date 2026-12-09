@@ -113,6 +113,8 @@ function Module.new(env, changed)
     local profiles = setmetatable({}, {__mode = "k"})
     local cached = setmetatable({}, {__mode = "k"})
     local aliases = setmetatable({}, {__mode = "k"})
+    local actors = setmetatable({}, {__mode = "k"})
+    local restore_helpers
     local owner, slot, original, wrapped, close_cbs_fit
     local observer = {}
 
@@ -173,7 +175,16 @@ function Module.new(env, changed)
                     if not key then break end
                     if key == "update_actor" and type(update) == "function"
                         and author_source(debug.getinfo(update, "S")) then
+                        local helpers = {}
+                        for i = 1, 255 do
+                            local name, helper = debug.getupvalue(update, i)
+                            if not name then break end
+                            if (name == "set_feet" or name == "clear_bind") and type(helper) == "function"
+                                and author_source(debug.getinfo(helper, "S")) then helpers[name] = helper end
+                        end
                         local function observe(actor)
+                            local row = roots[address(rawget(actor, "go"))]
+                            if row and row.id == actor.nid and row.generation == actor.ngen then actors[row] = actor end
                             local result = update(actor)
                             local source, prior = rawget(actor, "src"), cached[actor]
                             if type(source) == "table" and
@@ -188,6 +199,7 @@ function Module.new(env, changed)
                         end
                         if debug.setupvalue(info.func, index, observe) == key then
                             owner, slot, original, wrapped = info.func, index, update, observe
+                            restore_helpers = helpers.set_feet and helpers.clear_bind and helpers or nil
                             close_cbs_fit = install_cbs_fit(env, native, debug, update)
                         end
                         return
@@ -224,6 +236,42 @@ function Module.new(env, changed)
         aliases[actor] = {original = original_path, mounted = mounted}
     end
 
+    local function current_actor(root)
+        local row = roots[address(root)]
+        local actor = row and actors[row]
+        if actor and actor.nid == row.id and actor.ngen == row.generation
+            and address(actor.go) == address(root) then return actor, row end
+    end
+
+    function observer.original(root)
+        if not restore_helpers then return nil, "ubs_restore_contract_unavailable" end
+        return current_actor(root)
+    end
+
+    function observer.restored(root, source)
+        local actor, row = current_actor(root)
+        if not actor then return true end
+        if not restore_helpers then return false, "ubs_restore_contract_unavailable" end
+        restore_helpers.set_feet(actor, nil)
+        restore_helpers.clear_bind(actor)
+        -- These parts were rebuilt by the game; old material/joint journals are
+        -- discarded just as in UBS's own rebuild handler, without writing them.
+        actor.hidden, actor.hide_spec, actor.pose = {}, nil, nil
+        actor.tasks, actor.doStart_pending, actor.worn, actor.applied = nil, nil, nil, nil
+        actor.dirty, actor.own_skel, actor.own_rig = true, source.path, source.rig and source.rig.path
+        actor.src = {kind="own"}
+        cached[actor], aliases[actor] = nil, nil
+        local previous = profiles[row]
+        profiles[row] = nil
+        if previous then changed(root, previous.part, previous.data, nil) end
+        return true
+    end
+
+    function observer.restore_pending(root)
+        local actor = current_actor(root)
+        return actor and (actor.feet ~= nil or actor.feet_zero ~= nil or actor.pose ~= nil or actor.bind ~= nil) or false
+    end
+
     function observer.available() return owner ~= nil end
 
     function observer.close()
@@ -234,7 +282,8 @@ function Module.new(env, changed)
         end
         owner, slot, original, wrapped = nil, nil, nil, nil
         roots = {}
-        for _, cache in ipairs({profiles, cached, aliases}) do
+        restore_helpers = nil
+        for _, cache in ipairs({profiles, cached, aliases, actors}) do
             for key in pairs(cache) do cache[key] = nil end
         end
     end

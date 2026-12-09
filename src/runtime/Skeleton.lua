@@ -6973,10 +6973,21 @@ end
         if not key or not motion_id or not skeleton_id then return nil, "bone_identity_unavailable" end
         if entry then entry.npc_bone_root = key end
         local original = originals[key]
-        if original then
-            if original.motion ~= motion_id or original.skeleton ~= skeleton_id then
-                return nil, "bone_components_changed"
+        if original and (original.motion ~= motion_id or original.skeleton ~= skeleton_id) then
+            return nil, "bone_components_changed"
+        end
+        if API.capture_original then
+            original = original or {motion=motion_id, skeleton=skeleton_id, unavailable=true}
+            if not original.backend then
+                original.backend, original.backend_reason = protected(function()
+                    return API.capture_original(root, motion, skeleton)
+                end)
             end
+            original.stage_path, original.stage_epoch = path(skeleton), read(motion, "get_SkeletonConstructCount")
+            originals[key] = original
+            return true
+        end
+        if original then
             if not original.unavailable and not same_path(path(skeleton), original.path)
                 and not same_path(path(skeleton), original.owned_path) then return nil, "bone_resource_changed" end
             original.stage_path, original.stage_epoch = path(skeleton), read(motion, "get_SkeletonConstructCount")
@@ -7050,10 +7061,42 @@ end
         return nil, "npc_owner_or_input_changed"
     end
 
+    local function retire_restore_entry(current)
+        local entry = registered[tostring(current.character)]
+        if entry then
+            if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
+            API.retire_registered_entry(entry)
+            registered[tostring(current.character)] = nil
+        end
+    end
+
     local function restore(task, current)
         local state, reason = probe_candidate_bone_state(current.root, "root")
         if not state then set(task, "restore_pending", reason); return end
         local original = originals[task.root]
+        if API.restore_original then
+            if not original or not original.backend then
+                API.capture_npc_bone(current.root, state.motion, state.custom_skeleton)
+                original = originals[task.root]
+            end
+            if not original or not original.backend then
+                local detail = original and original.backend_reason or "restore_baseline_unavailable"
+                set(task, detail and detail:find("pending",1,true) and "restore_pending" or "failed", detail); return
+            end
+            if original.motion ~= address(state.motion) or original.skeleton ~= address(state.custom_skeleton) then
+                set(task, "failed", "bone_components_changed"); return
+            end
+            if not task.restoring then retire_restore_entry(current); task.restoring = true end
+            local status, detail, restored_path = API.restore_original(current.root, state.motion,
+                state.custom_skeleton, original.backend, task)
+            if status == "ready" then
+                original.owned_path, task.path = nil, restored_path
+                set(task, "native_restored", "native_restored")
+            else
+                set(task, status == "pending" and "restore_pending" or "failed", detail)
+            end
+            return
+        end
         if original and original.unavailable or not original and API.outfit_profile then
             set(task, "failed", "restore_baseline_unavailable"); return
         end
@@ -7065,12 +7108,7 @@ end
             set(task, "failed", "bone_resource_changed"); return
         end
         if not task.restoring then
-            local entry = registered[tostring(current.character)]
-            if entry then
-                if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
-                API.retire_registered_entry(entry)
-                registered[tostring(current.character)] = nil
-            end
+            retire_restore_entry(current)
             if not same_path(state.resource_path, original.path) then
                 task.restore_epoch = read(state.motion, "get_SkeletonConstructCount")
                 if type(task.restore_epoch) ~= "number" then
