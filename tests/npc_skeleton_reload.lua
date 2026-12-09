@@ -55,11 +55,14 @@ local function fixture(options)
                 end
             end,
         })
-        local chest = object({ name = "native_chest" }, { get_Name = function(self) return self.fields.name end })
+        local chest = object({ name = "native_chest" }, {
+            get_Name = function(self) return self.fields.name end, get_Valid = function() return true end })
         local root = object({ name = id }, { get_Name = function(self) return self.fields.name end })
+        local legacy_chest = options.stale_chest and object({name='ch03_035_0012'},
+            {get_Name=function(self) return self.fields.name end})
         local character = object({ _NpcID = id }, {
             get_GameObject = function() return root end,
-            getParts = function() return chest end,
+            getParts = not options.chest_via_creator and function() return legacy_chest or chest end or nil,
         })
         -- Alma's real root carries HunterCharacter, not NpcCharacter. The NPC
         -- identity still comes from NpcManager -> NpcAccessor.
@@ -72,6 +75,13 @@ local function fixture(options)
             root.methods.get_Transform = function() return transform end
             rig = object({}, {get_IkCalcType = function() return 3 end})
         end
+        if options.chest_tree then
+            local child=object({}, {get_GameObject=function() return chest end,
+                get_Child=function() end,get_Next=function() end})
+            local transform=object({}, {get_Child=function() return child end})
+            root.methods.get_Transform=function() return transform end
+            chest.methods.get_Transform=function() return child end
+        end
         root.methods["getComponent(System.Type)"] = function(_, name)
             return ({ ["via.motion.Motion"] = motion, ["via.motion.CustomSkeleton"] = skeleton,
                 ["via.motion.RetargetRig"] = rig,
@@ -79,6 +89,13 @@ local function fixture(options)
         end
         local input = object()
         local controller = object({ _Owner = root, _VisualSetting = input, _IsDestroy = false })
+        local chest_creator
+        if options.stock then
+            chest_creator = object({_Object=chest,_VisualSetting=input}, {["get_IsReady()"] = function() return true end})
+            local creators = {get_size=function() return 6 end,
+                get_element=function(_,slot) if slot==1 then return chest_creator end end}
+            controller.fields._HunterEquipCreator = object({_ArmorCreator=creators})
+        end
         local entity = object({}, { get_VisualController = function() return controller end })
         local accessor = object({ character = character }, {
             get_NpcEntity = function() return entity end,
@@ -89,7 +106,8 @@ local function fixture(options)
         })
         local result = { root = root, character = character, chest = chest, motion = motion,
             skeleton = skeleton, original = original, original_path = original.fields.path,
-            controller = controller, input = input, info = info, accessor = accessor, id = id }
+            controller = controller, input = input, info = info, accessor = accessor, id = id,
+            chest_creator = chest_creator }
         actors[fixed] = result
         return result
     end
@@ -249,6 +267,7 @@ local function fixture(options)
         callbacks.UpdateMotion()
     end
     local function request(value, outfit, revision, npc_id)
+        if value.chest_creator then value.chest_creator.fields._VisualSetting=value.controller.fields._VisualSetting end
         return { npc_id = npc_id or value.id, root = string.format("%x", value.root.address),
             input = string.format("%x", value.controller.fields._VisualSetting.address),
             outfit = outfit, revision = revision }
@@ -285,6 +304,40 @@ for _, options in ipairs({{stock=true}, {stock=true, ubs=true, ubs_restore=true}
     assert(f.service.npc_reload(cancel)); f.tick(); f.tick()
     assert(f.status(cancel).status == 'native_restored', f.status(cancel).reason)
     assert(f.nata.skeleton.fields.holder.fields.path == f.nata.original_path)
+end
+-- Static first adoption has real HunterEquip creators while the legacy
+-- NpcCharacter.getParts(1) accessor can still have no chest at all.
+for _, options in ipairs({{stock=true,chest_via_creator=true},
+    {stock=true,chest_via_creator=true,ubs=true,ubs_restore=true},
+    {stock=true,stale_chest=true}, {stock=true,stale_chest=true,ubs=true,ubs_restore=true}}) do
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local req=f.request(f.nata,'ch03_008_0012',1)
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(f.status(req).status=='ready', f.status(req).reason)
+    assert(f.status(req).path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel')
+end
+local author=fixture({stock=true,chest_via_creator=true,chest_tree=true})
+author.nata.chest.fields.name='ch03_035_0012'
+author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
+local author_request=author.request(author.nata,'ch03_035_0012',1)
+assert(author.service.npc_reload(author_request));author.tick()
+assert(author.status(author_request).status=='ready'
+    and author.status(author_request).path=='BoneSystem/Test.fbxskel',
+    'live-creator stock matching stole an authored outfit from normal fallback discovery')
+assert(author.service.performance.auto_fallback_hits>0)
+for _, stale in ipairs({'input','ready','object'}) do
+    local f=fixture({stock=true,chest_via_creator=true})
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local req=f.request(f.nata,'ch03_008_0012',1)
+    if stale=='input' then f.nata.chest_creator.fields._VisualSetting=f.object({_Gender=1})
+    elseif stale=='ready' then f.nata.chest_creator.methods['get_IsReady()']=function() return false end
+    else f.nata.chest_creator.fields._Object=f.object() end
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(f.status(req).status~='ready' and f.calls.stages==0,
+        'stock fallback accepted an old or unfinished live creator: '..stale)
 end
 for _, options in ipairs({{stock=true,no_write=true}, {stock=true,epoch_pending=true}}) do
     local f=fixture(options)

@@ -2390,14 +2390,14 @@ local function resolve_target(character, root_obj, entry, options)
 
     -- Only a verified menu request can supply a stock target. Ordinary scene
     -- discovery still leaves unconfigured NPCs alone.
-    if not auto_by_body_id[chest_state.chest_body_id] and not npc_is_auto_blocked(npc_id) then
-        local target = API.ordinary_reload_target(character, root_obj, entry, chest_state, npc_id)
+    if not npc_is_auto_blocked(npc_id) then
+        local target, current_chest = API.ordinary_reload_target(character, root_obj, entry, npc_id)
         if target then
             clear_fallback_cache(entry)
-            local changed = update_resolution_cache(entry, npc_id, chest_state)
+            local changed = update_resolution_cache(entry, npc_id, current_chest)
             entry.resolved_target = target
             return {target = target, body_id = target.body_id, npc_id = npc_id,
-                chest_state = chest_state, cache_changed = changed, match_source = "wmp_stock_reload"}
+                chest_state = current_chest, cache_changed = changed, match_source = "wmp_stock_reload"}
         end
     end
 
@@ -7095,7 +7095,7 @@ end
                         and is_valid_managed_object(root) then
                         local character = read(accessor, "get_Character")
                         if is_valid_managed_object(character) and address(get_game_object(character)) == task.root then
-                            return { root = root, character = character, input = input }
+                            return { root = root, character = character, input = input, controller = controller }
                         end
                     end
                 end
@@ -7104,12 +7104,25 @@ end
         return nil, "npc_owner_or_input_changed"
     end
 
-    function API.ordinary_reload_target(character, root, entry, chest, npc_id)
+    function API.ordinary_reload_target(character, root, entry, npc_id)
         local task = requests[npc_id]
-        if not task or not task.outfit or task.outfit ~= chest.chest_body_id then return end
+        if not task or not task.outfit then return end
         local current = resolve(task)
         if not current or not same_runtime_object(current.character, character)
             or not same_runtime_object(current.root, root) then return end
+        local _, hunter = safe_field(current.controller, "_HunterEquipCreator")
+        local _, creators = safe_field(hunter, "_ArmorCreator")
+        local ok, creator = pcall(function()
+            if creators and creators:get_size() >= 2 then return creators:get_element(1) end
+        end)
+        if not ok or not creator or read(creator, "get_IsReady()") ~= true then return end
+        local _, visual = safe_field(creator, "_VisualSetting")
+        local _, object = safe_field(creator, "_Object")
+        if not same_runtime_object(visual, current.input) or not is_valid_managed_object(object)
+            or read(object, "get_Valid") ~= true then return end
+        local name = get_game_object_name(object)
+        local body = body_id_from_object_name(name)
+        if body ~= task.outfit or auto_by_body_id[body] then return end
         local _, gender = safe_field(current.input, "_Gender")
         local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
         if not family or gender ~= (family == "ch03" and 1 or 0) then return end
@@ -7122,7 +7135,8 @@ end
             }}
             entry.stock_reload_target = target
         end
-        return target
+        return target, {chest_object=object, chest_name=name, chest_body_id=body,
+            source="wmp_owned_armor_creator", cache_route="direct"}
     end
 
     local function retire_restore_entry(current)
