@@ -3,6 +3,7 @@ local Values = require("WildsMakeoverProject.Config.Values")
 local App = {}
 local copy = Values.copy
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 
 function App.failure_text(value)
     local ok, text = pcall(tostring, value)
@@ -58,6 +59,29 @@ end
 
 function App:retry_skeleton()
     return self:apply_skeleton()
+end
+
+function App:complete_npc_reload(id, token, revision, submitted)
+    local request = {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit, revision=revision}
+    local response, failure = self.skeleton:request(submitted and "npc_reload_status" or "npc_reload",request)
+    local reason = failure or response and response.reason
+    if not response or response.ok ~= true then
+        return (reason == "skeleton_busy" or reason == "busy") and "retry" or "failed",reason or "npc_backend_unavailable"
+    end
+    local receipt = response.npc_reload
+    if type(receipt) ~= "table" then return "failed","npc_reload_receipt_missing" end
+    local status = receipt.status
+    if status == "ready" or status == "native_restored" or status == "native_unmodified" then
+        if token.outfit and self.visibility then
+            local ready, reason = self.visibility:reload_status(token)
+            if ready ~= true then return ready == false and "pending" or "failed",reason end
+        end
+        return "ready"
+    end
+    if status == "queued" or status == "bone_pending" or status == "restore_pending" then
+        return "pending",receipt.reason or status
+    end
+    return "failed",receipt.reason or status or "npc_reload_receipt_invalid"
 end
 
 function App:apply_performance()
@@ -131,6 +155,9 @@ function App:bind_replacement()
             end
             if before.performance ~= value.performance then return self:apply_performance() end
             if master then self:apply_performance() end
+            if self.live_reload and self.live_reload:configure(ReloadChanges.compare(before,old_index,value,index)) then
+                return true, "reload_queued"
+            end
             return true, before.compatibility ~= value.compatibility and "immediate" or "next_load"
         end,
     })
@@ -144,7 +171,19 @@ end
 
 function App:configure_admission(npc, general, disabled)
     local frozen = self.assembly and self.assembly.admission
-    if frozen then npc, general, disabled = frozen.npc, frozen.general, frozen.disabled end
+    if frozen then
+        if self.live_reload then
+            -- Admit both the frozen actors still on screen and newly enabled
+            -- selections. Accepted driver inputs decide which outfit is owned.
+            local blocked = {}
+            for id in pairs(frozen.disabled or {}) do
+                if (disabled or npc.disabled_ids or {})[id] then blocked[id] = true end
+            end
+            npc = {wyverian_enabled=frozen.npc.wyverian_enabled or npc.wyverian_enabled,
+                small_wyverian_enabled=frozen.npc.small_wyverian_enabled or npc.small_wyverian_enabled}
+            general, disabled = {enabled=frozen.general.enabled or general.enabled}, blocked
+        else npc, general, disabled = frozen.npc, frozen.general, frozen.disabled end
+    end
     local response, reason = self.skeleton:request("admission", {
         enabled = general.enabled, wyverian_enabled = npc.wyverian_enabled,
         small_wyverian_enabled = npc.small_wyverian_enabled,

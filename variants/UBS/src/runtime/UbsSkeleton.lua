@@ -61,7 +61,7 @@ function Module.new(env)
         local object = env.sdk.create_resource("via.motion.SkeletonResource", path)
         local address = object and object:get_address()
         if not address or address == 0 then return nil end
-        local entry = {object = object, address = address}
+        local entry = {object = object, address = address, path = path}
         resources[key] = entry
         return entry
     end
@@ -76,6 +76,20 @@ function Module.new(env)
         matches = Module.matches,
         resource_path = Module.path,
     }
+
+    -- Shared readiness and reload consumers use the same resource witness
+    -- as the assignment, including before the private path getter settles.
+    function result.skeleton_path(skeleton)
+        local holder = skeleton and skeleton:call("get_SkeletonResourceHandle")
+        if not holder then return nil end
+        if resolve_resource_layout() then
+            local mounted = holder_resource(holder)
+            for _, resource in pairs(resources) do
+                if resource.holder and mounted == resource.address then return resource.path end
+            end
+        end
+        return holder:call("get_ResourcePath")
+    end
 
     local selected = SelectedOutfit.new(env, function(...)
         if result.outfit_profile_changed then result.outfit_profile_changed(...) end

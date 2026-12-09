@@ -17,17 +17,19 @@ local Object = {}
 Object.__index = Object
 function Object:get_field(name) return self.fields[name] end
 function Object:set_field(name, value) self.fields[name] = value end
+function Object:add_ref() self.wrapper_refs = self.wrapper_refs + 1 end
 function Object:call(name)
     if name == "get_URI" then return self.uri end
     if name == "get_Path" then return self.path end
     if name == "get_Appearance" then return self.fields._Appearance end
+    if name == "get_PhysiqueStyle" then return 2 end
     error("unexpected call " .. name)
 end
 function Object:get_size() return self.length end
 function Object:get_element(index) return self.fields[index] end
 local function object(name, fields)
     sequence = sequence + 1
-    local result = setmetatable({name=name, fields={}, id=sequence, refs=0}, Object)
+    local result = setmetatable({name=name, fields={}, id=sequence, refs=0, wrapper_refs=0}, Object)
     for _, field in ipairs(Types.instance_fields(name)) do
         local ty = field.type
         if ty == "System.Boolean" then result.fields[field.name] = false
@@ -269,3 +271,472 @@ for language, expected in pairs({zh="静态方案（含动态补偿）",en="Stat
     assert(table.concat(printed,"|"):find(expected,1,true),"compensation status missing: " .. language)
 end
 print("PASS compensation status in Chinese and English")
+
+local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
+local function live_fixture(assembly, npc, original, options)
+    options = options or {}
+    local d, service = driver(assembly)
+    local who, holder = owner(npc), object("param_holder")
+    holder.controller = who
+    local clock, requests, baseline_reads = 0, 0, 0
+    local baseline_path = options.baseline_path or "WMPBaseline/" .. npc .. ".user"
+    local baseline_original, baseline_published = original.uri, false
+    assembly.api = assembly.api or {}
+    assembly.api.baseline = function(asset)
+        baseline_reads = baseline_reads + 1
+        if key(asset) == key(baseline_path) then
+            if not baseline_published or options.reject_private_alias then return nil, "baseline_unknown_asset" end
+        else
+            assert(key(asset) == key(baseline_original) or key(asset) == key(npc == nata and nata_path or alma_path),
+                "baseline requested for another visual: " .. tostring(asset))
+        end
+        baseline_published = true
+        return baseline_path, baseline_original
+    end
+    assembly.sdk = {create_userdata=function(_, path)
+        equal(path, baseline_path, "baseline resource path")
+        return not options.baseline_pending and (options.baseline_source or original) or nil
+    end}
+    service.policy.invalidate_npcs = function(_, targets)
+        assert(targets[npc], "the changed outfit target must be invalidated")
+    end
+    local face_service = d.native.appearance_source
+    face_service.face_sources = {}
+    face_service.female_source = function(self, id, _, prepare, same_gender)
+        service.current_faces = (service.current_faces or 0) + 1
+        equal(id, npc, "current face selection target")
+        if options.face_pending then return nil, "face_sources_pending" end
+        local donor = object("app.characteredit.protagonist.cXXAppearance")
+        local result, reason = prepare(self, donor, "hunter", "current-face")
+        return result, result and "current-face" or reason
+    end
+    face_service.snapshot_face_source = function(_, donor) return object(donor.name, donor.fields) end
+    face_service.face_on_female = function(_, _, donor) return object(donor.name, donor.fields) end
+    local inspect = d.native.inspect
+    d.native.inspect = function(self, event, target, incoming, ...)
+        if target == holder then
+            local info = inspect(self, event, who, incoming, ...)
+            info.key, info.owner, info.input_event = holder.id, holder, false
+            return info
+        end
+        return inspect(self, event, target, incoming, ...)
+    end
+    d.native.reload_target = function(_, id)
+        equal(id, npc, "reload target")
+        return {owner=who, source=who.current, actor=who.id}
+    end
+    d.native.request_reload = function(_, target, replacement, owned_input, is_accepted)
+        requests = requests + 1
+        local prepared = assert(d.explicit_reload, "projection must exist before requesting native rebuild")
+        equal(target.owner,who,"native request retains the resolved actor")
+        equal(replacement,prepared.replacement,"native request receives the prepared input")
+        equal(owned_input,prepared.previous and prepared.previous.replacement,"native request receives only the prior owned input")
+        equal(is_accepted(),false,"native request can query acceptance before submission")
+        options.last_transaction = prepared
+        equal(prepared.finished, nil, "prebuilt transaction remains unsubmitted")
+        if options.no_hook then return end
+        if options.reselect then
+            equal(d:prepare("reselect", holder, original), nil, "entity reselect cannot create a second projection")
+        end
+        local hook = assert(d:prepare("recreate", who, options.incoming or who.current))
+        equal(hook, prepared, "recreate hook consumes the prebuilt transaction")
+        equal(hook.consumed, true, "prebuilt transaction is consumed once")
+        d:attach(hook)
+        if options.accept ~= false then
+            -- requestVisualRecreate synchronously calls the separately hooked
+            -- setup before its own post hook accepts the outer transaction.
+            local retired=d.stats.retired
+            local setup=d:prepare("setup",who,hook.replacement)
+            options.inner_setup=setup
+            if setup then d:attach(setup) end
+            who.current=setup and setup.replacement or hook.replacement
+            if setup then d:finish(setup,true) end
+            options.inner_owner=d.entries[who.id]
+            options.inner_retired=d.stats.retired-retired
+        end
+        d:finish(hook, options.accept ~= false)
+        equal(is_accepted(),options.accept ~= false,"native cleanup observes the final synchronous acceptance")
+    end
+    d.native.reload_status = function(_, _, token)
+        equal(token.owner, who.id, "render receipt owner")
+        equal(token.input, who.current.id, "render receipt input")
+        if options.model_pending then return false, "model_pending" end
+        return true
+    end
+    local reload = LiveReload.new({driver=d, reader={ordered_ids={npc}}, now=function() return clock end,
+        ready=function() return true end, complete=function() return "ready" end})
+    d.live_reload = reload
+    return {driver=d, service=service, who=who, reload=reload, options=options,
+        advance=function() clock=clock+0.2 end, requests=function() return requests end,
+        baseline_reads=function() return baseline_reads end}
+end
+local function chest_id(input)
+    return input.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[1].fields._ArmorID
+end
+local function request_live(fixture, changes)
+    fixture.reload:configure(changes)
+    fixture.reload:work()
+    return fixture.reload:report().instances[fixture.who.npc]
+end
+
+-- A late static compensation is replaced in place, and its per-process edit
+-- remains authoritative when the native game later sends the old source again.
+local live_assembly=assemble({{nata,nata_path,nil,nil,true}})
+local live=live_fixture(live_assembly,nata,original)
+local initial=accept(live.driver,live.who,original)
+equal(initial.entry.static_fallback,true,"initial live target is static compensation")
+local accepted_before=live.driver.stats.accepted
+local row=request_live(live,{outfits={[nata]=true}})
+equal(row.status,"accepted","native acceptance is reported before model readiness")
+equal(live.options.inner_setup,nil,"native nested setup uses the submitted input without another transaction")
+equal(live.options.inner_owner,initial.entry,"prior owner survives until the outer post hook")
+equal(live.options.inner_retired,0,"nested setup cannot retire the prior owner")
+equal(live.driver.stats.accepted,accepted_before+1,"outer recreate records a single acceptance")
+equal(live.service.draws,1,"outer recreate selects the outfit once")
+equal(chest_id(live.who.current),99,"current NPC immediately uses the edited outfit")
+equal(live.driver.entries[live.who.id].source,original,"live projection reuses its held original input")
+equal(live.baseline_reads(),0,"static compensation edit does not side-load an existing original input")
+equal(live.driver.entries[live.who.id].info.source_uri,original.uri,"live override inherits original visual identity")
+equal(live.driver.entries[live.who.id].info.source_gender,0,"live override inherits original input gender")
+equal(live.driver.entries[live.who.id].live_override,true,"live owner is distinct from static compensation")
+equal(live.service.current_faces,1,"live outfit uses the current face service")
+equal(live_assembly:report().dynamic_compensation_instances,1,"live override is not another frozen compensation")
+live.options.model_pending=true
+live.advance();live.reload:work()
+equal(live.reload:report().instances[nata].status,"accepted","unfinished model cannot be reported applied")
+live.options.model_pending=false
+live.advance();live.reload:work()
+equal(live.reload:report().instances[nata].status,"applied","completed model receives applied receipt")
+local natural=accept(live.driver,live.who,original)
+equal(chest_id(natural.replacement),99,"later natural input retains edited outfit")
+equal(natural.entry.live_override,true,"later input retains live ownership")
+print("PASS static compensation to immediate override, render completion and later natural input")
+
+-- Re-submitting an already selected outfit reuses the published entry. Its
+-- visibility certificate retains the accepted info table, not the fresh hook receipt.
+local reused_owner = live.driver.entries[live.who.id]
+local visibility_info = reused_owner.info
+row = request_live(live,{outfits={[nata]=true}})
+equal(live.options.last_transaction.reused,true,"same outfit reuses the accepted projection")
+equal(live.driver.entries[live.who.id],reused_owner,"same outfit retains the published owner")
+equal(reused_owner.info,visibility_info,"reused explicit hook must preserve the accepted visibility receipt")
+equal(row.status,"accepted","same outfit accepts a new native request")
+live.options.accept=false
+row = request_live(live,{outfits={[nata]=true}})
+equal(row.status,"failed","rejected reused request is reported separately")
+equal(reused_owner.info,visibility_info,"rejected reused hook must preserve the prior visibility receipt")
+live.options.accept=true
+print("PASS repeated explicit reuse preserves the accepted visibility receipt on success and rejection")
+
+local cancel_baseline=visual(nata,0,5,0)
+cancel_baseline.uri=original.uri
+local cancel_live=live_fixture(assemble({{nata,nata_path,nil,nil,true}}),nata,original,{baseline_source=cancel_baseline})
+accept(cancel_live.driver,cancel_live.who,original)
+request_live(cancel_live,{outfits={[nata]=true}})
+equal(cancel_live.baseline_reads(),0,"compensation edit reuses original source without side-loading")
+local cancel_selections=0
+cancel_live.service.select=function() cancel_selections=cancel_selections+1;return nil,"disabled",7 end
+local cancel_owner=cancel_live.driver.entries[cancel_live.who.id]
+local cancel_input=cancel_live.who.current
+local cancel_accepted,cancel_retired=cancel_live.driver.stats.accepted,cancel_live.driver.stats.retired
+cancel_live.options.accept=false
+row=request_live(cancel_live,{outfits={[nata]=true}})
+equal(row.status,"failed","outer restore rejection is not accepted")
+equal(cancel_live.who.current,cancel_input,"outer restore rejection rolls back to the displayed input")
+equal(cancel_live.driver.entries[cancel_live.who.id],cancel_owner,"outer restore rejection retains the prior owner")
+equal(cancel_live.driver.stats.accepted,cancel_accepted,"rejected restore does not add an acceptance")
+equal(cancel_live.driver.stats.retired,cancel_retired,"rejected restore does not retire the prior owner")
+equal(cancel_live.baseline_reads(),0,"rejected restore does not side-load another original")
+cancel_live.options.accept=true
+cancel_selections=0
+row=request_live(cancel_live,{outfits={[nata]=true}})
+equal(row.status,"accepted","outer restore alone accepts the original input")
+equal(cancel_live.options.inner_setup,nil,"nested restore setup does not create another transaction")
+equal(cancel_live.options.inner_owner,cancel_owner,"nested restore setup preserves the prior owner")
+equal(cancel_live.options.inner_retired,0,"nested restore setup cannot retire the prior owner")
+equal(cancel_selections,1,"restore selects current policy once")
+equal(cancel_live.driver.stats.accepted,cancel_accepted+1,"outer restore records a single acceptance")
+equal(cancel_live.driver.stats.retired,cancel_retired+1,"outer restore retires the prior owner once")
+equal(cancel_live.who.current,original,"cancelling a live compensation restores its held original input")
+equal(cancel_live.baseline_reads(),0,"cancelling a live compensation does not side-load baseline")
+equal(cancel_live.driver.count,0,"cancelled compensation retires projection ownership")
+print("PASS static compensation edit and cancellation reuse the held original source")
+
+-- A process that started with no replacement rule still receives the game's
+-- original input. Its first live assignment must not replace that source with
+-- an independently side-loaded copy.
+local retained_assembly=assemble({})
+retained_assembly.plan.states={{npc=alma,asset=alma_path,source_visual=alma_source}}
+local retained_original=visual(alma,1,9,0)
+retained_original.uri=alma_source
+local newly_enabled=live_fixture(retained_assembly,alma,retained_original)
+newly_enabled.who.current=retained_original
+equal(newly_enabled.driver.count,0,"retained original has no prior WMP ownership")
+row=request_live(newly_enabled,{outfits={[alma]=true}})
+equal(row.status,"accepted","first live assignment admits a retained original NPC")
+equal(chest_id(newly_enabled.who.current),99,"first live assignment equips the selected outfit")
+equal(newly_enabled.driver.entries[newly_enabled.who.id].source,retained_original,"first assignment retains the actual game input")
+equal(newly_enabled.baseline_reads(),0,"first assignment reuses a planned retained original")
+equal(retained_assembly:retained_original(alma,alma_source),true,"retained source_visual identifies original input")
+equal(retained_assembly:retained_original(alma,alma_path),true,"retained asset identifies original input")
+equal(retained_assembly:retained_original(nata,alma_source),false,"retained source cannot authorize another NPC")
+equal(retained_assembly:retained_original(alma,nata_path),false,"retained plan cannot authorize another visual")
+equal(retained_assembly:retained_original(alma,nil),false,"missing URI cannot authorize an original input")
+newly_enabled.service.select=function() return nil,"disabled",7 end
+request_live(newly_enabled,{outfits={[alma]=true}})
+equal(newly_enabled.who.current,retained_original,"cancellation returns the actual initial game input")
+equal(newly_enabled.baseline_reads(),0,"first assignment and cancellation avoid side-loading")
+equal(newly_enabled.driver.count,0,"cancelled first assignment retires projection ownership")
+print("PASS retained original to first live assignment and cancellation without side-loading")
+
+-- A genuinely adopted static USER is not the baseline for another projection.
+local adopted_assembly=assemble({{alma,alma_source}})
+local adopted_original=visual(alma,1,9,0)
+adopted_original.uri=alma_source
+local static_live=live_fixture(adopted_assembly,alma,adopted_original)
+local generated=visual(alma,1,35,1)
+generated.uri=alma_source
+generated.fields._HunterEquipData.uri=adopted_assembly.accepted[key(alma_source)].private_equipment
+for i=0,4 do generated.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[i].fields._IsInstantiate=true end
+local static_receipt=accept(static_live.driver,static_live.who,generated)
+equal(static_receipt.entry.static_input,true,"starting visual is an adopted generated USER")
+equal(adopted_assembly:retained_original(alma,alma_source),false,"planned replaced state is not an original input")
+request_live(static_live,{outfits={[alma]=true}})
+equal(chest_id(static_live.who.current),99,"adopted static actor changes immediately")
+equal(static_live.driver.entries[static_live.who.id].source,adopted_original,"adopted input is replaced from original baseline")
+assert(static_live.baseline_reads()>0,"adopted static input must retrieve an original baseline")
+equal(chest_id(generated),35,"generated static data remains immutable")
+print("PASS adopted static input uses a distinct original baseline")
+
+local face_assembly=assemble({{nata,nata_path,nil,nil,true}})
+local face_live=live_fixture(face_assembly,nata,original)
+accept(face_live.driver,face_live.who,original)
+local frozen_ticket=face_live.driver.entries[face_live.who.id].ticket
+equal(frozen_ticket.face_template,"preset:17","starting face follows startup freeze")
+request_live(face_live,{faces={[nata]=true}})
+equal(chest_id(face_live.who.current),35,"face-only edit retains frozen outfit")
+equal(face_live.service.draws,nil,"face-only edit does not consult live outfit selector")
+equal(face_live.driver.entries[face_live.who.id].ticket.face_template,"current-face","face-only edit uses current face source")
+equal(face_live.service.current_faces,1,"current face source was actually materialized")
+print("PASS face-only edit keeps frozen outfit and refreshes the face source")
+
+-- Disabling after a static adoption restores the original USER, not the
+-- generated 35/1 input retained when the actor was first observed.
+static_live.service.select=function() return nil,"disabled",7 end
+local adopted_baseline_reads=static_live.baseline_reads()
+request_live(static_live,{outfits={[alma]=true}})
+equal(static_live.who.current,adopted_original,"disabled replacement restores original baseline")
+equal(chest_id(static_live.who.current),9,"restored NPC is not the startup generated outfit")
+equal(static_live.driver.count,0,"restoration retires WMP projection ownership")
+equal(static_live.baseline_reads(),adopted_baseline_reads,"cancellation reuses the baseline retained by the previous live input")
+print("PASS disabling a static override restores original baseline")
+
+-- A restored controller exposes its private baseline URI after Driver retires
+-- entries/roots. Only the native session still owns that path's original identity.
+do
+    for _, case in ipairs({{alma,alma_source,231,1,9,true}, {alma,alma_source,231,1,9,false},
+        {nata,nata_path,220,0,5,false}}) do
+        local npc,source_uri,index,gender,armor,reject_private = table.unpack(case)
+        local native = visual(npc,gender,armor,0)
+        native.uri = source_uri
+        local baseline = visual(npc,gender,armor,0)
+        baseline.uri = "GameDesign/NPC/Character/WMPBaseline/1084-134412531163653599/VisualSetting_" .. index .. ".user"
+        local assembly = assemble({{npc,source_uri}})
+        local cycle = live_fixture(assembly,npc,native,{baseline_source=baseline,baseline_path=baseline.uri,
+            reject_private_alias=reject_private})
+        cycle.who.current = native
+        local selected
+        cycle.service.select = function()
+            if not selected then return nil,"disabled",7 end
+            local parts = {}
+            for _, name in ipairs({"Helm","Body","Arm","Waist","Leg"}) do parts[name]={id=selected,sub_id=1} end
+            return {body_id=string.format("ch03_%03d_0012",selected),gender=1,parts=parts},"assigned",7
+        end
+        for step, outfit in ipairs({34,false,35,false,34,false}) do
+            selected = outfit
+            local row = request_live(cycle,{outfits={[npc]=true}})
+            if reject_private and step == 3 then
+                equal(row.status,"failed","old native contract rejects the restored private baseline URI")
+                equal(row.reason,"baseline_unknown_asset","old private-alias failure is reproduced exactly")
+                equal(cycle.who.current,baseline,"failed reassignment leaves the original model intact")
+                equal(cycle.requests(),2,"unknown baseline cannot submit another native rebuild")
+                break
+            end
+            equal(row.status,"accepted","same actor accepts repeated assignment and cancellation")
+            cycle.advance(); cycle.reload:work()
+            equal(cycle.reload.rows[npc].status,"applied","repeated transaction completes")
+            equal(chest_id(cycle.who.current),outfit or armor,"repeated transaction uses the latest selection")
+            if outfit then
+                local entry = assert(cycle.driver.entries[cycle.who.id])
+                equal(entry.source,baseline,"reassignment reuses the original baseline root")
+                equal(entry.info.source_uri,source_uri,"private baseline keeps the original rule identity")
+            else
+                equal(cycle.who.current,baseline,"cancellation restores the same private USER")
+                equal(cycle.driver.count,0,"cancellation retires the prior projection")
+                assert(not next(cycle.driver.entries) and not next(cycle.driver.roots),"cancelled actor retained projection ownership")
+                if step == 4 then assembly.live_sources = nil end -- The native session survives a Lua VM reset.
+            end
+        end
+        if not reject_private then
+            equal(cycle.requests(),6,"each assign/cancel submits exactly once")
+            local source, original_uri = assembly:live_source(baseline:call("get_URI"))
+            equal(source,baseline,"native private-alias lookup survives the lost Lua loading cache")
+            equal(original_uri,source_uri,"restored private USER resolves back to its original source")
+            local frozen = assert(assembly:live_profile(npc,original_uri))
+            equal(frozen.body_id,"ch03_035_0012","face-only lookup still finds the frozen static outfit")
+        end
+    end
+end
+print("PASS private baseline assignment/cancellation cycles, old-contract rejection and Lua cache reset")
+
+-- A new main VM has no projection ownership, while the actor may still hold
+-- the previous VM's URI-less output. Resolve its actual ParamHolder form.
+do
+    for _, case in ipairs({{false,false},{"",false},{"",true}}) do
+        local empty_uri, face_only = table.unpack(case)
+        local original = visual(alma,1,9,0)
+        original.uri = alma_source
+        local baseline = visual(alma,1,9,0)
+        baseline.uri = "GameDesign/NPC/Character/WMPBaseline/60696-134412531163653599/VisualSetting_231.user"
+        local cycle = live_fixture(assemble({{alma,alma_source}}),alma,original,{baseline_source=baseline,
+            baseline_path=baseline.uri})
+        local visible = visual(alma,1,35,1)
+        visible.uri = empty_uri or nil
+        cycle.who.current = visible
+        local used, candidate_reads = original,0
+        local holder = {}
+        function holder:call(name)
+            equal(name,"get_UsedVisualSetting","current ParamHolder getter")
+            candidate_reads = candidate_reads + 1
+            return used
+        end
+        local entity = {}
+        function entity:call(name) equal(name,"get_VisualController"); return cycle.who end
+        local access = {}
+        function access:call(name)
+            if name == "get_NpcEntity" then return entity end
+            equal(name,"get_ParamHolder"); return holder
+        end
+        cycle.who.fields._Access = access
+        function cycle.who:get_field(name)
+            if name == "_VisualSetting" then return self.current end
+            return Object.get_field(self,name)
+        end
+        cycle.driver.native.reload_source_uri = Native.reload_source_uri
+        assert(not next(cycle.driver.entries) and not next(cycle.driver.roots),"new VM unexpectedly knows the old private projection")
+        row = request_live(cycle,face_only and {faces={[alma]=true}} or {outfits={[alma]=true}})
+        equal(row.status,"accepted","URI-less reset input could not reload: " .. tostring(row.reason))
+        equal(chest_id(cycle.who.current),face_only and 35 or 99,"reset reload used the wrong outfit selection")
+        local entry = assert(cycle.driver.entries[cycle.who.id])
+        equal(entry.source,baseline,"ParamHolder root was borrowed without native baseline verification")
+        equal(entry.info.source_uri,alma_source,"reset reload lost the actual form identity")
+        equal(entry.info.source,visible,"reset source recovery rewrote the native input receipt")
+        assert(candidate_reads > 0,"reset reload guessed an entrance instead of reading ParamHolder")
+        equal(cycle.baseline_reads(),1,"reset reload did not use the existing baseline API")
+        local reads = candidate_reads
+        request_live(cycle,face_only and {faces={[alma]=true}} or {outfits={[alma]=true}})
+        equal(candidate_reads,reads,"known projection unnecessarily rediscovered the native form")
+    end
+end
+print("PASS new VM recovers a URI-less current input through its own ParamHolder for outfit and face-only edits")
+
+for _, options in ipairs({{accept=false},{no_hook=true}}) do
+    local rejected_live=live_fixture(assemble({{nata,nata_path,nil,nil,true}}),nata,original,options)
+    local prior=accept(rejected_live.driver,rejected_live.who,original).entry
+    local prior_input=rejected_live.who.current
+    local source_refs=original.refs
+    local accepted,retired=rejected_live.driver.stats.accepted,rejected_live.driver.stats.retired
+    row=request_live(rejected_live,{outfits={[nata]=true}})
+    equal(row.status,"failed","unaccepted request has no successful live receipt")
+    equal(row.reason,"reload_not_accepted","unaccepted request reports rejection")
+    equal(rejected_live.who.current,prior_input,"rejection preserves previously displayed input")
+    equal(rejected_live.driver.entries[rejected_live.who.id],prior,"rejection retains previous ownership")
+    equal(rejected_live.driver.explicit_reload,nil,"unaccepted explicit transaction is retired")
+    equal(rejected_live.driver.stats.accepted,accepted,"unaccepted recreate does not add an acceptance")
+    equal(rejected_live.driver.stats.retired,retired,"unaccepted recreate does not retire the prior owner")
+    equal(rejected_live.options.last_transaction.entry.disposed,true,"unaccepted projection is released")
+    equal(original.refs,source_refs,"unaccepted projection releases its baseline reference")
+end
+print("PASS explicit hook rejection and missing hook cannot report success")
+
+local pending_live=live_fixture(assemble({{alma,alma_source}}),alma,adopted_original,{baseline_pending=true})
+local pending_input=accept(pending_live.driver,pending_live.who,generated).replacement
+row=request_live(pending_live,{outfits={[alma]=true}})
+equal(pending_live.requests(),0,"pending baseline cannot request destructive native rebuild")
+equal(row.status,"queued","pending baseline stays queued")
+equal(pending_live.who.current,pending_input,"pending baseline preserves current model input")
+equal(pending_live.reload:report().pending,true,"pending baseline remains retryable")
+pending_live.options.baseline_pending=false
+pending_live.advance();pending_live.reload:work()
+equal(pending_live.requests(),1,"ready baseline submits the queued request")
+equal(pending_live.reload:report().instances[alma].status,"accepted","ready baseline reaches native acceptance")
+equal(chest_id(pending_live.who.current),99,"baseline retry uses the edited outfit")
+print("PASS pending baseline leaves the current NPC intact")
+
+local pending_face=live_fixture(assemble({{nata,nata_path,nil,nil,true}}),nata,original,{face_pending=true})
+local pending_face_transaction=accept(pending_face.driver,pending_face.who,original)
+local pending_face_input=pending_face_transaction.replacement
+row=request_live(pending_face,{faces={[nata]=true}})
+equal(pending_face.requests(),0,"pending selected face cannot request destructive native rebuild")
+equal(row.status,"queued","pending face stays queued")
+equal(pending_face.who.current,pending_face_input,"pending face preserves current model input")
+equal(pending_face.driver.entries[pending_face.who.id],pending_face_transaction.entry,"pending face preserves current owner")
+equal(pending_face.reload:report().pending,true,"pending selected face remains retryable")
+pending_face.options.face_pending=false
+pending_face.advance();pending_face.reload:work()
+equal(pending_face.requests(),1,"ready face submits the queued request")
+equal(pending_face.reload:report().instances[nata].status,"accepted","ready face reaches native acceptance")
+equal(pending_face.driver.entries[pending_face.who.id].ticket.face_template,"current-face","face retry uses the selected current face")
+equal(chest_id(pending_face.who.current),35,"face retry keeps frozen outfit")
+pending_face.advance();pending_face.reload:work()
+equal(pending_face.reload:report().instances[nata].status,"applied","face retry completes the model receipt")
+print("PASS pending selected face leaves the current NPC intact")
+
+-- Dynamic entity wrappers naturally reselect ParamHolder before their recreate
+-- call. That callback must not construct or publish a second transaction.
+local reselect_live=live_fixture({mode="dynamic"},alma,adopted_original,{reselect=true})
+accept(reselect_live.driver,reselect_live.who,adopted_original)
+local built=reselect_live.driver.stats.built
+row=request_live(reselect_live,{outfits={[alma]=true}})
+equal(row.status,"accepted","dynamic entity reselect permits explicit recreate")
+equal(reselect_live.driver.stats.built,built,"same dynamic outfit reuses its existing projection")
+equal(reselect_live.requests(),1,"dynamic wrapper requests a single rebuild")
+print("PASS dynamic wrapper reselect does not steal the explicit transaction")
+
+-- Native BaseCreator copies the shared definition for each native instance.
+-- Two detached inputs may therefore retain the same read-only face Prefab.
+local shared_native=driver({mode="dynamic"}).native
+local shared_prefab=object(N.prefab)
+shared_prefab.path="hunter"
+shared_native.hunter_face_prefab=function() return shared_prefab,"hunter" end
+shared_native.appearance_source.materialize_frozen_face=function()
+    return object("app.characteredit.protagonist.cXXAppearance")
+end
+local shared_profile={body_id="ch03_035_0012",gender=1,parts={}}
+for _,name in ipairs({"Helm","Body","Arm","Waist","Leg"}) do shared_profile.parts[name]={id=35,sub_id=1} end
+local shared_options={api=api,types=Types,face_native=shared_native,face_target_id=nata,
+    frozen_face={receipt={source="preset:17"},customize=true}}
+local first_source=visual(nata,0,5,0)
+local second_source=visual("NPC101_00_002",0,5,0)
+local first_input,first_ticket=Projection.build(first_source,shared_profile,shared_options)
+assert(first_input,first_ticket)
+local second_input,second_ticket=Projection.build(second_source,shared_profile,shared_options)
+assert(second_input,second_ticket)
+equal(first_input.fields._ModelData.fields._FaceInfo.fields._Prefab,shared_prefab,"first input shares read-only face definition")
+equal(second_input.fields._ModelData.fields._FaceInfo.fields._Prefab,shared_prefab,"second input shares read-only face definition")
+assert(first_input.fields._ModelData.fields._FaceInfo~=second_input.fields._ModelData.fields._FaceInfo,"face model inputs must stay private")
+assert(first_input.fields._CharacterEditAppearance~=second_input.fields._CharacterEditAppearance,"face appearance wrappers must stay private")
+assert(first_input.fields._CharacterEditAppearance.fields._Appearance~=second_input.fields._CharacterEditAppearance.fields._Appearance,
+    "face appearance values must stay private")
+equal(shared_prefab.refs,2,"each ticket holds its own shared prefab lease")
+assert(first_ticket:release())
+equal(shared_prefab.refs,1,"releasing one ticket retains the other face reference")
+assert(second_ticket:check_unchanged(),"remaining projection must stay reusable")
+for _,source in ipairs({first_source,second_source}) do
+    equal(source.fields._Gender,0,"shared face does not mutate source gender")
+    equal(chest_id(source),5,"shared face does not mutate source equipment")
+    equal(source.fields._ModelData.fields._FaceInfo.fields._Prefab.path,nil,"shared face does not mutate source prefab")
+end
+assert(second_ticket:release())
+equal(shared_prefab.refs,0,"both shared prefab leases are released")
+print("PASS concurrent projections retain a shared read-only face Prefab with private appearance inputs")

@@ -194,6 +194,14 @@ local function transaction(api, types, limits)
         self.outputs[id] = snap
         return obj
     end
+    function tx:hold_prefab(obj)
+        expect(obj ~= nil, "reference: nil face Prefab")
+        expect(api.retain(obj) == true, "retain: face Prefab failed")
+        self.held[#self.held+1] = obj
+        expect(api.type_name(obj) == types.names.prefab, "reference: expected face Prefab")
+        self:reserve(obj)
+        return obj
+    end
     function tx:new(name) return self:own(api.new_instance(name), name) end
     function tx:array(element, length)
         expect(integer(length, 0, limits.array), "budget: new array")
@@ -331,9 +339,9 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
         local name = "app.cNpcVisualDataBase.cFaceModelInfo"
         expect(face and model._FaceInfo, "npc_face_unavailable: missing hunter face binding")
         capture(model._FaceInfo, name, 3)
-        local appearance, source, prefab, path = face:replacement_hunter_face(options.face_target_id, profile.gender, options.frozen_face)
+        local appearance, source, prefab, path = face:replacement_hunter_face(options.face_target_id, profile.gender, options.frozen_face, options.live_reload)
         if not appearance or not prefab then error("npc_face_unavailable: " .. tostring(source), 0) end
-        tx:own(prefab, N.prefab)
+        tx:hold_prefab(prefab)
         local info = tx:shallow(model._FaceInfo, name)
         tx:write(info, "_Prefab", prefab)
         tx:write(output_model, "_FaceInfo", info)
@@ -350,7 +358,7 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
             or not options.frozen_face and service.female_face_pool
                 and (not matching or matching:customizes_female("npc", options.face_target_id))) then
         local ok, appearance, kind, detail = pcall(face.face_appearance, face, options.face_target_id, true,
-            root._CharacterEditAppearance, false, options.frozen_face)
+            root._CharacterEditAppearance, false, options.frozen_face, options.live_reload)
         if options.frozen_face and (not ok or not appearance) then
             error("npc_face_unavailable: " .. tostring(ok and kind or appearance), 0)
         end
@@ -358,7 +366,7 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
         if ok and appearance and head and head._Prefab then
             local built, prefab, path = pcall(face.female_face_prefab, face, head._Prefab, true)
             if built and prefab then
-                tx:own(prefab, N.prefab)
+                tx:hold_prefab(prefab)
                 local info = tx:shallow(model._FaceInfo, "app.cNpcVisualDataBase.cFaceModelInfo")
                 tx:write(info, "_Prefab", prefab)
                 tx:write(output_model, "_FaceInfo", info)
@@ -366,6 +374,7 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
                 tx.face_prefab, tx.face_path, tx.face_template = prefab, path, kind
             else
                 tx.face_template_error = "female_face_prefab_unavailable"
+                tx.face_template_detail = error_text(built and path or prefab):sub(1,256)
             end
         elseif kind ~= "original_face" and kind ~= "no_eligible_face_source" and kind ~= "face_sources_unsupported" then
             tx.face_template_error = error_text(ok and kind or appearance):sub(1, 256)

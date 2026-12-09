@@ -83,6 +83,14 @@ local api, actor, seen = verify({native_resource=32}, true, "wmp_special_skeleto
 local reused, why = api.apply_outfit(actor, {FbxPath=private}, body, false)
 assert(reused and why == "outfit_skeleton_ready" and seen.sets == 1 and seen.path_queries == 0)
 
+assert(api.skeleton_path(actor) == private and seen.path_queries == 0,
+    "shared reload read the private holder path instead of its resource identity")
+actor.address = 32
+assert(api.skeleton_path(actor) == body and seen.path_queries == 1,
+    "shared reload retained a private path after the resource changed")
+actor.address = 128
+assert(api.skeleton_path(actor) == "BoneSystem/Other.fbxskel" and seen.path_queries == 2)
+
 verify({native_resource=128}, false, "waiting_for_ubs_outfit_skeleton", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, bad_witness=true}, false, "wmp_skeleton_holder_unavailable", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, setter_ignored=true}, false, "wmp_skeleton_readback_mismatch", {sets=1, applied=0, path_queries=0})

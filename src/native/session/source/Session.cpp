@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include "GlobalFrameScope.hpp"
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
 #include "AlmaTemplates.generated.hpp"
 #include "EmbeddedAlma.generated.hpp"
@@ -29,6 +30,7 @@
 #include "PublicationStartup.hpp"
 #include "OfficialPakInventory.generated.hpp"
 #include "PackedFootGeometry.hpp"
+#include "BaselineResources.hpp"
 #include "EarlyArmorCatalog.hpp"
 #include "SharedCatalogRelays.generated.hpp"
 #include "SettlementPrefabs.generated.hpp"
@@ -103,6 +105,7 @@ struct Session {
     std::array<std::unique_ptr<const LegacyStage>, global_templates.size()> staged_legacy;
     std::array<std::unique_ptr<const author_graph::Material>, global_templates.size()> staged_authors;
     std::unique_ptr<publication::ProcessResourcePublisher> publisher;
+    baseline::Resources baselines;
     std::string publication;
     const char* publication_failure = nullptr;
     std::string startup_timing;
@@ -112,6 +115,7 @@ struct Session {
 };
 Session session;
 const REFrameworkPluginFunctions* ref = nullptr;
+const REFrameworkSDKData* sdk = nullptr;
 constexpr size_t max_plan_bytes = 8 * 1024 * 1024;
 constexpr const char* stages[] = {"empty", "selected", "frozen", "active", "failed"
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
@@ -2625,14 +2629,67 @@ int packed_foot_mesh(lua_State* state) {
     return 1;
 }
 
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+int baseline_resource(lua_State* state) {
+    const auto requested = argument(state, 1);
+    if (lua_gettop(state) != 1 || requested.empty()) return error_result(state, "asset_string_required");
+    const auto key = asset_key(std::string(requested));
+    if (key.empty()) return error_result(state, "baseline_unknown_asset");
+    try {
+        wchar_t image[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr, image, MAX_PATH);
+        if (!length || length >= MAX_PATH) return error_result(state, "baseline_game_path_unavailable");
+        const std::filesystem::path executable{std::wstring_view(image, length)};
+        if (_wcsicmp(executable.filename().c_str(), L"MonsterHunterWilds.exe") != 0)
+            return error_result(state, "baseline_game_path_unavailable");
+        std::lock_guard<std::mutex> guard(session.mutex);
+        const auto* item = find_template(key);
+        if (!item) {
+            for (const auto& candidate : global_templates) {
+                if (!candidate.source_visual.empty() && asset_key(std::string(candidate.source_visual)) == key) {
+                    item = &candidate;
+                    break;
+                }
+            }
+        }
+        if (!item) {
+            if (const auto index = session.baselines.source_index(key)) item = &global_templates[*index];
+        }
+        if (!item) return error_result(state, "baseline_unknown_asset");
+        const auto source = item->source_visual.empty() ? item->asset : item->source_visual;
+        const auto result = session.baselines.get(executable.parent_path(),
+            static_cast<size_t>(item - global_templates.data()), source, item->original_visual_digest);
+        if (result.reason) return error_result(state, result.reason);
+        lua_pushlstring(state, result.path.data(), result.path.size());
+        lua_pushlstring(state, source.data(), source.size());
+        return 2;
+    } catch (...) {
+        return error_result(state, "baseline_read_failed");
+    }
+}
+#endif
+
+int with_global_frame(lua_State* state) {
+    if (!sdk || !sdk->functions || !sdk->functions->get_vm_context)
+        return error_result(state, "native_global_frame_sdk_unavailable");
+    static const auto functions = wmp::global_frame::resolve(GetModuleHandleW(nullptr));
+    return wmp::global_frame::call(state, functions,
+        []() -> void* { return sdk->functions->get_vm_context(); },
+        [](std::uint32_t before, std::uint32_t during, std::uint32_t after, int status) {
+            if (ref && ref->log_info)
+                ref->log_info("[WMPStaticSession] Explicit NPC global frame before=%u during=%u after=%u status=%d",
+                              before, during, after, status);
+        });
+}
+
 int open_library(lua_State* state) {
     static const luaL_Reg methods[] = {{"start",start},{"outfit_source",outfit_source},
                                        {"skeleton_installed",skeleton_installed},{"peek",peek},{"inputs",inputs},{"publish",publish},{"materialize",materialize},
-                                       {"material",material},{"finish",finish},
+                                       {"material",material},{"finish",finish},{"with_global_frame",with_global_frame},
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
                                        {"lease_alma",lease_alma},
 #else
-                                       {"activate",activate},{"face",face},{"sha256",hash_bytes},
+                                       {"activate",activate},{"face",face},{"sha256",hash_bytes},{"baseline",baseline_resource},
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},
                                        {"personal_cache_full_version",personal_cache_full_version},{"stage_personal_whole_face",stage_personal_whole_face},
@@ -2708,7 +2765,7 @@ bool uses_game_plugin_directory(const std::filesystem::path& root) {
         && std::filesystem::equivalent(installed.parent_path(), root / L"reframework/plugins", error);
 }
 
-void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkSDKData* sdk) noexcept {
+void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkSDKData* sdk_data) noexcept {
     const auto started = std::chrono::steady_clock::now();
     if (ref->log_info) ref->log_info("WMP_STOCK_REF_EARLY begin");
     const char* status = "deferred";
@@ -2716,9 +2773,9 @@ void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkS
     try {
         if (!uses_game_plugin_directory(root)) {
             reason = "plugin_outside_game_directory";
-        } else if (!wmp::early_static::metadata_available(sdk)) {
+        } else if (!wmp::early_static::metadata_available(sdk_data)) {
             reason = "public_sdk_metadata_unavailable";
-        } else if (wmp::early_static::run(root, sdk, open_library, activate, startup_clock_us, store_startup_timing)) {
+        } else if (wmp::early_static::run(root, sdk_data, open_library, activate, startup_clock_us, store_startup_timing)) {
             status = "published";
             reason = "ok";
         }
@@ -2742,6 +2799,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         !init->functions->lock_lua || !init->functions->unlock_lua || !init->functions->on_lua_state_created)
         return false;
     ref = init->functions;
+    sdk = init->sdk;
     if (ref->on_lua_state_created(state_created)) {
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
         // Native plug-in initialization precedes autorun, including SKS scans.
@@ -2760,5 +2818,6 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         return true;
     }
     ref = nullptr;
+    sdk = nullptr;
     return false;
 }

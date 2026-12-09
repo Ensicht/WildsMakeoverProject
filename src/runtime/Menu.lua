@@ -17,7 +17,7 @@ local labels = {
         hunters = "联机猎人", npc = "NPC", random = "启用随机", chest = "优先匹配胸甲",
         female = "联机男猎人使用女性外观", face_sources = "捏脸数据来源",
         female_face_pool = "女性联机猎人与女性 NPC 也使用自选捏脸",
-        female_face_pool_hint = "仅用于 WMP 接管的外观。联机猎人与动态 NPC 重载后生效，静态 NPC 重启游戏后生效。",
+        female_face_pool_hint = "仅用于 WMP 接管的外观。当前场景 NPC 即时应用；联机猎人重载后生效。",
         wyverian = "龙人替换", experimental = "使用测试性的龙人替换，使龙人类 NPC 也能使用玩家外观",
         small = "小体型龙人替换", random_settings = "随机设置", mode = "随机模式",
         session = "本次启动固定", encounter = "每次相遇随机", fixed = "固定替换设置",
@@ -34,7 +34,7 @@ local labels = {
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
-        npc_mode_hint = "（静态方案卡顿更少；动态方案无需重启就能切换外观，可用于调试）",
+        npc_mode_hint = "（两种模式均可即时应用当前场景 NPC 的套装和脸源；模式切换需重启游戏）",
         small_foot_pose_hint = "（下次启动游戏时生效）",
         npc_saved_static = "已保存，NPC 重启游戏后生效", npc_saved_dynamic = "已保存，NPC 重载后生效",
         hunter_saved = "已保存，联机猎人重载后生效",
@@ -48,6 +48,9 @@ local labels = {
         mode_saved = "已保存，下次启动游戏时将读取 NPC 替换模式",
         saved = "已保存，等待角色下次加载", restart_saved = "已保存，下次启动游戏时生效",
         applied = "已应用", failed = "操作未完成", reported = "报告已写出",
+        reload_queued = "已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",
+        static_live = "静态方案（含即时覆盖）", static_live_count = "即时覆盖目标：%d 个 NPC",
+        reload_counts = "即时应用：排队 %d · 请求已接受 %d · 骨骼/显隐处理 %d · 已完成 %d · 失败 %d · 延后 %d · 未加载 %d",
         outfits_refreshed = "套装列表已刷新，下次重载角色时应用", rule_settings_saved = "设置已更新，下次重载角色时生效",
         weights_saved = "随机权重已保存，下次重载角色时生效",
         rules_saved = "规则已保存，下次重载角色时生效", rules_removed = "规则已移除，下次重载角色时生效",
@@ -80,7 +83,7 @@ local labels = {
         hunters = "Remote Hunters", npc = "NPCs", random = "Random outfits", chest = "Prioritize chest armor",
         female = "Use female appearances for male hunters", face_sources = "Face data sources",
         female_face_pool = "Use selected faces for female remote hunters and NPCs",
-        female_face_pool_hint = "Applies to appearances managed by WMP. Remote hunters and dynamic NPCs update on reload. Static NPCs update on game restart.",
+        female_face_pool_hint = "Current-scene NPCs update immediately. Remote hunters update on reload. Applies to WMP-managed appearances.",
         wyverian = "Wyverian replacements", experimental = "Experimental player appearances for Wyverian NPCs",
         small = "Small Wyverian replacements", random_settings = "Random Settings", mode = "Random mode",
         session = "Fixed for this session", encounter = "Random each encounter", fixed = "Fixed Replacements",
@@ -97,7 +100,7 @@ local labels = {
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
-        npc_mode_hint = "(Static reduces stutter. Dynamic changes outfits without a restart and is useful for debugging.)",
+        npc_mode_hint = "(Both modes update outfits and faces for current-scene NPCs. Changing modes requires a game restart.)",
         small_foot_pose_hint = "(Applies on next game launch)",
         npc_saved_static = "Saved. NPCs update on game restart.", npc_saved_dynamic = "Saved. NPCs update on character reload.",
         hunter_saved = "Saved. Remote hunters update on character reload.",
@@ -111,6 +114,9 @@ local labels = {
         mode_current = "Saved. Keeping the current NPC mode.", mode_saved = "Saved. NPC mode will be read on game start.",
         saved = "Saved for the next character load", restart_saved = "Saved for the next game launch",
         applied = "Applied", failed = "Action incomplete", reported = "Report written",
+        reload_queued = "Saved. Current-scene NPC updates queued; remote hunters update on reload.",
+        static_live = "Static with live overrides", static_live_count = "Live overrides: %d NPCs",
+        reload_counts = "Live update: queued %d · accepted %d · finishing %d · complete %d · failed %d · deferred %d · not loaded %d",
         outfits_refreshed = "Outfit list refreshed. Used on the next character load.",
         rule_settings_saved = "Settings updated. Applies the next time the character loads.",
         weights_saved = "Random weight saved. Applies the next time the character loads.",
@@ -170,9 +176,10 @@ local appearance_saves = { rules_saved=true, rule_settings_saved=true, rules_rem
 function Menu:result(ok, reason, message, effect)
     if ok and reason == "unchanged" then return true, reason end
     if type(message) == "table" then effect, message = message, nil end
-    self.message = ok and (message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
+    self.message = ok and (reason == "reload_queued" and "reload_queued" or message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
         or reason == "next_game_start" and "restart_saved" or "saved")) or "failed"
-    if ok and reason ~= "immediate" and reason ~= "reported" and (not message or appearance_saves[message]) then
+    if ok and reason ~= "reload_queued" and reason ~= "immediate" and reason ~= "reported"
+        and (not message or appearance_saves[message]) then
         local mode = self.active_npc_mode or self.npc_mode
         local scope = effect or appearance_saves[message] and {npc=true, hunter=true}
         if scope and scope.npc then
@@ -198,7 +205,7 @@ function Menu:feedback(imgui, t, inline)
     local color
     if self.error then
         message = message .. " · " .. tostring(self.error)
-    elseif self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
+    elseif self.message == "reload_queued" or self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
         or self.message == "mode_current" or self.message == "mode_saved" or self.message == "restart_saved"
         or self.message == "npc_saved_static" or self.message == "npc_saved_dynamic" or self.message == "hunter_saved" then
         color = 0xff46a2ff
@@ -599,6 +606,21 @@ local function header_field(imgui, label)
     imgui.text(label)
 end
 
+local function live_status(main)
+    local report = main.live_reload and main.live_reload:report()
+    if not report then return nil,0 end
+    local counts = {queued=0,accepted=0,finishing=0,applied=0,failed=0,deferred=0,not_loaded=0}
+    local current, overrides = false,0
+    for _, row in pairs(report.instances or {}) do
+        if row.revision == report.revision then
+            local status = row.status == "scene_changed" and "deferred" or row.status
+            if counts[status] ~= nil then counts[status],current=counts[status]+1,true end
+        end
+    end
+    for _ in pairs(report.static_overrides or {}) do overrides=overrides+1 end
+    return current and counts or nil,overrides
+end
+
 function Menu:header(imgui, main, t)
     self:checkbox(imgui, main, t, "general", "enabled", "master")
     header_field(imgui, t.version:format(main.VERSION or ""))
@@ -607,9 +629,11 @@ function Menu:header(imgui, main, t)
     -- The header needs only the current stage and reason, even with hundreds of leased files.
     local assembly = static and main.assembly or nil
     self.assembly_status = assembly
+    local live, overrides = live_status(main)
     local status = t.ready
     if not App.settings_view(main).general.enabled then status = t.paused
     elseif main.last_error then status = t.failed
+    elseif static and overrides > 0 then status = t.static_live
     elseif assembly and (assembly.fallback_instances or 0) > 0 then status = t.static_compensation
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
         status = t.static_original
@@ -620,6 +644,10 @@ function Menu:header(imgui, main, t)
     end
     header_field(imgui, status)
     self:feedback(imgui, t, true)
+    if static and overrides > 0 then Text.wrap(imgui,t.static_live_count:format(overrides)) end
+    if live then
+        Text.wrap(imgui,t.reload_counts:format(live.queued,live.accepted,live.finishing,live.applied,live.failed,live.deferred,live.not_loaded))
+    end
     if assembly and assembly.saved_outfits_deferred then
         local message = t[assembly.reason]
         if assembly.reason == "saved_outfits_restart_required" then

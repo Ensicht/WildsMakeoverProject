@@ -1,0 +1,111 @@
+local Identity = require("WildsMakeoverProject.NpcIdentity")
+local Changes = require("WildsMakeoverProject.NpcReloadChanges")
+local Reload = {}
+Reload.__index = Reload
+
+function Reload.new(options)
+    return setmetatable({driver=options.driver, reader=options.reader, now=options.now,
+        ready=options.ready, complete=assert(options.complete,"NPC backend completion required"),
+        wake=options.wake, overrides={}, jobs={}, rows={}, revision=0}, Reload)
+end
+
+function Reload:owns(id)
+    return self.overrides[Identity.rule_id(id)] ~= nil
+end
+
+function Reload:outfit_changed(id)
+    local value = self.overrides[Identity.rule_id(id)]
+    return value and value.outfit == true
+end
+
+function Reload:configure(change)
+    if not change.outfits and not change.faces then return false end
+    self.revision = self.revision + 1
+    local targets = {}
+    for _, id in ipairs(self.reader.ordered_ids) do
+        if Changes.affected(change.outfits,id) or Changes.affected(change.faces,id) then
+            local canonical = Identity.rule_id(id)
+            local state = self.overrides[canonical] or {}
+            self.overrides[canonical] = state
+            state.outfit = state.outfit or Changes.affected(change.outfits,id)
+            state.face = state.face or Changes.affected(change.faces,id)
+            if Changes.affected(change.outfits,id) then targets[canonical] = true end
+            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15}
+            self.rows[id] = {status="queued", revision=self.revision}
+        end
+    end
+    if next(targets) then self.driver.service.policy:invalidate_npcs(targets) end
+    if self.wake then self.wake() end
+    return true
+end
+
+function Reload:scene()
+    -- Overrides survive a scene transition; native inputs must keep using the
+    -- edited rules. Only requests for the departing instances are cancelled.
+    for id, job in pairs(self.jobs) do
+        self.rows[id] = {status="scene_changed", revision=job.revision}
+    end
+    self.jobs = {}
+end
+
+local function step(self, id, job)
+    local now = self.now()
+    if now < job.due then return end
+    if now >= job.deadline then return "deferred", job.reason or "reload_timed_out" end
+    local ready = self.ready()
+    if self.jobs[id] ~= job then return end
+    if not ready then job.reason,job.due="scene_loading",now+0.1; return end
+    local ok, token, reason
+    if job.token then
+        ok, reason = self.driver.native:reload_status(id,job.token)
+        if self.jobs[id] ~= job then return end
+        if ok then
+            job.model_ready = true
+            local status, detail = self.complete(Identity.rule_id(id),job.token,job.revision,job.backend_started == true)
+            if self.jobs[id] ~= job then return end
+            if status == "ready" then return "applied" end
+            if status == "failed" then return "failed",detail end
+            if status ~= "pending" and status ~= "retry" then return "failed","invalid_backend_completion" end
+            if status == "pending" then job.backend_started = true end
+            job.reason,job.due=detail,now+0.1
+            self.rows[id] = {status="finishing", reason=detail, revision=job.revision, model_ready=true}
+            return
+        end
+    else
+        ok, token, reason = self.driver:reload(id)
+        if self.jobs[id] ~= job then return end
+        if ok then
+            job.token,job.due=token,now+0.05
+            self.rows[id] = {status="accepted", revision=job.revision}
+            return
+        end
+    end
+    job.reason,job.due=reason,now+0.1
+    if reason == "npc_not_loaded" then return "not_loaded" end
+    if reason == "reload_owner_changed" then return "deferred",reason end
+    if reason and not reason:find("pending",1,true) and reason ~= "npc_busy" then return "failed",reason end
+end
+
+function Reload:work()
+    local now = self.now()
+    for id, job in pairs(self.jobs) do
+        if now >= job.due then
+            local called, status, reason = pcall(step,self,id,job)
+            if not called then status,reason="failed",tostring(status) end
+            -- A newer menu commit can supersede a request inside an SDK call.
+            if self.jobs[id] == job and status then
+                self.rows[id] = {status=status, reason=reason, revision=job.revision, model_ready=job.model_ready}
+                self.jobs[id] = nil
+            end
+            break
+        end
+    end
+    return next(self.jobs) ~= nil
+end
+
+function Reload:report()
+    return {revision=self.revision, pending=next(self.jobs)~=nil, instances=self.rows,
+        static_overrides=self.driver.assembly and self.driver.assembly.mode=="static" and self.overrides or nil}
+end
+
+return Reload

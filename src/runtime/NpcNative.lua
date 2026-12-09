@@ -67,15 +67,152 @@ local function native_npc_id(owner, reader)
     if ok then return id end
 end
 
-function Native.new(sdk, api, reader, binding, size, appearance_source)
+function Native.new(sdk, api, reader, binding, size, appearance_source, with_global_frame)
     local self = setmetatable({ sdk = sdk, api = api, reader = reader, binding = binding,
-        size = size, appearance_source = appearance_source,
+        size = size, appearance_source = appearance_source, with_global_frame = with_global_frame,
         components = {}, cores = {}, size_pending = {}, generation = 0 }, Native)
     for _, name in ipairs({ "app.NpcCharacterCore", "app.NpcPackageHolder", "app.NpcVisualCreator", "app.EventModelSetupper",
-        "via.motion.Motion", "app.MeshSetting" }) do
+        "via.motion.Motion", "app.MeshSetting", "via.render.Mesh" }) do
         self.components[name] = assert(sdk.typeof(name), "NPC component type unavailable: " .. name)
     end
     return self
+end
+
+function Native:reload_target(id)
+    local info = self.reader:resolve(id)
+    if not info or info:call("get_CharacterValid") ~= true then return nil, "npc_not_loaded" end
+    local access = info:call("get_NpcAccessor")
+    local entity = access and access:call("get_NpcEntity")
+    local owner = entity and entity:call("get_VisualController")
+    local root = owner and owner:get_field("_Owner")
+    local source = owner and owner:get_field("_VisualSetting")
+    if not root or root:call("get_Valid") ~= true or not source or owner:get_field("_IsDestroy") == true then
+        return nil, "npc_not_loaded"
+    end
+    if owner:call("isBodyReady()") ~= true or owner:call("get_IsEnd()") ~= true then return nil, "npc_busy" end
+    return {entity=entity, owner=owner, source=source, actor=self.api.identity(root), access=access}
+end
+
+function Native:reload_source_uri(info)
+    if not info.input_event or not self:valid(info)
+        or not self:same(info.owner:get_field("_VisualSetting"),info.source) then
+        return nil,"baseline_source_changed"
+    end
+    local access = info.owner:get_field("_Access")
+    if not access then return nil,"baseline_source_pending" end
+    local entity = access:call("get_NpcEntity")
+    if not entity or not self:same(entity:call("get_VisualController"),info.owner) then
+        return nil,"baseline_source_changed"
+    end
+    local holder = access:call("get_ParamHolder")
+    local candidate = holder and holder:call("get_UsedVisualSetting")
+    local uri = candidate and read_uri(candidate)
+    if not uri or uri == "" then return nil,"baseline_source_pending" end
+    -- A main-VM reset can leave a URI-less private input on this controller.
+    -- Use its actual native selector as an entrance, never as the baseline root.
+    if not self:same(info.owner:get_field("_Access"),access)
+        or not self:same(access:call("get_NpcEntity"),entity)
+        or not self:same(entity:call("get_VisualController"),info.owner)
+        or not self:same(access:call("get_ParamHolder"),holder)
+        or not self:same(holder:call("get_UsedVisualSetting"),candidate)
+        or not self:same(info.owner:get_field("_VisualSetting"),info.source) or not self:valid(info) then
+        return nil,"baseline_source_changed"
+    end
+    return uri
+end
+
+function Native:request_reload(target, replacement, owned_input, is_accepted)
+    if type(self.with_global_frame) ~= "function" then error("native_global_frame_unavailable",0) end
+    local character, controller, appearance, unapplicable, root, cleared, held
+    local function rollback_appearance()
+        if cleared and self:same(target.owner:get_field("_Owner"),root)
+            and self:same(character:call("get_CharaMakeController"),controller)
+            and controller:get_field("_Appearance") == nil then
+            controller:set_field("_Appearance",appearance)
+            assert(self:same(controller:get_field("_Appearance"),appearance),"NPC appearance rollback failed")
+            if controller:get_field("IsUnapplicable") == true then
+                controller:set_field("IsUnapplicable",unapplicable)
+            end
+        end
+    end
+    local function finish_appearance(accepted)
+        if not held then return end
+        if not accepted then rollback_appearance() end
+        assert(self.api.release(appearance)==true,"NPC appearance snapshot release failed")
+        held=false
+    end
+    -- The entity reselects UsedVisualSetting, requests the controller rebuild,
+    -- and reactivates its ordered mini-component in the native update container.
+    local called, ok, reason = pcall(self.with_global_frame,function()
+        local submitted, failure=pcall(function()
+            if replacement and owned_input and self:same(owned_input,target.source)
+                and target.source:get_field("_CharacterEditAppearance") ~= nil
+                and replacement:get_field("_CharacterEditAppearance") == nil then
+                assert(type(is_accepted)=="function","NPC appearance acceptance unavailable")
+                root=target.owner:get_field("_Owner")
+                assert(self:same(target.owner:get_field("_VisualSetting"),target.source)
+                    and self.api.identity(root)==target.actor,"NPC appearance owner changed")
+                character=target.access and target.access:call("get_Character")
+                assert(character and self:same(character:call("get_GameObject"),root),"NPC appearance character changed")
+                controller=assert(character:call("get_CharaMakeController"),"NPC appearance controller unavailable")
+                appearance=controller:get_field("_Appearance")
+                if appearance then
+                    unapplicable=controller:get_field("IsUnapplicable")
+                    assert(type(unapplicable)=="boolean","NPC appearance apply flag unavailable")
+                    assert(self.api.retain(appearance)==true,"NPC appearance snapshot retain failed")
+                    held=true
+                    cleared=true
+                    -- setAppearance(nil) retains this copied appearance; the head
+                    -- joints callback can still apply its player editing parts.
+                    -- REF's typed reference setter retains/exchanges/releases.
+                    controller:set_field("_Appearance",nil)
+                    controller:set_field("IsUnapplicable",true)
+                    assert(controller:get_field("_Appearance")==nil
+                        and controller:get_field("IsUnapplicable")==true,"NPC appearance clear failed")
+                end
+            end
+            target.entity:call("requestVisualRecreate(System.Boolean, System.Boolean)", true, false)
+        end)
+        finish_appearance(submitted and (not cleared or is_accepted()==true))
+        if not submitted then error(failure,0) end
+        return true
+    end)
+    if not called or ok ~= true then
+        finish_appearance(false)
+        error(not called and ok or reason or "native_global_frame_not_accepted",0)
+    end
+end
+
+function Native:reload_status(id, token)
+    local target, reason = self:reload_target(id)
+    if not target then return false, reason == "npc_busy" and "model_pending" or reason end
+    if self:key(target.owner) ~= token.owner or target.actor ~= token.actor
+        or self.api.identity(target.source) ~= token.input then return false, "reload_owner_changed" end
+    if token.outfit then
+        local equip = target.owner:get_field("_HunterEquipCreator")
+        local creators = equip and equip:get_field("_ArmorCreator")
+        if not creators then return false, "armor_pending" end
+        for i=0,4 do
+            local creator = i < creators:get_size() and creators:get_element(i)
+            if not creator or creator:call("get_IsReady()") ~= true then return false, "armor_pending" end
+            local object = creator:get_field("_Object")
+            local mesh = object and self:component(object,"via.render.Mesh")
+            if not mesh or mesh:call("get_MeshReady()") ~= true or mesh:call("get_MaterialReady()") ~= true then
+                return false, "mesh_pending"
+            end
+        end
+    end
+    if target.source:get_field("_CharacterEditAppearance") then
+        local character = target.access and target.access:call("get_Character")
+        local root = character and character:call("get_GameObject")
+        local chara = root and self.api.identity(root) == target.actor and character:call("get_CharaMakeController")
+        -- Body meshes can be ready while editing parts are still being built.
+        -- The native finish getter short-circuits for an unapplicable source.
+        if not chara or chara:get_field("IsUnapplicable") ~= false or chara:call("isFinishPartsSetup()") ~= true then
+            return false,"head_parts_pending"
+        end
+    end
+    return true
 end
 
 function Native:wrap_hunter_face(appearance)
@@ -85,7 +222,7 @@ function Native:wrap_hunter_face(appearance)
     return wrapper
 end
 
-function Native:face_appearance(npc_id, same_gender, recipient, required, frozen)
+function Native:face_appearance(npc_id, same_gender, recipient, required, frozen, live)
     local service = self.appearance_source
     if frozen then
         if not frozen.customize then return nil, "original_face" end
@@ -115,6 +252,7 @@ function Native:face_appearance(npc_id, same_gender, recipient, required, frozen
         -- Copy once from the live source into this projection's private USER.
         -- The selection is committed only after the wrapper is usable.
         local appearance, source, detail = service:female_source(npc_id, false, appearance_userdata, same_gender == true)
+        if live and source == "face_sources_pending" then return nil, source, detail end
         if appearance or not required then return appearance, source, detail end
         local donor, reason = self:builtin_hunter_appearance(1)
         if not donor then return nil, reason, detail end
@@ -137,22 +275,35 @@ function Native:hunter_face_prefab(gender)
     if not self.hunter_faces then self.hunter_faces = {} end
     local template = self.hunter_faces[gender]
     if not template then
-        -- Borrow the game's prefab definition once. The appearance values come
-        -- separately from WMP's selected or built-in CharaEdit data.
-        local resource = assert(self.sdk.create_userdata("app.user_data.NpcVisualSetting", hunter_face_references[gender]),
-            "hunter face reference unavailable")
-        local model = assert(resource:get_field("_ModelData"))
-        local info = assert(model:get_field("_FaceInfo"))
-        local stock = assert(info:get_field("_Prefab"))
-        assert(resource:get_field("_Gender") == gender and stock:call("get_Path") == expected,
-            "unexpected native hunter face reference")
-        template = {resource=resource, prefab=stock}
+        -- CreateUserData may return before its fields are deserialized. Keep
+        -- this resource root alive and retry it instead of starting a new load.
+        local resource = self.sdk.create_userdata("app.user_data.NpcVisualSetting", hunter_face_references[gender])
+        if not resource then return nil,"hunter_face_reference_pending" end
+        resource:add_ref()
+        template = {resource=resource}
         self.hunter_faces[gender] = template
     end
-    local prefab = assert(template.prefab:call("duplicate()"), "hunter face Prefab copy failed")
-    assert(not self:same(prefab, template.prefab) and prefab:call("get_Path") == expected,
-        "invalid hunter face Prefab copy")
-    return prefab, expected
+    local resource = template.resource
+    local actual_gender = resource:get_field("_Gender")
+    if actual_gender == nil or actual_gender == -1 then return nil,"hunter_face_reference_pending" end
+    if actual_gender ~= gender then return nil,"hunter_face_reference_mismatch" end
+    local model = resource:get_field("_ModelData")
+    local info = model and model:get_field("_FaceInfo")
+    if not info then return nil,"hunter_face_reference_pending" end
+    local stock = info:get_field("_Prefab")
+    if not stock then return nil,"hunter_face_prefab_pending" end
+    local path = stock:call("get_Path")
+    if path ~= nil and path ~= "" and path ~= expected then return nil,"hunter_face_prefab_mismatch" end
+    if path == expected and not template.standby then
+        stock:call("set_Standby(System.Boolean)",true)
+        template.standby = true
+    end
+    if stock:call("get_Ready") ~= true then return nil,"hunter_face_prefab_pending" end
+    if path ~= expected then return nil,"hunter_face_prefab_mismatch" end
+    template.prefab = stock
+    -- Native BaseCreator duplicates this definition while setting up its own
+    -- instance. Keep the USER-owned definition shared and read-only in Lua.
+    return stock,expected
 end
 
 function Native:female_face_prefab(prefab, replace_independent)
@@ -171,10 +322,10 @@ function Native:builtin_hunter_appearance(gender)
     return donor
 end
 
-function Native:replacement_hunter_face(npc_id, gender, frozen)
+function Native:replacement_hunter_face(npc_id, gender, frozen, live)
     local appearance, source
     if gender == 1 then
-        appearance, source = self:face_appearance(npc_id, false, nil, true, frozen)
+        appearance, source = self:face_appearance(npc_id, false, nil, true, frozen, live)
     else
         -- 使用与静态发布相同的内置 01 号数据，每次装配独立创建。
         local donor, reason = self:builtin_hunter_appearance(0)
@@ -184,6 +335,7 @@ function Native:replacement_hunter_face(npc_id, gender, frozen)
     end
     if not appearance then return nil, source end
     local prefab, path = self:hunter_face_prefab(gender)
+    if not prefab then return nil,path end
     return appearance, source, prefab, path
 end
 
@@ -511,6 +663,14 @@ function Native:human_size_plan(info, source, origin)
     if not self.size or info.family ~= "human" then return nil end
     local category = source:get_field("_ParamPackOwCategory")
     if not sized_humans[category] then return nil end
+    if info.live_reload and info.input_event and self:valid(info) then
+        -- The explicit operation has the current controller and the verified
+        -- original USER; it does not need another package creation event.
+        local plan, reason = self.size:plan(source,self.api)
+        if not plan then return nil, reason end
+        info.human_size_plan = size_snapshot(plan)
+        return plan
+    end
     local accepted, pending = self.cores[info.life_key], self.size_pending[info.life_key]
     local event_input = info.route == "event"
     if event_input then

@@ -47,3 +47,19 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 `lua54 tests/private_skeleton_startup.lua` 在没有 autorun 模块搜索路径的隔离环境中执行完整骨骼入口，核对 BoneSystem 独立 VM 的依赖加载。游戏 SDK 和回调注册由测试替身提供，不代表真实游戏中的骨骼验收。
 
 `lua54 tests/avm_catalog.lua` 核对 AVM 原版材质名不改变同套五部件编号，覆盖早期静态 Catalog、运行时 Catalog、冻结计划，以及已保存搭配的明确混搭。
+
+在项目根目录运行 `lua54 tests/early_static_startup.lua`，核对提前静态准备、已发布会话复用及两版隔离环境中的实际模块加载。`lua54 tests/ubs_private_skeleton.lua` 核对 UBS 私有骨架的底层资源身份，以及共享就绪检查和即时换装收尾使用的读取接口。
+
+## NPC 即时应用回归
+
+`lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对两版中英文反馈。`tests/static_compensation.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。
+
+`lua54 tests/npc_baseline_loading.lua` 核对异步原始 USER 的单次创建与持有。`lua54 tests/npc_face_prefab_loading.lua` 核对脸部模板的 Standby、Ready 与引用持有；共享 Prefab 的并存和退役由 `tests/static_compensation.lua` 覆盖。`lua54 tests/npc_live_native.lua` 核对原生重建适配器及体格消费者，并复现恢复无捏脸输入时旧角色编辑控制器继续生成头部部件的时序与提交失败回滚。 同时核对主 Lua 重载后无 URI 输入的实际来源恢复，以及身体就绪、头部仍生成时的完成屏障。
+
+`tests/native_baseline.cpp` 使用真实游戏 PAK 读取纳塔、阿尔玛的原始 USER，并在独立测试目录核对私有资源租约、取消后私有路径的来源反查与 Lua 重载后的重复复用；不修改游戏目录。使用与 Session 相同的 MSVC、SDK 和 Zstandard 输入编译，运行参数依次为游戏根目录、尚不存在的绝对测试目录。游戏验收需在同一场景切换套装和捏脸，核对实际 VisualSetting、五部件与渲染 Mesh，并区分请求接受与装配完成。
+
+`tests/native_global_frame.cpp` 核对同步原生作用域的正常返回、错误传播、嵌套与当前线程上下文，并覆盖 Prefab 临时引用降到零后再交给 Creator 的生命周期。测试程序参数为游戏 EXE 的绝对路径，以只读映射验证解析入口。游戏日志中的请求前、作用域内与返回后计数用于核对真实调用边界，不能用离线结果替代实例验收。
+
+`lua54 tests/npc_skeleton_reload.lua` 在完整私有骨骼入口中复现同一 NPC 根对象命中旧缓存后换装，核对定向刷新、原装骨架独立持有、取消恢复、构造完成回读及玩家隔离。`tests/private_skeleton_startup.lua` 同时核对 BoneSystem、UBS 和无骨骼前置时的跨 VM 收尾协议。游戏验收还需检查实际骨架路径、关节构造和头发显隐。
+
+`lua54 tests/npc_visibility_late_head.lua` 运行实际显隐适配器、事件路由与材质策略，核对晚登记的头发和眉毛、晚就绪材质、当前脸部归属及本角色显隐队列完成；保留原注册子物和 UBS 独立头发契约。

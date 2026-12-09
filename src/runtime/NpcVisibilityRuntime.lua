@@ -86,11 +86,9 @@ function Runtime.new(options)
             { event = "region_registered", method = method("app.CharacterEditRegion", "register()", {}, "System.Void") },
             { event = "accessory_started", method = method("app.NpcAccessoryBase", "doStart()", {}, "System.Void") },
         }
-        if options.detached_hair then
-            local has_register, register = pcall(method, ROOT, "register(app.CharacterEditRegion)", { REGION }, "System.Boolean")
-            if has_register then
-                self.methods[#self.methods + 1] = { event = "hair_root_registered", method = register, optional = true }
-            end
+        local has_register, register = pcall(method, ROOT, "register(app.CharacterEditRegion)", { REGION }, "System.Boolean")
+        if has_register then
+            self.methods[#self.methods + 1] = { event = "hair_root_registered", method = register, optional = true }
         end
         self.go_valid = method("via.GameObject", "get_Valid()", {}, "System.Boolean")
         self.component_valid = method("via.Component", "get_Valid()", {}, "System.Boolean")
@@ -201,9 +199,9 @@ end
 function Runtime:_run(record, event, now, source_id)
     local scheduled = self.armor_queue[record] or self.deferred_queue[record]
     local serial = record.event_serial
-    record.queued, self.busy = nil, true
+    record.queued, self.busy, self.processing = nil, true, record
     local ok, complete = pcall(self._process, self, record, event, source_id)
-    self.busy = false
+    self.busy, self.processing = false, nil
     if not ok then self:_error("event", complete, record) end
     if record.active and not record.forward_stopped and record.generation == self.generation
         and not record.entry.disposed then
@@ -313,11 +311,11 @@ function Runtime:_index_owner(record)
         end
     end
     for _, field in ipairs(self.owner_creators) do creator(field:get_data(entry.info.owner)) end
-    if self.adapter.detached_hair and entry.hide_native_hair == true then
-        local root, hair = self.adapter:registered_hair(entry.info.object)
+    if entry.hide_native_hair == true then
+        local root, parts = self.adapter:registered_head_parts(entry.info.object)
         if root then
             if self.hair_registration_hook then index.hair_root = tonumber(self.api.identity(root), 16) end
-            object(hair)
+            for _, part in ipairs(parts or {}) do object(part) end
         end
     end
     local attaches = self.owner_attaches:get_data(entry.info.owner)
@@ -594,6 +592,22 @@ function Runtime:accepted(entry)
         self.forward_count = self.forward_count + 1
     end
     return self:_event(record, "created")
+end
+
+function Runtime:reload_status(token)
+    if self.closed then return nil, "visibility_unavailable" end
+    local record = self.owners[token.actor]
+    if not record or not record.active or record.forward_stopped or record.entry.disposed then
+        return nil, "visibility_owner_missing"
+    end
+    if record.generation ~= self.generation or record.key ~= token.owner
+        or self.api.identity(record.entry.replacement) ~= token.input then
+        return nil, "visibility_owner_changed"
+    end
+    if record.state == "rejected" then return nil, "visibility_rejected" end
+    if record.pending or record.queued or self.armor_queue[record] or self.deferred_queue[record]
+        or self.processing == record then return false, "visibility_pending" end
+    return true
 end
 
 function Runtime:capture(event, pointer, region_pointer)

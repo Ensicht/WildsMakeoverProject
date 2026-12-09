@@ -1,0 +1,368 @@
+-- Run from the repository root: lua54 tests/npc_skeleton_reload.lua
+local native_loadfile = loadfile
+local function fixture(options)
+    options = options or {}
+    local next_address, now, depth = 0x1000, 0, 0
+    local calls = { stages = 0, resources = 0, restore = 0, joints = 0, unsafe_paths = 0, backend_paths = 0 }
+    local hooks, callbacks, actors = {}, {}, {}
+    local function object(fields, methods)
+        next_address = next_address + 0x10
+        local value = { fields = fields or {}, methods = methods or {}, address = next_address, refs = 0 }
+        function value:get_address() return self.address end
+        function value:get_field(name) return self.fields[name] end
+        function value:add_ref() self.refs = self.refs + 1 end
+        function value:call(name, ...)
+            if name == "get_address" then return self.address end
+            local method = self.methods[name]
+            if method then return method(self, ...) end
+            error("method unavailable: " .. name)
+        end
+        function value:get_type_definition()
+            return { get_full_name = function() return self.type_name or "via.GameObject" end }
+        end
+        return value
+    end
+    local function holder(path)
+        return object({ path = path }, { get_ResourcePath = function(self)
+            if options.backend_resource_path and self.fields.path:match("^BoneSystem/") then
+                calls.unsafe_paths = calls.unsafe_paths + 1
+                error("private holder path is not stable after assignment")
+            end
+            return self.fields.path
+        end })
+    end
+    local function actor(id, fixed)
+        local original = holder("Art/Native/" .. id .. ".fbxskel")
+        local motion = object({ ready = true, epoch = 1, count = 236 }, {
+            get_JointsConstructed = function(self) return self.fields.ready end,
+            get_SkeletonConstructCount = function(self) return self.fields.epoch end,
+            get_JointCount = function(self) return self.fields.count end,
+        })
+        local skeleton = object({ holder = original }, {
+            get_SkeletonResourceHandle = function(self) return self.fields.holder end,
+            set_SkeletonResourceHandle = function(self, value)
+                assert(depth > 0, "restore escaped native global frame")
+                calls.restore = calls.restore + 1
+                self.fields.holder = value
+            end,
+            applyCustomJoint = function()
+                assert(depth > 0, "applyCustomJoint escaped native global frame")
+                calls.joints = calls.joints + 1
+                if not options.restore_pending then
+                    motion.fields.epoch, motion.fields.count = motion.fields.epoch + 1, 236
+                end
+            end,
+        })
+        local chest = object({ name = "native_chest" }, { get_Name = function(self) return self.fields.name end })
+        local root = object({ name = id }, { get_Name = function(self) return self.fields.name end })
+        local character = object({ _NpcID = id }, {
+            get_GameObject = function() return root end,
+            getParts = function() return chest end,
+        })
+        -- Alma's real root carries HunterCharacter, not NpcCharacter. The NPC
+        -- identity still comes from NpcManager -> NpcAccessor.
+        character.type_name = fixed == 1 and "app.HunterCharacter" or "app.NpcCharacter"
+        root.methods["getComponent(System.Type)"] = function(_, name)
+            return ({ ["via.motion.Motion"] = motion, ["via.motion.CustomSkeleton"] = skeleton,
+                [character.type_name] = character })[name]
+        end
+        local input = object()
+        local controller = object({ _Owner = root, _VisualSetting = input, _IsDestroy = false })
+        local entity = object({}, { get_VisualController = function() return controller end })
+        local accessor = object({ character = character }, {
+            get_NpcEntity = function() return entity end,
+            get_Character = function(self) return self.fields.character end,
+        })
+        local info = object({}, {
+            get_CharacterValid = function() return true end, get_NpcAccessor = function() return accessor end,
+        })
+        local result = { root = root, character = character, chest = chest, motion = motion,
+            skeleton = skeleton, original = original, original_path = original.fields.path,
+            controller = controller, input = input, info = info, accessor = accessor, id = id }
+        actors[fixed] = result
+        return result
+    end
+    local alma, nata = actor("NPC102_00_001", 1), actor("NPC101_00_003", 2)
+    local manager = object({}, { ["findNpcInfo_NpcId(app.NpcDef.ID_Fixed)"] = function(_, id)
+        return actors[id] and actors[id].info
+    end })
+    local env = setmetatable({}, { __index = _G })
+    env._G = env
+    env.os = { clock = function() return now end, date = os.date }
+    env.Vector3f = { new = function(x,y,z) return {x=x,y=y,z=z} end }
+    env.package = { loadlib = function() return nil end }
+    env.WMPStaticSession = { with_global_frame = function(callback)
+        if options.reject_scope then return nil, "test_scope_rejected" end
+        depth = depth + 1
+        local result = table.pack(pcall(callback))
+        depth = depth - 1
+        if not result[1] then error(result[2], 0) end
+        return table.unpack(result, 2, result.n)
+    end }
+    if options.no_scope then env.WMPStaticSession = nil end
+    env.sdk = {
+        find_type_definition = function(name)
+            if name == "app.NpcCharacter" then return { get_method = function(_, method) return method end } end
+        end,
+        typeof = function(name) return name end,
+        get_native_singleton = function() end,
+        get_managed_singleton = function(name) if name == "app.NpcManager" then return manager end end,
+        hook = function(method, pre) hooks[method] = pre end,
+        to_managed_object = function(value) return value end,
+        is_managed_object = function(value) return value ~= nil end,
+        create_resource = function(kind, path)
+            assert(depth > 0, "snapshot allocation escaped native global frame")
+            assert(kind == "via.motion.SkeletonResource")
+            calls.resources = calls.resources + 1
+            return { create_holder_global = function(_, holder_type)
+                assert(holder_type == "via.motion.SkeletonResourceHolder")
+                return holder(path)
+            end }
+        end,
+    }
+    env.json = { load_file = function(path)
+        if path:find("Skeleton/Config.json", 1, true) then
+            return { auto_sync_armor_variant = false, inspect_interval = 0.1 }
+        end
+        if path:find("BoneSystemIndex.json", 1, true) then
+            return { body_ids = { "ch03_034_0012", "ch03_035_0012" } }
+        end
+        if path:match("BoneSystem/ch03_%d+_%d+.json$") then return { FbxPath = "Test", Enable = true } end
+    end, dump_file = function() return true end }
+    env.fs = { glob = function() return {} end, create_directory = function() end }
+    env.log = { info = function() end, error = function() end, warn = function() end }
+    env.re = setmetatable({}, { __index = function(_, name)
+        return function(...)
+            local key = name == "on_application_entry" and select(1, ...) or name
+            local callback = select(select("#", ...), ...)
+            callbacks[key] = callback
+        end
+    end })
+    env.loadfile = function(path, mode, child)
+        path = path:gsub("^reframework/autorun/WildsMakeoverProject/", "src/runtime/")
+        return native_loadfile(path, mode, child or env)
+    end
+    local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
+    function backend.apply_skeleton(candidate, _, skeleton)
+        assert(depth > 0, "requested bone stage escaped native global frame")
+        calls.stages = calls.stages + 1
+        -- Stock BoneSystem may mutate the current holder in place.
+        if not options.no_write then skeleton.fields.holder.fields.path = "BoneSystem/Test.fbxskel" end
+        if options.rebuild_pending then
+            for _, value in pairs(actors) do
+                if value.root == candidate.obj then value.motion.fields.ready = false end
+            end
+        elseif not options.epoch_pending then
+            for _, value in pairs(actors) do
+                if value.root == candidate.obj then
+                    value.motion.fields.epoch, value.motion.fields.count = value.motion.fields.epoch + 1, 228
+                end
+            end
+        end
+        return true, "test_stage_ok"
+    end
+    if options.ubs then backend.outfit_profile = function() end end
+    if options.backend_resource_path then
+        backend.skeleton_path = function(skeleton)
+            calls.backend_paths = calls.backend_paths + 1
+            return skeleton.fields.holder.fields.path
+        end
+    end
+    assert(native_loadfile("src/runtime/Skeleton.lua", "t", env))(backend)
+    local service = env.WMPSkeleton
+    assert(service.install_identity({ fixed = { ["1"] = alma.id, ["2"] = nata.id },
+        runtime = { ["1"] = alma.id, ["2"] = nata.id } }))
+    local function tick(natural_update)
+        now = now + 0.2
+        if natural_update ~= false then
+            for _, value in pairs(actors) do hooks.update({ [2] = value.character }) end
+        end
+        callbacks.UpdateMotion()
+    end
+    local function request(value, outfit, revision, npc_id)
+        return { npc_id = npc_id or value.id, root = string.format("%x", value.root.address),
+            input = string.format("%x", value.controller.fields._VisualSetting.address),
+            outfit = outfit, revision = revision }
+    end
+    local function status(req)
+        local ok, _, value = service.npc_reload_status(req)
+        assert(ok)
+        return value
+    end
+    return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
+        tick = tick, request = request, status = status, object = object }
+end
+
+local f = fixture()
+f.tick(); f.tick(); f.tick(); f.tick()
+assert(f.calls.stages == 0)
+assert(f.service.performance.session_unmatched_cache_hits > 0, "fixture did not reach the old unmatched-cache shortcut")
+f.alma.chest.fields.name = "ch03_034_0012"
+local first = f.request(f.alma, "ch03_034_0012", 1)
+assert(f.service.npc_reload(first))
+assert(f.status(first).status == "queued" and f.calls.stages == 0)
+f.tick()
+assert(f.status(first).status == "ready", f.status(first).reason)
+assert(f.calls.stages == 1 and f.calls.resources == 1)
+f.tick()
+assert(f.calls.stages == 1, "completed target bypassed apply_once on later frames")
+assert(f.alma.original.fields.path == "BoneSystem/Test.fbxskel", "fixture must reproduce in-place holder mutation")
+assert(f.nata.skeleton.fields.holder.fields.path == f.nata.original_path, "unrelated actor changed")
+
+-- Face-only reload of the same outfit reapplies against the new input and keeps the first baseline.
+f.alma.controller.fields._VisualSetting = f.object()
+local face = f.request(f.alma, "ch03_034_0012", 2)
+assert(f.service.npc_reload(face)); f.tick()
+assert(f.status(face).status == "ready" and f.calls.stages == 2 and f.calls.resources == 1)
+assert(f.status(first).status == "superseded")
+
+-- Another outfit on the same root must not overwrite the native baseline.
+f.alma.chest.fields.name = "ch03_035_0012"
+local second = f.request(f.alma, "ch03_035_0012", 3)
+assert(f.service.npc_reload(second)); f.tick()
+assert(f.status(second).status == "ready" and f.calls.resources == 1)
+f.service.set_enabled(false)
+f.alma.chest.fields.name = "native_chest"
+local cancel = f.request(f.alma, nil, 4)
+assert(f.service.npc_reload(cancel)); f.tick()
+assert(f.status(cancel).status == "native_restored", f.status(cancel).reason)
+assert(f.alma.skeleton.fields.holder ~= f.alma.original, "inverse reused mutated original holder")
+assert(f.alma.skeleton.fields.holder.fields.path == f.alma.original_path)
+assert(f.calls.restore == 1 and f.calls.joints == 1)
+local unmodified = f.request(f.nata, nil, 5, "NPC101_00_004")
+assert(f.service.npc_reload(unmodified)); f.tick()
+assert(f.status(unmodified).status == "native_unmodified", "Nata canonical alias did not resolve")
+
+-- A reset may restart revision numbering. The latest request still replaces the previous batch.
+f.service.set_enabled(true)
+f.alma.chest.fields.name = "ch03_034_0012"
+local reset = f.request(f.alma, "ch03_034_0012", 1)
+assert(f.service.npc_reload(reset)); f.tick()
+assert(f.status(reset).status == "ready")
+local stale = f.request(f.alma, "ch03_034_0012", 2)
+assert(f.service.npc_reload(stale))
+f.alma.controller.fields._VisualSetting = f.object()
+local count = f.calls.stages
+f.tick()
+assert(f.status(stale).status == "superseded" and f.calls.stages == count)
+
+local pending = fixture({ rebuild_pending = true })
+pending.alma.chest.fields.name = "ch03_034_0012"
+local rebuild = pending.request(pending.alma, "ch03_034_0012", 1)
+assert(pending.service.npc_reload(rebuild)); pending.tick()
+assert(pending.calls.stages == 1 and pending.status(rebuild).status == "bone_pending")
+pending.alma.motion.fields.ready = true
+pending.alma.motion.fields.epoch = pending.alma.motion.fields.epoch + 1
+pending.tick()
+assert(pending.status(rebuild).status == "ready" and pending.calls.stages == 1,
+    "ready must wait for real joint construction without replaying a successful stage")
+
+local epoch = fixture({ epoch_pending = true })
+epoch.alma.chest.fields.name = "ch03_034_0012"
+local epoch_request = epoch.request(epoch.alma, "ch03_034_0012", 1)
+assert(epoch.service.npc_reload(epoch_request)); epoch.tick()
+assert(epoch.status(epoch_request).status == "bone_pending", "old constructed=true was accepted before new joint epoch")
+epoch.alma.motion.fields.epoch = epoch.alma.motion.fields.epoch + 1
+epoch.tick()
+assert(epoch.status(epoch_request).status == "ready")
+
+local inverse = fixture({ restore_pending = true })
+inverse.alma.chest.fields.name = "ch03_034_0012"
+local inverse_outfit = inverse.request(inverse.alma, "ch03_034_0012", 1)
+assert(inverse.service.npc_reload(inverse_outfit)); inverse.tick()
+inverse.alma.chest.fields.name = "native_chest"
+local inverse_request = inverse.request(inverse.alma, nil, 2)
+assert(inverse.service.npc_reload(inverse_request)); inverse.tick()
+assert(inverse.status(inverse_request).status == "restore_pending" and inverse.calls.restore == 1)
+inverse.alma.motion.fields.epoch = inverse.alma.motion.fields.epoch + 1
+inverse.tick()
+assert(inverse.status(inverse_request).status == "restore_pending", "wrong joint count accepted as native")
+inverse.alma.motion.fields.count = 236
+inverse.tick()
+assert(inverse.status(inverse_request).status == "native_restored" and inverse.calls.restore == 1)
+
+local ignored = fixture({ no_write = true })
+ignored.alma.chest.fields.name = "ch03_034_0012"
+local ignored_request = ignored.request(ignored.alma, "ch03_034_0012", 1)
+assert(ignored.service.npc_reload(ignored_request)); ignored.tick()
+assert(ignored.calls.stages == 1 and ignored.status(ignored_request).status == "bone_pending",
+    "a successful stock call without a matching skeleton readback was reported ready")
+
+local foreign = fixture()
+foreign.alma.chest.fields.name = "ch03_034_0012"
+local dressed = foreign.request(foreign.alma, "ch03_034_0012", 1)
+assert(foreign.service.npc_reload(dressed)); foreign.tick()
+foreign.alma.skeleton.fields.holder.fields.path = "OtherMod/External.fbxskel"
+local foreign_cancel = foreign.request(foreign.alma, nil, 2)
+assert(foreign.service.npc_reload(foreign_cancel)); foreign.tick()
+assert(foreign.status(foreign_cancel).status == "failed"
+    and foreign.status(foreign_cancel).reason == "bone_resource_changed" and foreign.calls.restore == 0)
+
+local component = fixture()
+component.alma.chest.fields.name = "ch03_034_0012"
+local owned = component.request(component.alma, "ch03_034_0012", 1)
+assert(component.service.npc_reload(owned)); component.tick()
+component.alma.motion.address = component.alma.motion.address + 1
+local changed = component.request(component.alma, nil, 2)
+assert(component.service.npc_reload(changed)); component.tick()
+assert(component.status(changed).status == "failed"
+    and component.status(changed).reason == "bone_components_changed" and component.calls.restore == 0)
+
+local different_character = fixture()
+different_character.alma.chest.fields.name = "ch03_034_0012"
+local wrong_root = different_character.object()
+different_character.alma.accessor.fields.character = different_character.object({}, {
+    get_GameObject = function() return wrong_root end,
+})
+local wrong_character_request = different_character.request(different_character.alma, "ch03_034_0012", 1)
+assert(different_character.service.npc_reload(wrong_character_request)); different_character.tick(false)
+assert(different_character.status(wrong_character_request).status == "superseded"
+    and different_character.calls.stages == 0, "accessor character/root mismatch was accepted")
+
+local rejected = fixture()
+rejected.alma.root.fields.name = "MasterPlayer"
+rejected.tick()
+assert(rejected.service.performance.player_character_rejections > 0)
+rejected.alma.root.fields.name = rejected.alma.id
+rejected.alma.chest.fields.name = "ch03_034_0012"
+local validated_npc = rejected.request(rejected.alma, "ch03_034_0012", 1)
+assert(rejected.service.npc_reload(validated_npc)); rejected.tick()
+assert(rejected.status(validated_npc).status == "ready", "validated NPC retained an old player-rejection cache")
+
+for _, protected_type in ipairs({ "MasterPlayer", "app.PorterCharacter", "app.OtomoCharacter" }) do
+    local protected = fixture()
+    protected.alma.chest.fields.name = "ch03_034_0012"
+    if protected_type == "MasterPlayer" then protected.alma.root.fields.name = protected_type
+    else protected.alma.character.type_name = protected_type end
+    local protected_request = protected.request(protected.alma, "ch03_034_0012", 1)
+    assert(protected.service.npc_reload(protected_request)); protected.tick(false)
+    assert(protected.status(protected_request).status ~= "ready" and protected.calls.stages == 0,
+        "NPC refresh expanded eligibility to " .. protected_type)
+end
+
+for _, options in ipairs({ { no_scope = true }, { reject_scope = true } }) do
+    local blocked = fixture(options)
+    blocked.alma.chest.fields.name = "ch03_034_0012"
+    local req = blocked.request(blocked.alma, "ch03_034_0012", 1)
+    assert(blocked.service.npc_reload(req)); blocked.tick()
+    assert(blocked.status(req).status == "failed")
+    assert(blocked.calls.stages == 0 and blocked.calls.resources == 0)
+end
+
+-- UBS verifies private resources by identity; reload must consume that
+-- witness both immediately after assignment and when checking completion.
+local private = fixture({ ubs = true, backend_resource_path = true })
+for revision = 1, 2 do
+    private.alma.chest.fields.name = "ch03_034_0012"
+    private.alma.controller.fields._VisualSetting = private.object()
+    local req = private.request(private.alma, "ch03_034_0012", revision)
+    assert(private.service.npc_reload(req)); private.tick()
+    assert(private.status(req).status == "ready", "UBS reload bypassed the backend resource witness")
+end
+assert(private.calls.stages == 2 and private.calls.backend_paths > 0 and private.calls.unsafe_paths == 0)
+
+local ubs = fixture({ ubs = true })
+local restore = ubs.request(ubs.alma, nil, 1)
+assert(ubs.service.npc_reload(restore)); ubs.tick()
+assert(ubs.status(restore).status == "failed" and ubs.status(restore).reason == "restore_baseline_unavailable")
+print("PASS private skeleton targeted reload, native baseline inverse, alias/identity/revision and global-frame boundaries")

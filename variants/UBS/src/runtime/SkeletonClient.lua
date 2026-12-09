@@ -63,7 +63,7 @@ function Client:request(operation, settings, startup_paths)
         if not host then host, reason = self:start(startup_paths) end
         if not host then return { ok = false, reason = tostring(reason) } end
 
-        local ok, detail, report = true, "ready", nil
+        local ok, detail, report, npc_reload = true, "ready", nil, nil
         if operation == "status" then
             if settings ~= nil then ok, detail = host.install_identity(settings) end
         elseif operation == "configure" then
@@ -72,6 +72,8 @@ function Client:request(operation, settings, startup_paths)
             ok, detail = host.admission(settings)
         elseif operation == "performance" then
             ok, detail = host.performance(settings)
+        elseif operation == "npc_reload" or operation == "npc_reload_status" then
+            ok, detail, npc_reload = host[operation](settings)
         elseif operation == "report" then
             ok, detail, report = host.report()
         else
@@ -82,7 +84,7 @@ function Client:request(operation, settings, startup_paths)
         status.startup = self.scan
         local backend = self.api.snapshot()
         return { ok = ok, reason = detail or "applied", host = status,
-            settings = host.snapshot(), report = report, backend = backend }
+            settings = host.snapshot(), report = report, backend = backend, npc_reload = npc_reload }
     end)
     self.busy = false
     if not called then

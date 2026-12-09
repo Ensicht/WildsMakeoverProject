@@ -8,6 +8,8 @@ local copy = require("WildsMakeoverProject.Config.Values").copy
 local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
+local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
+local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 Main.__index = Main
 Main.VERSION = "1.2.3"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
@@ -194,7 +196,8 @@ function Main:install(entry_us)
         self.pool.resolve_catalog = function()
             -- Remote publishes the resolved catalog to both actor routes.
             if not runtime:resolve_catalog() then return false end
-            if self.assembly.mode ~= "static" and dynamic_index ~= runtime.index then
+            if (self.assembly.mode ~= "static" or self.live_reload and next(self.live_reload.overrides))
+                and dynamic_index ~= runtime.index then
                 dynamic_index, dynamic_authors = runtime.index, author_candidates(self.store.index)
             end
             if dynamic_authors and #dynamic_authors > 0 and not runtime.catalog.author_by_id
@@ -204,6 +207,7 @@ function Main:install(entry_us)
             return true
         end
         self.hunters:set_listener(function(generation)
+            if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end
             if self.expression_policy then self.expression_policy:scene() end
             if self.personal_faces then self.personal_faces.job = nil end
@@ -298,7 +302,7 @@ function Main:install(entry_us)
             expression_policy = self.expression_policy })
         self.compatibility:configure(self.store.value.compatibility, self.store.value.general.enabled)
         local native = m.NpcNative.new(env.sdk, api, reader, m.NpcBinding.new(env.sdk), m.NpcHumanSize.new(env.sdk),
-            self.hunters.runtime.state.appearance)
+            self.hunters.runtime.state.appearance, assembly.api and assembly.api.with_global_frame)
         local visibility, visibility_error = m.NpcVisibilityRuntime.new({ sdk = env.sdk, api = api, native = native,
             policy = m.NpcVisibility, adapter = m.NpcVisibilityNative, generation = 0, restore = false,
             detached_hair = self.skeleton.detached_hair == true,
@@ -322,6 +326,14 @@ function Main:install(entry_us)
             owned_wyverian = env.package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") })
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
+        self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
+            ready=function() return not runtime.event_loading and not runtime.wait_fade
+                and not runtime.driver.faulted and not native:loading() end,
+            complete=function(id,token,revision,submitted)
+                return self:complete_npc_reload(id,token,revision,submitted)
+            end,
+            wake=self.driver.wake})
+        self.driver.live_reload = self.live_reload
         if visibility then visibility.wake = self.driver.wake end
         self.hunters:set_work(function()
             if self.closed then return false end
@@ -370,7 +382,8 @@ function Main:install(entry_us)
             end
             -- Waiting for a face or visibility retry leaves room for a catalog slice.
             if prepare_catalog then catalog_work = runtime:work_catalog_warmup() end
-            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or saved_work
+            local reload_work = self.live_reload:work()
+            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or saved_work or reload_work
         end)
         self:watch_saved_outfits()
         if pending_static then self.hunters:wake() end
@@ -378,6 +391,10 @@ function Main:install(entry_us)
         if generation > self.driver.generation then self.driver:scene(generation) end
         self.hooks = m.NpcHooks.new(env.sdk, env.thread, self.driver)
         self.hooks:install()
+        if assembly.frozen_settings then
+            self.live_reload:configure(ReloadChanges.compare(assembly.frozen_settings,assembly.frozen_index,
+                self.store.value,self.store.index))
+        end
         if timing then timing:advance("menu_setup") end
         self.menu = m.Menu.new(env.sdk)
         self.ready, self.status = true, "ready"
@@ -440,6 +457,7 @@ function Main:snapshot(full, startup)
     local state = self.store and self:skeleton_state()
     return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
         npc = self.driver and self.driver:report() or nil,
+        npc_live_reload = self.live_reload and self.live_reload:report() or nil,
         npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
         outfit_source = self.saved_outfits and {active=self.store.outfit_source,
             selected=self.store.value.outfit_source, saved_status=self.saved_outfits.status,
@@ -448,7 +466,7 @@ function Main:snapshot(full, startup)
             saved_count=self.saved_outfits.snapshot and #self.saved_outfits.snapshot.rows} or nil,
         personal_face_cache = self.personal_faces and self.personal_faces:report(self.assembly.personal_face_initial)
             or self.assembly and self.assembly.personal_face_initial,
-        npc_configuration = full and self.service and { application = self.active_npc_mode == "static" and "next_game_process" or "next_natural_load",
+        npc_configuration = full and self.service and { application = "immediate_when_ready",
             saved = copy(self.store.value.npc), pending = copy(self.service.pending),
             pending_revisions = copy(self.service.pending_revisions), revision = self.service.policy.revision } or nil,
         visibility = self.visibility and self.visibility:snapshot(full) or { available = false },

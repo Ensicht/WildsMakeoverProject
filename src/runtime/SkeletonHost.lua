@@ -12,6 +12,37 @@ local SkeletonHost = {
 }
 local copy, document, report_object = Settings.copy, Settings.document, Settings.report_object
 
+local reload_identity = { "npc_id", "root", "input", "outfit", "revision" }
+local reload_status = { queued=true, bone_pending=true, restore_pending=true,
+    ready=true, native_restored=true, native_unmodified=true, failed=true, superseded=true }
+
+function SkeletonHost.npc_reload_request(value)
+    if type(value) ~= "table" or type(value.npc_id) ~= "string"
+        or not value.npc_id:match("^NPC%d%d%d_%d%d_%d%d%d$")
+        or type(value.root) ~= "string" or value.root == ""
+        or type(value.input) ~= "string" or value.input == ""
+        or type(value.revision) ~= "number" or value.revision < 0 or value.revision % 1 ~= 0
+        or value.outfit ~= nil and (type(value.outfit) ~= "string" or value.outfit == "") then
+        return nil, "npc_reload_request_invalid"
+    end
+    local request = {}
+    for _, key in ipairs(reload_identity) do request[key] = value[key] end
+    return request
+end
+
+local function reload_receipt(request, value)
+    if type(value) ~= "table" then return nil, "npc_reload_receipt_missing" end
+    for _, key in ipairs(reload_identity) do
+        if value[key] ~= request[key] then return nil, "npc_reload_receipt_mismatch" end
+    end
+    if not reload_status[value.status] or value.reason ~= nil and type(value.reason) ~= "string"
+        or value.path ~= nil and type(value.path) ~= "string" then return nil, "npc_reload_receipt_invalid" end
+    local receipt = {}
+    for _, key in ipairs(reload_identity) do receipt[key] = value[key] end
+    receipt.status, receipt.reason, receipt.path = value.status, value.reason, value.path
+    return receipt
+end
+
 local function startup_foot_pose(private, value)
     local load_native = private.package and private.package.loadlib
     if type(load_native) == "function" then
@@ -264,6 +295,27 @@ function SkeletonHost.new(private, storage, rebuild_protocol, disabled_npcs)
         if reason == nil then reason = accepted == true and "applied_without_reload" or "performance_apply_failed" end
         return accepted, reason
     end
+
+    local function npc_reload(operation, value)
+        if not state.started then return false, "not_started" end
+        if state.busy then return false, "busy" end
+        local request, reason = SkeletonHost.npc_reload_request(value)
+        if not request then return false, reason end
+        local api = rawget(private, "WMPSkeleton")
+        if type(api) ~= "table" or type(api[operation]) ~= "function" then
+            return false, "npc_reload_api_unavailable"
+        end
+        local accepted, detail, result = api[operation](copy(request))
+        if type(accepted) ~= "boolean" or type(detail) ~= "string" then
+            return false, "npc_reload_response_invalid"
+        end
+        local receipt, failure = reload_receipt(request, result)
+        if not receipt then return false, failure end
+        return accepted, detail, receipt
+    end
+
+    function host.npc_reload(request) return npc_reload("npc_reload", request) end
+    function host.npc_reload_status(request) return npc_reload("npc_reload_status", request) end
 
     function host.compatibility(settings)
         local apply = rawget(private, "WMPConfigureCompatibility")

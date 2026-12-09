@@ -57,6 +57,20 @@ function Policy:configure(config)
     self.revision = self.revision + 1
 end
 
+function Policy:invalidate_npcs(targets)
+    local canonical, count = {}, 0
+    for id in pairs(targets) do canonical[Identity.rule_id(id)] = true end
+    for _, entry in pairs(self.encounters) do
+        if canonical[Identity.rule_id(entry.npc_id)] and not entry.invalidated then
+            -- Keep the admission while its replacement is selected, including
+            -- when untracked overflow actors have already closed capacity.
+            entry.invalidated = true
+            count = count + 1
+        end
+    end
+    return count
+end
+
 function Policy:begin_generation(generation)
     assert(type(generation) == "number" and generation % 1 == 0 and generation > self.generation,
         "generation must advance")
@@ -87,7 +101,7 @@ function Policy:lookup(event)
         if entry.npc_id ~= event.npc_id or entry.family ~= event.family then return nil, "lifetime_identity_changed" end
         -- A native recreate may supply another form to the same controller.
         -- Missing selector reads alone do not invalidate an existing choice.
-        if author_state_changed(entry, event) then return nil, nil, entry end
+        if entry.invalidated or author_state_changed(entry, event) then return nil, nil, entry end
         return entry
     end
     -- Never evict an admitted actor, including a no-selection actor. Once full,

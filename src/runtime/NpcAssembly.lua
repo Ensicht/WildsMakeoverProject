@@ -82,6 +82,7 @@ function Assembly.open(env, store, saved_outfits)
         ext.rules, ext.rows = ext.rules or {}, ext.rows or {}
         ext.index = External.index(ext.rules)
         self.index = External.compile(self.settings.replacement, ext)
+        self.frozen_settings, self.frozen_index = self.settings, self.index
         self.admission = {npc=self.settings.npc, general=self.settings.general, disabled=self.index.npc.disabled}
         if state.plan then
             step = "decode_frozen_plan"
@@ -369,6 +370,55 @@ function Assembly:fallback(driver, info, origin)
         state.face = {receipt=receipt, customize=true}
     end
     return state
+end
+
+-- Menu overrides use original data from a distinct resource path. The frozen
+-- publication and its already-held inputs remain immutable.
+function Assembly:live_source(asset)
+    if not self.api or type(self.api.baseline) ~= "function" then return nil, "baseline_api_unavailable" end
+    local key = resource_key(asset)
+    if not key then return nil, "baseline_unknown_asset" end
+    local path, original = self.api.baseline("natives/STM/" .. key .. ".3")
+    if not path then return nil, original end
+    self.live_sources = self.live_sources or {}
+    local source = self.live_sources[path]
+    if not source then
+        source = self.sdk.create_userdata("app.user_data.NpcVisualSetting", path)
+        if not source then return nil, "baseline_pending" end
+        source:add_ref()
+        self.live_sources[path] = source
+    end
+    if not source:get_field("_ModelData") or (source:get_field("_Gender") ~= 0 and source:get_field("_Gender") ~= 1) then
+        return nil, "baseline_pending"
+    end
+    return source, original
+end
+
+function Assembly:retained_original(id, uri)
+    local key = resource_key(uri)
+    if not key then return false end
+    for _, row in ipairs(self.plan and self.plan.states or {}) do
+        if row.npc == id and not row.outfit
+            and (resource_key(row.asset) == key or resource_key(row.source_visual) == key) then return true end
+    end
+    return false
+end
+
+function Assembly:live_profile(id, uri)
+    local key = resource_key(uri)
+    for _, row in ipairs(self.plan and self.plan.states or {}) do
+        if row.npc == id and (resource_key(row.asset) == key or resource_key(row.source_visual) == key) then
+            if not row.outfit then return nil, "random_disabled" end
+            local body = row.slots[2]
+            local profile = {gender=row.gender, resources_validated=true, parts={},
+                body_id=string.format("ch0%d_%03d_%03d2", row.gender+2, body[1], body[2])}
+            for i, name in ipairs(Armor.parts) do
+                profile.parts[name] = {id=row.slots[i][1], sub_id=row.slots[i][2]}
+            end
+            return profile, "static_live_face"
+        end
+    end
+    return nil, "static_state_unavailable"
 end
 
 function Assembly:fallback_verified()
