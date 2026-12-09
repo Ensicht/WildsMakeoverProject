@@ -50,6 +50,8 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 `lua54 tests/avm_catalog.lua` 核对 AVM 原版材质名不改变同套五部件编号，覆盖早期静态 Catalog、运行时 Catalog、冻结计划，以及已保存搭配的明确混搭。
 
+`lua54 tests/npc_avm_presets.lua` 核对分组顺序、默认项、全局组显隐及每个 NPC 的独立保存。`lua54 tests/npc_skeleton_reload.lua` 同时覆盖两种后端的现役差分刷新、恢复默认和过期输入拒绝。
+
 在项目根目录运行 `lua54 tests/early_static_startup.lua`，核对提前静态准备、已发布会话复用及隔离环境中的实际模块加载。`lua54 tests/ubs_private_skeleton.lua` 核对 UBS 私有骨架的底层资源身份，以及共享就绪检查和即时换装收尾使用的读取接口。
 
 ## 统一骨骼后端回归

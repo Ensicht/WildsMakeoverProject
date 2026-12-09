@@ -153,7 +153,8 @@ function Driver:skeleton_event(kind, entry)
 end
 
 function Driver:needs_inputs()
-    if self.live_reload and next(self.live_reload.overrides) ~= nil then return true end
+    if self.live_reload and (next(self.live_reload.overrides) ~= nil
+        or self.live_reload.has_variants and self.live_reload:has_variants()) then return true end
     if self.assembly and self.assembly.mode ~= "dynamic" then
         -- Published faces need an input callback before they count as verified.
         return self.count > 0 or #self.cleanup > 0 or next(self.assembly.accepted) ~= nil
@@ -343,6 +344,9 @@ function Driver:prepare(event, owner, incoming, accessor)
     self:actor_life(info)
     local source = info.source
     if not source then return nil end
+    if self.live_reload and self.live_reload.observe_variant then
+        self.live_reload:observe_variant(info,self.api.identity(source))
+    end
     local origin = self.roots[self.api.identity(source)]
     local previous = self.entries[info.key]
     local live = self.live_reload and self.live_reload:owns(info.npc_id)

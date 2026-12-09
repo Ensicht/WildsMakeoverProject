@@ -1,4 +1,5 @@
 local App = require("WildsMakeoverProject.App")
+local AvmPresets = require("WildsMakeoverProject.AvmPresetMenu")
 local Face = require("WildsMakeoverProject.FaceRules")
 local Rules = require("WildsMakeoverProject.ReplacementRules")
 local Select = require("WildsMakeoverProject.UI.SearchSelect")
@@ -17,7 +18,7 @@ local labels = {
         male = "男性角色使用女性外观", option = "选项",
         defaults = "默认随机池", outfits = "默认套装池", faces = "默认捏脸池",
         roles = "常见 NPC", outfit = "套装", face = "捏脸", face_id = "ID / 名称",
-        action = "操作", pool = "规则", status = "状态", edit = "编辑候选", selected = "%d / %d 项候选",
+        action = "操作", variants = "配置差分", pool = "规则", status = "状态", edit = "编辑候选", selected = "%d / %d 项候选",
         restore = "恢复默认", clear = "清空选择",
         default = "跟随全局", skip = "禁用", keep = "保留原脸", advanced = "按进阶规则",
         external = "外置规则优先", unavailable = "当前不可用", skip_hint = "对此 NPC 排除全部套装",
@@ -31,7 +32,7 @@ local labels = {
         male = "Use female outfits for male characters", option = "Option",
         defaults = "Default Random Pools", outfits = "Default outfit pool", faces = "Default face pool",
         roles = "Common NPCs", outfit = "Outfit", face = "Face", face_id = "ID / Name",
-        action = "Actions", pool = "Rule", status = "Status", edit = "Edit candidates",
+        action = "Actions", variants = "Configure variants", pool = "Rule", status = "Status", edit = "Edit candidates",
         selected = "%d of %d candidates", restore = "Restore defaults", clear = "Clear selection",
         default = "Follow global rules", skip = "Disable", keep = "Keep original face", advanced = "Advanced rule",
         external = "External rules take priority", unavailable = "Unavailable",
@@ -237,7 +238,7 @@ local function outfit_preview(scope, id, by_id, t)
     return scope.excluded[id] and t.advanced or t.outfit_global
 end
 
-local function draw_roles(imgui, p, main, state, t, menu, available, font, notify, face_panel, faces)
+local function draw_roles(imgui, p, main, language, state, t, menu, available, font, notify, face_panel, faces)
     local outfits, by_outfit = p.outfits.source or empty, p.outfit_by_id or empty
     local scope = App.replacement_index(main).npc
     local value = App.settings_view(main).face_matching
@@ -257,25 +258,40 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
     local changed, query = Text.search_input(imgui,"WMPSimpleRoleSearch",roles.query,menu.search,search_width)
     if changed then roles:search(query:sub(1, 256)) end
 
+    local first = (roles.page - 1) * Table.ROWS + 1
+    local last = math.min(#roles.view, first + Table.ROWS - 1)
+    local variants, variant_count, open_avm = {}, 0, nil
+    local groups = AvmPresets.groups(main)
+    if groups then
+        for i = first, last do
+            local id = roles.view[i].id
+            local choices = AvmPresets.row_outfits(main,id,groups,by_outfit,state.avm_worn)
+            if #choices > 0 then variants[id], variant_count = true, variant_count+1 end
+        end
+    end
+
     local columns = {menu.name, menu.id, t.outfit, t.face, t.action}
     local name_w = imgui.calc_text_size(menu.name).x
     local id_w = imgui.calc_text_size("NPC102_00_001").x + 8
     for _, role in ipairs(roles.view) do name_w = math.max(name_w, imgui.calc_text_size(role.name).x) end
     local actions = imgui.calc_text_size(t.default .. t.skip).x + 42
+    local variant_width = variant_count > 0 and imgui.calc_text_size(t.variants).x + 22 or 0
+    local inline = available >= name_w + id_w + actions + variant_width + font * 13 + 60
+    if inline then actions = actions + variant_width end
     local space = math.max(available, name_w + id_w + actions + font * 13 + 60) - 50
     local remaining_columns = space - id_w - name_w - actions - 10
     local fractions = {(name_w + 10) / space, id_w / space, remaining_columns * .54 / space,
         remaining_columns * .46 / space, actions / space}
     local inner = space + 50
 
-    local first = (roles.page - 1) * Table.ROWS + 1
-    local last = math.min(#roles.view, first + Table.ROWS - 1)
     local visible = math.max(1, last - first + 1)
     -- 末页按实际行数建滚轮容器，并用表格绘制后的高度消除字体和主题的间距差异。
     if roles.measured_width ~= available or roles.measured_font ~= font then
         roles.measured, roles.measured_width, roles.measured_font = {}, available, font
     end
-    local height = roles.measured[visible] or math.ceil((visible + 1) * (font + 8) + 4)
+    local extra_rows = inline and 0 or variant_count
+    local measure = visible * (Table.ROWS+1) + extra_rows
+    local height = roles.measured[measure] or math.ceil((visible + extra_rows + 1) * (font + 8) + 4)
     local wheel, step, x = Table.begin_wheel(imgui, "SimpleRoles", roles, roles.pages, available, height)
     if wheel ~= false then
         local start_y = imgui.get_cursor_pos().y
@@ -324,6 +340,10 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
                 if Table.button(imgui, t.skip .. "##WMPSimpleSkip" .. id, nil, not disabled, external and t.external or t.skip_hint) then
                     report(notify, main.replacement:set_personal_outfit("npc", id, "skip"))
                 end
+                if variants[id] then
+                    if inline then imgui.same_line() end
+                    if Table.button(imgui,t.variants .. "##WMPSimpleAvm" .. id,nil,true) then open_avm = role end
+                end
             end
             if #roles.view == 0 then
                 imgui.table_next_row(0, 0)
@@ -331,13 +351,14 @@ local function draw_roles(imgui, p, main, state, t, menu, available, font, notif
             end
         end, inner, inner > available and height - 4 or nil)
         local measured = imgui.get_cursor_pos().y - start_y
-        if inner <= available and measured > 0 then roles.measured[visible] = math.ceil(measured) end
+        if inner <= available and measured > 0 then roles.measured[measure] = math.ceil(measured) end
     end
     Table.end_wheel(imgui, wheel, height, x)
     if step then roles:turn_page(step) end
     if roles.pages > 1 then
         roles:set_page(Table.draw_pager(imgui, menu, "SimpleRoles", roles.page, roles.pages, nil, font * 1.6))
     end
+    AvmPresets.draw_popup(imgui,state,main,language,available,notify,open_avm,groups,by_outfit)
 end
 
 local columns = {{kind="npc", section="npc", suffix="Npc"}, {kind="hunter", section="hunters", suffix="Hunter"}}
@@ -394,7 +415,7 @@ end
 function Basic.draw(imgui, p, main, language, menu, available, font, notify, face_panel)
     local state = p.basic
     if not state then
-        state = {roles = Table.new(), outfit_picker = {}, face_picker = {}, outfit_pool = {}, face_pool = {}, face_labels = {}}
+        state = {roles = Table.new(), outfit_picker = {}, face_picker = {}, outfit_pool = {}, face_pool = {}, face_labels = {}, avm_worn = {}}
         p.basic = state
     end
     local t = labels[language] or labels.zh
@@ -403,7 +424,7 @@ function Basic.draw(imgui, p, main, language, menu, available, font, notify, fac
     Text.divider(imgui)
     draw_pools(imgui, p, main, state, t, menu, available, notify, face_panel, faces, face_status)
     Text.divider(imgui)
-    draw_roles(imgui, p, main, state, t, menu, available, font, notify, face_panel, faces)
+    draw_roles(imgui, p, main, language, state, t, menu, available, font, notify, face_panel, faces)
 end
 
 return Basic

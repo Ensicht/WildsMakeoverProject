@@ -12,6 +12,7 @@ local NpcHeadAppearance = require("WildsMakeoverProject.NpcHeadAppearance")
 local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
+local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 Main.__index = Main
 Main.VERSION = "1.2.4"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
@@ -43,6 +44,11 @@ function Main:error(stage, failure)
     self.last_error = entry
     if #self.errors < 16 then self.errors[#self.errors + 1] = entry end
     if self.env.log then pcall(self.env.log.error, "[WildsMakeoverProject] " .. stage .. ": " .. entry.message) end
+end
+
+function Main:variant_outfits(id)
+    local settings = self.store.value
+    if settings.general.enabled then return AvmPresets.active_choices(settings,id) end
 end
 
 function Main:refresh_personal_faces(ids, force)
@@ -300,6 +306,7 @@ function Main:install(entry_us)
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
         self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
+            variant_outfits=function(id) return self:variant_outfits(id) end,
             ready=function() return not (self.outfit_sources and self.outfit_sources.job)
                 and not runtime.event_loading and not runtime.wait_fade
                 and not runtime.driver.faulted and not native:loading() end,

@@ -1,6 +1,7 @@
 local App = require("WildsMakeoverProject.App")
 local Text = require("WildsMakeoverProject.UI.Text")
 local Basic = require("WildsMakeoverProject.BasicRulesMenu")
+local AvmPresets = require("WildsMakeoverProject.AvmPresetMenu")
 local Layout = {}
 
 local copy = {
@@ -605,6 +606,7 @@ function Layout.draw(imgui, p, main, language, t, Table, Rules, limits, result, 
         end,available,font)
     pager(imgui,p.rules,t,key .. "Rules",font,available)
     Text.wrap(imgui, u.rule_hint)
+    if not face and p.kind == "npc" then AvmPresets.draw(imgui,p,main,language,t,available,notify) end
     if face then
         if framed_button(imgui,Table,t.restore_face .. "##WMPFaceRestoreDefault",nil,true) then
             notify("rules_saved",p:restore(main))

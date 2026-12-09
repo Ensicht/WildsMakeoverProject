@@ -62,7 +62,8 @@ function App:retry_skeleton()
 end
 
 function App:complete_npc_reload(id, token, revision, submitted)
-    local request = {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit, revision=revision}
+    local request = {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit,
+        revision=revision, variant_only=token.variant_only}
     local response, failure = self.skeleton:request(submitted and "npc_reload_status" or "npc_reload",request)
     local reason = failure or response and response.reason
     if not response or response.ok ~= true then
@@ -72,7 +73,7 @@ function App:complete_npc_reload(id, token, revision, submitted)
     if type(receipt) ~= "table" then return "failed","npc_reload_receipt_missing" end
     local status = receipt.status
     if status == "ready" or status == "native_restored" or status == "native_unmodified" then
-        if token.outfit and self.visibility then
+        if token.outfit and not token.variant_only and self.visibility then
             local accepted, reason = self.visibility:backend_ready(token)
             if accepted ~= true then return "failed", reason end
             local ready, reason = self.visibility:reload_status(token)
@@ -80,7 +81,7 @@ function App:complete_npc_reload(id, token, revision, submitted)
         end
         return "ready"
     end
-    if status == "queued" or status == "bone_pending" or status == "restore_pending" then
+    if status == "queued" or status == "bone_pending" or status == "restore_pending" or status == "variant_pending" then
         return "pending",receipt.reason or status
     end
     return "failed",receipt.reason or status or "npc_reload_receipt_invalid"
@@ -129,6 +130,13 @@ function App:bind_replacement()
             local runtime = self.hunters.runtime
             return not runtime.catalog_dirty and runtime.catalog or nil
         end,
+        avm_presets = function(body)
+            local runtime = self.hunters.runtime
+            local variants = runtime.index and runtime.index.avm_presets
+            if variants and runtime.catalog and not runtime.catalog_dirty and runtime.catalog.by_id[body] then
+                return variants[body]
+            end
+        end,
         changed = function(before,old_index,value,index,catalog_changed)
             local old, new = before.replacement, value.replacement
             local faces_changed = before.general.face_sources ~= value.general.face_sources
@@ -160,7 +168,7 @@ function App:bind_replacement()
             local change = ReloadChanges.compare(before,old_index,value,index)
             if catalog_changed then change.outfits = true end
             if self.live_reload and self.live_reload:configure(change) then
-                return true, "reload_queued"
+                return true, (change.outfits or change.faces) and "reload_queued" or "avm_presets_saved"
             end
             return true, before.compatibility ~= value.compatibility and "immediate" or "next_load"
         end,

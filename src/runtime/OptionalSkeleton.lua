@@ -14,6 +14,7 @@ function Optional:request(operation, settings)
     if operation == "npc_reload" or operation == "npc_reload_status" then
         local receipt, reason = Host.npc_reload_request(settings)
         if not receipt then return nil, reason end
+        if receipt.variant_only then return nil, self.response.reason end
         receipt.status, receipt.reason = "native_unmodified", self.response.reason
         return {ok=true, reason=receipt.reason, host=self.response.host,
             backend=self.response.backend, npc_reload=receipt}

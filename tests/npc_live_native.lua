@@ -137,6 +137,34 @@ local function appearance_fixture()
     return env
 end
 
+do
+    local env = fixture()
+    local chest, outfit = env.creators[1], "ch03_035_0012"
+    chest.fields._Object.methods.get_Valid = true
+    chest.fields._Object.methods.get_Name = outfit
+    assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "armor_pending")
+    chest.fields._VisualSetting = env.source
+    local accepted, token = env.native:variant_target(npc,{[outfit]=true})
+    assert(accepted and token.variant_only and token.outfit==outfit and token.input==env.source.id)
+    env.creators[0].fields._Object = nil
+    assert(env.native:reload_status(npc,token),"a native hidden helmet blocked material refresh")
+    assert(select(3,env.native:variant_target(npc,{ch03_057_0012=true})) == "variant_outfit_not_worn")
+    chest.fields._Object = nil
+    chest.methods["get_IsReady()"] = false
+    assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "variant_outfit_not_worn",
+        "ready native clothes without an instantiated armor chest appeared to be loading")
+    local slot = object("app.user_data.ArmorPartData",{_IsInstantiate=true,_ArmorID=35,_ArmorSubID=1})
+    local slots = object("app.user_data.ArmorPartData[]",{[1]=slot})
+    slots.length = 2
+    env.source.fields._Gender = 1
+    env.source.fields._HunterEquipData = object("app.user_data.NpcHunterEquipData",{
+        _ArmorData=object("app.user_data.ArmorData",{_ArmorParts=slots}),
+    })
+    assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "armor_pending",
+        "the selected chest was classified as unworn while its creator was pending")
+    assert(env.requests == 0,"variant selection submitted a native model rebuild")
+end
+
 -- Reset Scripts loses Lua ownership tables while a private controller input
 -- has no URI. Its own Access/ParamHolder still identifies the selected form.
 local function source_fixture()

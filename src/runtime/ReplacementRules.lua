@@ -228,6 +228,12 @@ function Rules.normalize(raw)
     sort_rules(rows)
     local result = shallow(raw)
     result.rules, result.weights = rows, weights
+    if raw.avm_presets ~= nil then
+        local Avm = require("WildsMakeoverProject.AvmPresets")
+        local choices = Avm.normalize(raw.avm_presets, function(id) return Rules.target_id("npc", id) end)
+        if not choices then return nil, "invalid_avm_presets" end
+        result.avm_presets = next(choices) and choices or nil
+    end
     return result
 end
 

@@ -3330,7 +3330,7 @@ local function count_material_matches_for_part(part_obj, part_data, pass)
 end
 
 -- 同时考虑原生装备槽、艺术馆最终部件和合并模型；不把私有脸或隐藏辅助体当作可见服装。
-local function collect_armor_variant_part_candidates(character, root_obj, body_id, part_index, part_data, extra_roots, pass)
+local function collect_armor_variant_part_candidates(character, root_obj, body_id, part_index, part_data, options, pass)
     local candidates = {}
     local seen = {}
     local expected_name = build_armor_variant_part_name(body_id, part_index)
@@ -3383,6 +3383,10 @@ local function collect_armor_variant_part_candidates(character, root_obj, body_i
             score = score
         })
     end
+    if options.current_armor then
+        for _, obj in ipairs(options.current_armor) do add(obj,"npc.current_armor") end
+        return candidates
+    end
     local ok_part, part = safe_call(character, "getParts", part_index)
     if ok_part and part then
         add(part, "character.getParts")
@@ -3398,8 +3402,8 @@ local function collect_armor_variant_part_candidates(character, root_obj, body_i
             end
         end
     end
-    if type(extra_roots) == "table" then
-        for _, obj in ipairs(extra_roots) do
+    if type(options.extra_roots) == "table" then
+        for _, obj in ipairs(options.extra_roots) do
             add(obj, "event.pl_equip")
         end
     end
@@ -3420,8 +3424,8 @@ local function is_usable_armor_variant_candidate(candidate, part_data)
 end
 
 -- 材质匹配验证实际载体，避免名称像 Helm 而头发实际上已合并到 Body 的误选。
-local function choose_armor_variant_part_for_index(character, root_obj, body_id, part_index, part_data, operation, extra_roots, pass)
-    local candidates = collect_armor_variant_part_candidates(character, root_obj, body_id, part_index, part_data, extra_roots, pass)
+local function choose_armor_variant_part_for_index(character, root_obj, body_id, part_index, part_data, operation, options, pass)
+    local candidates = collect_armor_variant_part_candidates(character, root_obj, body_id, part_index, part_data, options, pass)
     local best = nil
     for _, candidate in ipairs(candidates) do
         if is_usable_armor_variant_candidate(candidate, part_data) then
@@ -3467,95 +3471,41 @@ end
 -- =============================================================================
 -- 静态预设合并与差分应用
 -- =============================================================================
--- 读取已保存默认预设和分组；全局隐藏优先，不执行玩家变身条件。
+-- 使用差分管理器的已保存预设与 NPC 的分组选择合成显隐。
 
-local function merge_armor_variant_part_data(target_preset, source_preset)
-    if type(source_preset) ~= "table" then
-        return
+local avm_presets = assert(loadfile("reframework/autorun/WildsMakeoverProject/AvmPresets.lua"))()
+local avm_identity = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcIdentity.lua"))()
+local avm_baselines, avm_generation = {}, scene_generation
+
+local function selected_avm_presets(options, body_id, batch)
+    if not options.avm_npc_id or options.avm_body ~= body_id then return nil end
+    local settings = batch and batch.settings
+    if settings == nil then
+        local ok, document = pcall(function()
+            local contents = fs.read("WildsMakeoverProject/Settings.json")
+            return type(contents) == "string" and json.load_string(contents)
+        end)
+        settings = ok and type(document) == "table" and document or false
+        if batch then batch.settings = settings end
     end
-    for part_key, part_data in pairs(source_preset) do
-        if type(part_data) == "table" then
-            local target_part = target_preset[tostring(part_key)]
-            if type(target_part) ~= "table" then
-                target_part = {}
-                target_preset[tostring(part_key)] = target_part
-            end
-            if part_data.mesh_enabled ~= nil then
-                target_part.mesh_enabled = part_data.mesh_enabled == true
-            end
-            if type(part_data.materials) == "table" then
-                if type(target_part.materials) ~= "table" then
-                    target_part.materials = {}
-                end
-                for material_name, enabled in pairs(part_data.materials) do
-                    target_part.materials[tostring(material_name)] = enabled == true
-                end
-            end
-        end
-    end
+    return avm_presets.choices(settings, avm_identity.rule_id(options.avm_npc_id), body_id)
 end
 
-local function merge_armor_variant_global_hidden(target_preset, source_preset)
-    if type(source_preset) ~= "table" then
-        return
+local function avm_baseline(root, body, options, overridden)
+    if avm_generation ~= scene_generation then avm_baselines, avm_generation = {}, scene_generation end
+    local key = scene_object_key(root)
+    local current = avm_baselines[key]
+    if not overridden and not current then return end
+    local input = options.avm_input
+    if not input then return end
+    if current and (current.input ~= input or current.body ~= body) then
+        avm_baselines[key], current = nil, nil
     end
-    for part_key, part_data in pairs(source_preset) do
-        if type(part_data) == "table" and type(part_data.materials) == "table" then
-            local target_part = target_preset[tostring(part_key)]
-            if type(target_part) ~= "table" then
-                target_part = {}
-                target_preset[tostring(part_key)] = target_part
-            end
-            if type(target_part.materials) ~= "table" then
-                target_part.materials = {}
-            end
-            for material_name, enabled in pairs(part_data.materials) do
-                if enabled == false then
-                    target_part.materials[tostring(material_name)] = false
-                end
-            end
-        end
+    if overridden and not current then
+        current = {input=input,body=body,parts={}}
+        avm_baselines[key] = current
     end
-end
-
--- 基础默认预设 -> 普通分组 -> 全局隐藏；全局组只贡献 false，不意外重新显示部件。
-local function build_static_armor_variant_preset(avm_data)
-    local preset = {}
-    local used = { source = "static", default_preset = "", group_presets = {} }
-    if type(avm_data) ~= "table" then
-        return preset, used
-    end
-    if type(avm_data.presets) == "table" and avm_data.default_preset and type(avm_data.presets[avm_data.default_preset]) == "table" then
-        merge_armor_variant_part_data(preset, avm_data.presets[avm_data.default_preset])
-        used.default_preset = tostring(avm_data.default_preset)
-    end
-    if type(avm_data.groups) == "table" then
-        for group_name, group_data in pairs(avm_data.groups) do
-            if type(group_data) == "table"
-                and group_data.is_global ~= true
-                and group_data.default_preset
-                and type(group_data.presets) == "table" then
-                local group_preset = group_data.presets[group_data.default_preset]
-                if type(group_preset) == "table" then
-                    merge_armor_variant_part_data(preset, group_preset)
-                    table.insert(used.group_presets, tostring(group_name) .. ":" .. tostring(group_data.default_preset))
-                end
-            end
-        end
-        for group_name, group_data in pairs(avm_data.groups) do
-            if type(group_data) == "table"
-                and group_data.is_global == true
-                and group_data.default_preset
-                and type(group_data.presets) == "table" then
-                local group_preset = group_data.presets[group_data.default_preset]
-                if type(group_preset) == "table" then
-                    merge_armor_variant_global_hidden(preset, group_preset)
-                    table.insert(used.group_presets, tostring(group_name) .. ":" .. tostring(group_data.default_preset))
-                end
-            end
-        end
-    end
-    return preset, used
+    return current, key
 end
 
 -- 使用已保存数据同步材质显隐，不读取 NPC 血量，也不运行差分管理器变身条件。
@@ -3631,33 +3581,50 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
         remember_operation(operation)
         return false, operation.status
     end
-    local presets = variant_batch and variant_batch.presets
+    local choices = selected_avm_presets(options,body_id,variant_batch)
+    if choices and not options.current_armor and not options.result_avm_delivery then
+        options.current_armor, options.avm_input = API.current_avm_armor(options.avm_npc_id,root_obj,body_id)
+        if not options.current_armor then return false,"avm_parts_pending" end
+    end
+    local presets = not choices and variant_batch and variant_batch.presets
     local prepared = presets and presets[avm_data]
     local preset, used
     if prepared then
         preset, used = prepared.preset, prepared.used
     else
-        preset, used = build_static_armor_variant_preset(avm_data)
+        preset, used = avm_presets.compose(avm_data,choices)
         if presets then presets[avm_data] = {preset = preset, used = used} end
     end
     operation.default_preset = tostring(used.default_preset or "")
+    operation.npc_id, operation.overridden = options.avm_npc_id, used.overridden
     operation.group_presets = presets and table.move(used.group_presets, 1, #used.group_presets, 1, {})
         or used.group_presets
-    if not next(preset) then
+    local baseline, baseline_key = avm_baseline(root_obj,body_id,options,used.overridden)
+    if not next(preset) and not baseline then
         operation.status = "no ArmorVariant preset data"
         diagnostics.armor_variant = operation
         remember_operation(operation)
         return false, operation.status
     end
     local material_pass = API.new_variant_pass(
-        collect_child_game_objects, collect_mesh_components_recursive, safe_call, safe_sdk_type)
+        collect_child_game_objects, collect_mesh_components_recursive, safe_call)
     -- The first native write may rebuild a later part. Read its live meshes after that point.
     local can_reuse_meshes = true
+    local verify = options.result_avm_delivery or options.avm_refresh or used.overridden
     for part_index = 0, 5 do
         local part_data = preset[tostring(part_index)]
-        if type(part_data) == "table" then
+        local saved = baseline and baseline.parts[part_index]
+        if part_data or saved then
+            part_data = part_data or {materials={}}
+            local carrier_data = part_data
+            if saved and next(saved.names) then
+                carrier_data = {materials={}}
+                for name in pairs(saved.names) do carrier_data.materials[name] = false end
+                for name, value in pairs(part_data.materials) do carrier_data.materials[name] = value end
+            end
             operation.parts_checked = operation.parts_checked + 1
-            local part_obj = choose_armor_variant_part_for_index(character, root_obj, body_id, part_index, part_data, operation, options.extra_roots, material_pass)
+            local part_obj = choose_armor_variant_part_for_index(character, root_obj, body_id, part_index, carrier_data,
+                operation, options, material_pass)
             if part_obj then
                 operation.parts_found = operation.parts_found + 1
                 local meshes = (can_reuse_meshes and material_pass:matched_meshes(part_obj))
@@ -3665,19 +3632,31 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
                 if #meshes > 0 then
                     operation.parts_with_mesh = operation.parts_with_mesh + 1
                     operation.mesh_components_checked = operation.mesh_components_checked + #meshes
-                    if part_data.mesh_enabled ~= nil then
-                        operation.mesh_requests = operation.mesh_requests + 1
-                        local desired_mesh = part_data.mesh_enabled == true
-                        local target_obj = get_game_object(part_obj) or part_obj
-                        if material_pass:cannot_set_enabled(target_obj) then
-                            -- This SDK reports missing methods as nil. No native write
-                            -- occurred, so the observed carrier inventory stays valid.
-                            operation.mesh_flags_unavailable = (operation.mesh_flags_unavailable or 0) + 1
-                        else
-                            local ok_enabled, current_enabled = safe_call(target_obj, "get_Enabled")
+                    if baseline and not saved then
+                        saved = {names={}, meshes={}}
+                        baseline.parts[part_index] = saved
+                    end
+                    for _, mesh in ipairs(meshes) do
+                        local mesh_key = saved and scene_object_key(mesh)
+                        local original = mesh_key and saved.meshes[mesh_key]
+                        if mesh_key and not original and used.overridden then
+                            original = {materials={}}
+                            saved.meshes[mesh_key] = original
+                        end
+                        local desired_mesh = part_data.mesh_enabled
+                        if desired_mesh == nil and original then desired_mesh = original.enabled end
+                        if desired_mesh ~= nil then
+                            operation.mesh_requests = operation.mesh_requests + 1
+                            local ok_enabled, current_enabled = safe_call(mesh, "get_Enabled")
+                            if part_data.mesh_enabled ~= nil and original and original.enabled == nil
+                                and type(current_enabled) == "boolean" then original.enabled = current_enabled end
                             if not ok_enabled or current_enabled ~= desired_mesh then
                                 can_reuse_meshes = false
-                                local ok_set = safe_call(target_obj, "set_Enabled", desired_mesh)
+                                local ok_set = safe_call(mesh, "set_Enabled", desired_mesh)
+                                if ok_set and verify then
+                                    local read_ok, read_value = safe_call(mesh, "get_Enabled")
+                                    ok_set = read_ok and read_value == desired_mesh
+                                end
                                 if ok_set then
                                     operation.mesh_changed = operation.mesh_changed + 1
                                 else
@@ -3685,9 +3664,7 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
                                 end
                             end
                         end
-                    end
-                    if type(part_data.materials) == "table" then
-                        for _, mesh in ipairs(meshes) do
+                        if next(part_data.materials) or original and next(original.materials) or next(trace_lookup) then
                             local ok_count, material_count = safe_call(mesh, "get_MaterialNum")
                             local count = tonumber(material_count) or 0
                             if ok_count and count > 0 then
@@ -3699,18 +3676,26 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
                                     if ok_name and material_name ~= nil then
                                         material_text = tostring(material_name)
                                         desired_material = part_data.materials[material_text]
+                                        if desired_material == nil and original then
+                                            desired_material = original.materials[material_index .. ":" .. material_text]
+                                        end
                                     end
                                     if desired_material ~= nil then
                                         desired_material = desired_material == true
                                         operation.materials_matched = operation.materials_matched + 1
                                         local ok_current, current_material = safe_call(mesh, "getMaterialsEnable", material_index)
+                                        if original and part_data.materials[material_text] ~= nil and type(current_material) == "boolean" then
+                                            local key = material_index .. ":" .. material_text
+                                            if original.materials[key] == nil then original.materials[key] = current_material end
+                                            saved.names[material_text] = true
+                                        end
                                         local set_attempted = false
                                         local ok_set = nil
                                         if not ok_current or current_material ~= desired_material then
                                             set_attempted = true
                                             can_reuse_meshes = false
                                             ok_set = safe_call(mesh, "setMaterialsEnable", material_index, desired_material)
-                                            if ok_set and options.result_avm_delivery then
+                                            if ok_set and verify then
                                                 local read_ok, read_value = safe_call(mesh, "getMaterialsEnable", material_index)
                                                 ok_set = read_ok and read_value == desired_material
                                             end
@@ -3733,13 +3718,16 @@ local function apply_builtin_armor_variant(character, target, body_id, avm_data,
             end
         end
     end
-    if options.result_avm_delivery and operation.material_set_failed > 0 then
-        operation.status = "result ArmorVariant native setter incomplete"
+    if verify and (operation.material_set_failed > 0 or operation.mesh_set_failed > 0) then
+        operation.status = "npc_avm_native_setter_incomplete"
         diagnostics.armor_variant = operation
         remember_operation(operation)
         return false, operation.status
     end
-    if operation.materials_matched > 0 then
+    if operation.materials_matched > 0 or operation.mesh_requests > operation.mesh_set_failed then
+        if baseline and not used.overridden and operation.material_set_failed == 0 and operation.mesh_set_failed == 0 then
+            avm_baselines[baseline_key] = nil
+        end
         operation.status = "builtin static ArmorVariant applied parts=" .. tostring(operation.parts_with_mesh) .. " material_matches=" .. tostring(operation.materials_matched) .. " material_changes=" .. tostring(operation.materials_changed) .. " carrier=" .. tostring(operation.armor_variant_carrier_strategy or "")
         stats.armor_variant_ok = stats.armor_variant_ok + 1
         diagnostics.armor_variant = operation
@@ -3781,7 +3769,7 @@ local function apply_armor_variant_with_api(character, target, body_id, options)
             operation.status = "static package materials; AVM sync skipped"
             diagnostics.armor_variant = operation
             remember_operation(operation)
-            return true, operation.status
+            return not (options and options.avm_refresh), operation.status
         elseif configured_avm_body_id ~= "" then
             avm_body_id = configured_avm_body_id
         end
@@ -3833,6 +3821,10 @@ local function apply_armor_variant_with_api(character, target, body_id, options)
     end
     operation.config_source = tostring(avm_source or "")
     operation.config_loaded = type(avm_data) == "table"
+    if options and options.avm_refresh and (not avm_data or operation.body_id ~= options.avm_body
+        or config.use_builtin_armor_variant_sync == false) then
+        return false, "npc_avm_config_unavailable"
+    end
     if not avm_data then
         operation.mode = "armor_variant_default_state"
         operation.status = "ArmorVariant config not found; using default material state: " .. tostring(avm_source)
@@ -6140,6 +6132,7 @@ local function inspect_character(character, source, resolution, cache_entry, opt
     local armor_variant_ok = false
     local armor_variant_status = "not attempted"
     if final_ok and not options.skip_armor_variant then
+        options.avm_npc_id, options.avm_body = resolution.npc_id, body_id
         armor_variant_ok, armor_variant_status = apply_armor_variant_with_api(character, target, bone_body_id or body_id or target.body_id, options)
     end
 
@@ -6737,7 +6730,8 @@ local function apply_registered_armor_variants(now)
             entry.armor_variant_status = "skipped stale registered entry"
             record_event("stale registered entry", tostring(key))
         elseif entry.applied and entry.character and entry.target then
-            local ok, status = apply_armor_variant_with_api(entry.character, entry.target, entry.bone_body_id or entry.body_id)
+            local ok, status = apply_armor_variant_with_api(entry.character, entry.target, entry.bone_body_id or entry.body_id,
+                {avm_npc_id=entry.npc_id, avm_body=entry.body_id})
             entry.armor_variant_ok = ok
             entry.armor_variant_status = status
         end
@@ -6905,8 +6899,9 @@ end
 
 -- 菜单重建保留人物根；只唤醒对应注册项，并保留首次挂骨前的独立资源用于取消。
 (function()
-    local identity = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcIdentity.lua"))()
-    local requests, originals, generation, scope = {}, {}, scene_generation
+    local identity = avm_identity
+    local requests, variants, originals, generation, scope = {}, {}, {}, scene_generation
+    local queues = {requests,variants}
     local terminal = { ready = true, native_restored = true, native_unmodified = true,
         failed = true, superseded = true }
 
@@ -6952,12 +6947,12 @@ end
     local function same(request, other)
         return other and request.npc_id == other.npc_id and request.root == other.root
             and request.input == other.input and request.outfit == other.outfit
-            and request.revision == other.revision
+            and request.revision == other.revision and request.variant_only == other.variant_only
     end
 
     local function receipt(task, status, reason)
         local value = { npc_id = task.npc_id, root = task.root, input = task.input,
-            outfit = task.outfit, revision = task.revision,
+            outfit = task.outfit, revision = task.revision, variant_only = task.variant_only,
             status = status or task.status, reason = reason or task.reason }
         if task.path then value.path = task.path end
         return true, value.reason, value
@@ -6972,21 +6967,23 @@ end
             or type(request.root) ~= "string" or not request.root:match("^[0-9a-f]+$")
             or type(request.input) ~= "string" or not request.input:match("^[0-9a-f]+$")
             or type(request.revision) ~= "number"
+            or request.variant_only ~= nil and (request.variant_only ~= true or not avm_presets.body_id(request.outfit))
             or request.outfit ~= nil and type(request.outfit) ~= "string" then
             return false, "invalid_npc_reload_request"
         end
-        local previous = requests[request.npc_id]
+        local queue = request.variant_only and variants or requests
+        local previous = queue[request.npc_id]
         if same(request, previous) then return receipt(previous) end
         local task = { npc_id = request.npc_id, root = request.root, input = request.input,
             outfit = request.outfit, revision = request.revision, generation = scene_generation,
-            status = "queued", reason = "queued" }
-        requests[task.npc_id] = task
+            status = "queued", reason = "queued", variant_only = request.variant_only }
+        queue[task.npc_id] = task
         return receipt(task)
     end
 
     function API.npc_reload_status(request)
         if type(request) ~= "table" then return false, "invalid_npc_reload_request" end
-        local task = requests[request.npc_id]
+        local task = (request.variant_only and variants or requests)[request.npc_id]
         if not same(request, task) then return receipt(request, "superseded", "request_superseded") end
         return receipt(task)
     end
@@ -7091,7 +7088,8 @@ end
                     local _, root = safe_field(controller, "_Owner")
                     local _, input = safe_field(controller, "_VisualSetting")
                     local _, destroying = safe_field(controller, "_IsDestroy")
-                    if destroying == false and address(root) == task.root and address(input) == task.input
+                    if destroying == false and address(root) == task.root and input
+                        and (not task.input or address(input) == task.input)
                         and is_valid_managed_object(root) then
                         local character = read(accessor, "get_Character")
                         if is_valid_managed_object(character) and address(get_game_object(character)) == task.root then
@@ -7104,12 +7102,7 @@ end
         return nil, "npc_owner_or_input_changed"
     end
 
-    function API.ordinary_reload_target(character, root, entry, npc_id)
-        local task = requests[npc_id]
-        if not task or not task.outfit then return end
-        local current = resolve(task)
-        if not current or not same_runtime_object(current.character, character)
-            or not same_runtime_object(current.root, root) then return end
+    local function equipped_chest(current)
         local _, hunter = safe_field(current.controller, "_HunterEquipCreator")
         local _, creators = safe_field(hunter, "_ArmorCreator")
         local ok, creator = pcall(function()
@@ -7121,7 +7114,16 @@ end
         if not same_runtime_object(visual, current.input) or not is_valid_managed_object(object)
             or read(object, "get_Valid") ~= true then return end
         local name = get_game_object_name(object)
-        local body = body_id_from_object_name(name)
+        return object, name, body_id_from_object_name(name), creators
+    end
+
+    function API.ordinary_reload_target(character, root, entry, npc_id)
+        local task = requests[npc_id]
+        if not task or not task.outfit or task.variant_only then return end
+        local current = resolve(task)
+        if not current or not same_runtime_object(current.character, character)
+            or not same_runtime_object(current.root, root) then return end
+        local object, name, body = equipped_chest(current)
         if body ~= task.outfit or auto_by_body_id[body] then return end
         local _, gender = safe_field(current.input, "_Gender")
         local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
@@ -7137,6 +7139,62 @@ end
         end
         return target, {chest_object=object, chest_name=name, chest_body_id=body,
             source="wmp_owned_armor_creator", cache_route="direct"}
+    end
+
+    local function ready_armor(current,body_id)
+        if read(current.controller,"isBodyReady()") ~= true or read(current.controller,"get_IsEnd()") ~= true then
+            return nil,"avm_model_pending"
+        end
+        local object, name, body, creators = equipped_chest(current)
+        if not object then return nil,"avm_chest_pending" end
+        if body ~= body_id then return nil,"request_superseded" end
+        local parts, has_mesh = {}, false
+        for slot = 0, math.min(creators:get_size()-1,5) do
+            local creator = creators:get_element(slot)
+            local _, part = safe_field(creator,"_Object")
+            if part and read(part,"get_Valid") == true then
+                local _, input = safe_field(creator,"_VisualSetting")
+                if not same_runtime_object(input,current.input) or read(creator,"get_IsReady()") ~= true then
+                    return nil,"avm_parts_pending"
+                end
+                for _, mesh in ipairs(collect_mesh_components_recursive(part)) do
+                    if read(mesh,"get_MeshReady()") ~= true or read(mesh,"get_MaterialReady()") ~= true then
+                        return nil,"avm_materials_pending"
+                    end
+                    has_mesh = true
+                end
+                parts[#parts+1] = part
+            end
+        end
+        if not has_mesh then return nil,"avm_materials_pending" end
+        return parts,{chest_object=object,chest_name=name,chest_body_id=body,source="npc_avm",cache_route="direct"}
+    end
+
+    function API.current_avm_armor(id,root,body)
+        local current = resolve({npc_id=identity.rule_id(id),root=address(root)})
+        local parts = current and ready_armor(current,body)
+        if parts then return parts,address(current.input) end
+    end
+
+    local function refresh_variant(task,current)
+        local kind_ok, kind = pcall(function() return current.character:get_type_definition():get_full_name() end)
+        if kind_ok and (kind == "app.PorterCharacter" or kind == "app.OtomoCharacter") then
+            return set(task,"failed","npc_avm_unsupported_character")
+        end
+        if not config.enabled or not nonhuman_family.admitted({character=current.character,npc_id=task.npc_id}) then
+            return set(task,"failed","npc_avm_disabled")
+        end
+        local body = task.outfit
+        local parts, chest = ready_armor(current,body)
+        if not parts then return set(task,chest=="request_superseded" and "superseded" or "variant_pending",chest) end
+        local resolution = resolve_target(current.character,current.root,new_event_cache_entry(),{
+            npc_id=task.npc_id, extra_roots=parts, disable_session_cache=true, chest_state=chest,
+        })
+        local target = resolution and resolution.target or {body_id=body}
+        local ok, detail = apply_armor_variant_with_api(current.character,target,body,{
+            root_obj=current.root,current_armor=parts,avm_npc_id=task.npc_id,avm_body=body,avm_refresh=true,avm_input=task.input,
+        })
+        set(task,ok and "ready" or detail == "npc_avm_native_setter_incomplete" and "variant_pending" or "failed",detail)
     end
 
     local function retire_restore_entry(current)
@@ -7211,12 +7269,16 @@ end
     function API.update_npc_reloads(update)
         if generation ~= scene_generation then
             originals, generation = {}, scene_generation
-            for _, task in pairs(requests) do
-                if not terminal[task.status] then set(task, "superseded", "scene_changed") end
+            for _, queue in ipairs(queues) do
+                for _, task in pairs(queue) do
+                    if not terminal[task.status] then set(task, "superseded", "scene_changed") end
+                end
             end
         end
         local pending = false
-        for _, task in pairs(requests) do if not terminal[task.status] then pending = true; break end end
+        for _, queue in ipairs(queues) do
+            for _, task in pairs(queue) do if not terminal[task.status] then pending = true; break end end
+        end
         if not pending then return update() end
         local called, ran, reason = pcall(protected, function()
             local active = {}
@@ -7251,6 +7313,18 @@ end
                 end
             end
             update()
+            for _, task in pairs(variants) do
+                if not terminal[task.status] then
+                    local current, detail = resolve(task)
+                    if not current then
+                        set(task,detail == "npc_manager_pending" and "variant_pending" or "superseded",detail)
+                    elseif is_any_player_character(current.character,current.root,true) then
+                        set(task,"failed","player_character_rejected")
+                    else
+                        refresh_variant(task,current)
+                    end
+                end
+            end
             for _, row in ipairs(active) do
                 local task, entry = row.task, row.entry
                 if requests[task.npc_id] == task and entry and entry.stock_prepare_status == "failed" then
@@ -7279,9 +7353,11 @@ end
             return true
         end)
         if not called or ran ~= true then
-            for _, task in pairs(requests) do
-                if not terminal[task.status] then
-                    set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
+            for _, queue in ipairs(queues) do
+                for _, task in pairs(queue) do
+                    if not terminal[task.status] then
+                        set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
+                    end
                 end
             end
         end
@@ -8338,7 +8414,7 @@ local function install_quest_result_hooks()
         end
         if not has_material then return nil, "result_variant_materials_pending" end
         return {character = creator, root = owner, parts = parts, target = target or {body_id = body_id},
-            body_id = body_id, avm_source = avm_source, identity = identity}
+            body_id = body_id, avm_source = avm_source, identity = identity, npc_id=state.npc_id}
     end
 
     local result_variant = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcResultVariant.lua"))().new({
@@ -8352,6 +8428,7 @@ local function install_quest_result_hooks()
         apply = function(actor)
             local ok, status = apply_armor_variant_with_api(actor.character, actor.target, actor.body_id, {
                 root_obj = actor.root, extra_roots = actor.parts, result_avm_source = actor.avm_source, result_avm_delivery = true,
+                avm_npc_id=actor.npc_id,avm_body=actor.body_id,
             })
             return ok, status, diagnostics.armor_variant and diagnostics.armor_variant.config_source
         end,
