@@ -16,7 +16,7 @@ local function type_def(name, size)
     return {get_full_name=function() return name end, get_size=function() return size end}
 end
 
-local Adapter = assert(loadfile("variants/UBS/src/runtime/UbsSkeleton.lua"))()
+local Adapter = assert(loadfile("src/runtime/UbsSkeleton.lua"))()
 local function fixture(options)
     local tests = {sets=0, applied=0, path_queries=0, refs=0}
     local function make_holder(address)

@@ -110,7 +110,7 @@ print("early static startup policy: 6 cases passed")
 
 -- Load the isolated actual module graph too: the native early host has no
 -- global package table or ordinary autorun module search path.
-for _, variant in ipairs({"BoneSystem", "UBS"}) do
+do
     local sandbox, loaded = {}, {}
     for _, name in ipairs({"assert", "error", "ipairs", "next", "pairs", "pcall", "rawget", "rawset",
         "select", "setmetatable", "getmetatable", "tonumber", "tostring", "type", "xpcall",
@@ -121,9 +121,7 @@ for _, variant in ipairs({"BoneSystem", "UBS"}) do
     sandbox.require = function(name)
         if loaded[name] then return loaded[name] end
         local relative = assert(name:match("^WildsMakeoverProject%.(.+)$")):gsub("%.", "/") .. ".lua"
-        local loader
-        if variant == "UBS" then loader = loadfile("variants/UBS/src/runtime/" .. relative, "t", sandbox) end
-        loader = loader or assert(loadfile("src/runtime/" .. relative, "t", sandbox))
+        local loader = assert(loadfile("src/runtime/" .. relative, "t", sandbox))
         local value = loader()
         loaded[name] = value == nil and true or value
         return loaded[name]
@@ -137,4 +135,4 @@ for _, variant in ipairs({"BoneSystem", "UBS"}) do
     assert(result.status == "already_started" and result.stage == "published", result.detail or result.reason)
     assert(loaded["WildsMakeoverProject.NpcAssembly"] and sandbox.package == nil)
 end
-print("PASS BoneSystem/UBS early module graph and already-published session under isolated globals")
+print("PASS unified early module graph and already-published session under isolated globals")

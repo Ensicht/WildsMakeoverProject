@@ -83,7 +83,7 @@ local transport = {json=env.json,package={loadlib=function()
         if stale_id then files[Bridge.RESPONSE].id="previous-command" end
     end
 end}}
-local Client=assert(native_loadfile("src/runtime/SkeletonClient.lua","t",main))()
+local Client=assert(native_loadfile("src/runtime/BoneSystemClient.lua","t",main))()
 local client=Client.new(transport)
 request.extra={unserialized_owner=true}
 local response=assert(client:request("npc_reload",request))
@@ -116,7 +116,7 @@ modules["WildsMakeoverProject.Config.FileStorage"]={}
 modules["WildsMakeoverProject.UbsSkeleton"]={}
 modules["WildsMakeoverProject.ReplacementRules"]={}
 modules["WildsMakeoverProject.SkeletonBridge"]=Bridge
-local UbsClient=assert(native_loadfile("variants/UBS/src/runtime/SkeletonClient.lua","t",main))()
+local UbsClient=assert(native_loadfile("src/runtime/UbsClient.lua","t",main))()
 local ubs=UbsClient.new({})
 ubs.host, ubs.api=bridge.host,{snapshot=function() return {provider="ubs"} end}
 phase="ready"

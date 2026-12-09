@@ -14,8 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = json.loads((ROOT / "source_manifest.json").read_bytes())
 VERSION = MANIFEST["version"]
 BUNDLE = "WildsMakeoverProject"
-BACKENDS = ("BoneSystem", "UBS")
-RELEASE_BACKENDS = tuple(MANIFEST.get("release_backends", BACKENDS))
 LANGUAGES = ("zh", "en")
 DEFAULT_LANGUAGE = "zh"
 COMPATIBILITY = ROOT / "compatibility"
@@ -30,8 +28,8 @@ def delivery_folder(out: Path) -> Path:
     return out / f"{BUNDLE}_v{VERSION}"
 
 
-def installer_path(out: Path, backend: str) -> Path:
-    return delivery_folder(out) / f"{BUNDLE}_{backend}_v{VERSION}.zip"
+def installer_path(out: Path) -> Path:
+    return delivery_folder(out) / f"{BUNDLE}_v{VERSION}.zip"
 
 
 def split_distribution(files: dict[str, bytes]) -> tuple[dict[str, bytes], dict[str, bytes]]:
@@ -60,11 +58,9 @@ def native_inputs(root: Path) -> dict[str, bytes]:
     return result
 
 
-def add_compatibility(files: dict[str, bytes], backend: str, inputs: Path) -> None:
+def add_compatibility(files: dict[str, bytes], inputs: Path) -> None:
     manifest = json.loads(source_path(COMPATIBILITY, "manifest.json").read_bytes())
     for component, spec in manifest.items():
-        if backend not in spec["backends"]:
-            continue
         raw = source_path(inputs, spec["archive"]).read_bytes()
         if sha256(raw) != spec["sha256"]:
             raise BuildError(f"compatibility installer digest differs: {component}")
@@ -77,7 +73,9 @@ def add_compatibility(files: dict[str, bytes], backend: str, inputs: Path) -> No
                 raise BuildError(f"compatibility payload changed: {component}")
             for name in members:
                 if name in runtime:
-                    destination = name
+                    destination = (PREFIX + "Compatibility/BoneSystemLookupEntry.lua"
+                        if component == "BoneSystemLookupFix" and name == "reframework/autorun/BoneSystemLookupFix.lua"
+                        else name)
                 elif name == "LICENSE" or name.startswith("licenses/"):
                     destination = relative(f"licenses/{component}/{name.removeprefix('licenses/')}")
                 else:
@@ -87,7 +85,7 @@ def add_compatibility(files: dict[str, bytes], backend: str, inputs: Path) -> No
                 files[destination] = installer.read(name)
 
 
-def package(backend: str, compiled: Path | None = None,
+def package(compiled: Path | None = None,
             compatibility: Path = COMPATIBILITY, *,
             default_language: str = DEFAULT_LANGUAGE) -> dict[str, bytes]:
     if default_language not in LANGUAGES:
@@ -95,22 +93,11 @@ def package(backend: str, compiled: Path | None = None,
     base, files = collect(ROOT, native=native_inputs(compiled) if compiled else None)
     if base["version"] != VERSION:
         raise BuildError("release version differs from the source manifest")
-    # Both editions ship the same stock sources in WMP's resource directory.
+    # Keep the stock sources in WMP's resource directory.
     for rig in base["stock_rigs"]:
         files[f"natives/STM/WMPSkeleton/{rig}.fbxskel.7"] = files.pop(f"natives/STM/BoneSystem/{rig}.fbxskel.7")
-    if backend == "UBS":
-        overlay = json.loads(source_path(ROOT, "variants/UBS/manifest.json").read_bytes())
-        for name in overlay["remove"]:
-            del files[relative(name)]
-        for name, entry in overlay["replace"].items():
-            relative(name)
-            data = source_path(ROOT, entry["source"]).read_bytes()
-            if entry.get("sha256") and sha256(data) != entry["sha256"]:
-                raise BuildError(f"UBS asset digest changed: {name}")
-            files[name] = data
-
     metadata = "\r\n".join((
-        f"name=少女荒野 / Wilds Makeover Project {backend} v{VERSION}",
+        f"name=少女荒野 / Wilds Makeover Project v{VERSION}",
         f"version={VERSION}",
         "author=Laz, MK",
         f"NameAsBundle={BUNDLE}",
@@ -128,13 +115,7 @@ def package(backend: str, compiled: Path | None = None,
     )) or name.startswith(("reframework/data/GameModDebug/", "reframework/WMPStaticPayloads/"))]
     if bad:
         raise BuildError(f"external or user-owned files in WMP installer: {bad}")
-    stock = "reframework/plugins/WMPBoneSystemBridge.dll"
-    if (stock in files) != (backend == "BoneSystem"):
-        raise BuildError("incorrect skeleton backend")
-    if backend == "UBS" and any(b"WMPBoneSystemBridge.dll" in data or b"wmp_npc_face_gate_control" in data
-                               for name, data in files.items() if name.endswith(".lua")):
-        raise BuildError("UBS Lua uses the old BoneSystem adapter")
-    add_compatibility(files, backend, compatibility)
+    add_compatibility(files, compatibility)
     if len({name.casefold() for name in files}) != len(files):
         raise BuildError("case-insensitive installer path collision")
     return files
@@ -156,19 +137,16 @@ def main() -> None:
     no_links(folder)
     expected: dict[str, bytes] = {}
     result = []
-    for backend in RELEASE_BACKENDS:
-        files = package(backend, args.native.resolve() if args.native else None, args.compatibility.resolve(),
-                        default_language=args.default_language)
-        payload, licenses = split_distribution(files)
-        raw = archive(payload)
-        path = installer_path(out, backend)
-        expected[path.name] = raw
-        for name, data in licenses.items():
-            if expected.setdefault(name, data) != data:
-                raise BuildError(f"external license differs between backends: {name}")
-        result.append({"backend": backend, "folder": folder.name, "archive": path.name,
-                       "sha256": sha256(raw), "members": len(payload)})
-
+    files = package(args.native.resolve() if args.native else None, args.compatibility.resolve(),
+                    default_language=args.default_language)
+    payload, licenses = split_distribution(files)
+    raw = archive(payload)
+    path = installer_path(out)
+    expected[path.name] = raw
+    for name, data in licenses.items():
+        expected[name] = data
+    result.append({"backend": "automatic", "folder": folder.name, "archive": path.name,
+                   "sha256": sha256(raw), "members": len(payload)})
     present = set()
     if folder.is_dir():
         for path in folder.rglob("*"):

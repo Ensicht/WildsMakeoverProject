@@ -55,7 +55,7 @@ local labels = {
         weights_saved = "随机权重已保存，下次重载角色时生效",
         rules_saved = "规则已保存，下次重载角色时生效", rules_removed = "规则已移除，下次重载角色时生效",
         removed = "已移除固定规则，角色下次加载时按剩余规则处理",
-        bone = "BoneSystem处理同步给NPC", unavailable = "套装不可用",
+        bone = "NPC 的 WMP 骨架修正", unavailable = "套装不可用",
         disable_npc = "禁用所选 NPC 的替换", disabled_npc = "不替换的 NPC", enable_npc = "恢复所选 NPC 的替换",
         clerk = "大集会所无名柜员", songstress = "龙人歌姬",
         performance = "优化设置", performance_group = "性能（若卡顿严重，可调节以下选项缓解卡顿）",
@@ -67,6 +67,11 @@ local labels = {
         npc_expression_priority = "启用优先角色规则",
         npc_expression_priority_hint = "（对少数重要 NPC 保留表情，对性能影响较小）",
         npc_expression_view = "优化可视画面外 NPC 的性能开销",
+        ubs_native_unavailable = "UBS 未加载，骨架与套装显隐未接管",
+        old_bonesystem_loaded = "旧 BoneSystem 仍在运行，UBS 未接管",
+        ubs_provider_check_failed = "UBS 状态读取失败",
+        skeleton_backend_conflict = "同时检测到 BS 与 UBS，请只保留一种前置并重启游戏",
+        skeleton_detection_unavailable = "无法识别骨骼前置，请检查 WMP 原生插件",
         sync = "NPC 骨骼同步",
         sync_auto = "自动", sync_pending = "等待确认", sync_waiting = "桥接未就绪",
         sync_manual_off = "手动停用", sync_disable = "排障：停用 NPC 骨骼同步",
@@ -123,7 +128,7 @@ local labels = {
         rules_saved = "Rules saved. Applies the next time the character loads.",
         rules_removed = "Rules removed. Applies the next time the character loads.",
         removed = "Fixed rules removed. Remaining rules apply on the next character load.",
-        bone = "Apply BoneSystem processing to NPCs", unavailable = "Outfit unavailable",
+        bone = "WMP skeleton corrections for NPCs", unavailable = "Outfit unavailable",
         disable_npc = "Disable replacement for selected NPCs", disabled_npc = "NPCs excluded from replacement",
         enable_npc = "Restore replacement for selected NPCs",
         clerk = "Unnamed Grand Hub clerk", songstress = "Wyverian songstress",
@@ -136,6 +141,11 @@ local labels = {
         npc_expression_priority = "Enable priority NPC rules",
         npc_expression_priority_hint = "(Keeps expressions active for a few important NPCs with a small performance impact.)",
         npc_expression_view = "Reduce expression work for NPCs outside the view",
+        ubs_native_unavailable = "UBS is missing. Outfit skeletons and visibility are not managed.",
+        old_bonesystem_loaded = "The old BoneSystem is still active. UBS has not taken over.",
+        ubs_provider_check_failed = "Could not check UBS status",
+        skeleton_backend_conflict = "Both BS and UBS are installed. Keep one prerequisite and restart the game.",
+        skeleton_detection_unavailable = "Could not detect the skeleton backend. Check WMP native plugins.",
         sync = "NPC Skeleton Sync",
         sync_auto = "Automatic", sync_pending = "Awaiting confirmation", sync_waiting = "Bridge not ready",
         sync_manual_off = "Manually disabled", sync_disable = "Troubleshooting: disable NPC skeleton sync",
@@ -157,8 +167,12 @@ local common_ids = {"NPC102_00_001", "NPC101_00_004", "NPC102_00_010", "NPC101_0
     "NPC112_01_040", "NPC201_00_035", "NPC202_01_018", "NPC221_01_008"}
 
 local common_aliases = {NPC112_01_040 = "clerk", NPC202_01_018 = "songstress"}
-local compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"},
+local bs_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"},
     {"sks", "sks_optimization_enabled"}, {"bonesystem", "bonesystem_optimization_enabled"}}
+local shared_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"}, {"sks", "sks_optimization_enabled"}}
+local function compatibility_options(main)
+    return main.skeleton and main.skeleton.provider == "bonesystem" and bs_compatibility_options or shared_compatibility_options
+end
 local expression_distances = {0, 5, 10, 15, 20, 30}
 
 local function npc_name(reader, id, t)
@@ -363,7 +377,7 @@ function Menu:performance(imgui, main, t, language)
     self:expression_settings(imgui, main, t)
     imgui.separator()
     Text.wrap(imgui, t.compatibility_group)
-    for _, spec in ipairs(compatibility_options) do
+    for _, spec in ipairs(compatibility_options(main)) do
         local name, key = spec[1], spec[2]
         local open = imgui.tree_node(t[name] .. "##WMPCompatibility_" .. name)
         if open then
@@ -606,6 +620,12 @@ local function header_field(imgui, label)
     imgui.text(label)
 end
 
+local function backend_status(main, t)
+    local skeleton = main.skeleton
+    local issue = skeleton and skeleton.dependency_issue and skeleton:dependency_issue()
+    return issue and (t[issue] or t.ubs_provider_check_failed)
+end
+
 local function live_status(main)
     local report = main.live_reload and main.live_reload:report()
     if not report then return nil,0 end
@@ -633,6 +653,7 @@ function Menu:header(imgui, main, t)
     local status = t.ready
     if not App.settings_view(main).general.enabled then status = t.paused
     elseif main.last_error then status = t.failed
+    elseif backend_status(main, t) then status = backend_status(main, t)
     elseif static and overrides > 0 then status = t.static_live
     elseif assembly and (assembly.fallback_instances or 0) > 0 then status = t.static_compensation
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
@@ -684,7 +705,7 @@ function Menu:diagnostics(imgui, main, t, language)
     local ready = main.skeleton and main.skeleton.ready == true
     local syncing = value.skeleton.enabled ~= false
     local pending = main.skeleton_configuration and main.skeleton_configuration.pending
-    imgui.text(t.sync .. ": " .. (not ready and t.sync_waiting or pending and t.sync_pending
+    imgui.text(t.sync .. ": " .. (backend_status(main, t) or not ready and t.sync_waiting or pending and t.sync_pending
         or not value.general.enabled and t.paused or syncing and t.sync_auto or t.sync_manual_off))
     local changed, disabled = imgui.checkbox(t.sync_disable .. "##WMPSkeletonOverride", not syncing)
     if changed then self:set_skeleton_enabled(main, not disabled) end
@@ -707,7 +728,7 @@ function Menu:diagnostics(imgui, main, t, language)
         imgui.table_setup_column(t.status,16|32)
         imgui.table_setup_column(t.requested,16|32)
         imgui.table_headers_row()
-        for _, spec in ipairs(compatibility_options) do
+        for _, spec in ipairs(compatibility_options(main)) do
             local name, key = spec[1], spec[2]
             imgui.table_next_row(0,0)
             imgui.table_set_column_index(0)

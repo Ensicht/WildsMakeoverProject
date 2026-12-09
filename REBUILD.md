@@ -1,6 +1,6 @@
 # 从源码重建
 
-本次发行构建 BoneSystem 和 UBS 两版。两个安装 ZIP 与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.2.3` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+本次发行构建统一安装包 `WildsMakeoverProject_v1.2.4.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.2.4` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
 
 在此源码目录运行。默认构建中文包，生成后可按字节核对整个交付目录。
 
@@ -9,11 +9,11 @@ python -B tools/build_release.py --out dist
 python -B tools/build_release.py --out dist --check
 ~~~
 
-源码可以独立成包。`source_manifest.json` 和 `variants/UBS/manifest.json` 固定运行文件和所需资源。共用组件从 `src/runtime` 构建，UBS 专属实现由 `variants/UBS` 提供。需要重编原生模块时用 [原生模块编译](NATIVE.md) 的入口。
+源码可以独立成包。`source_manifest.json` 固定运行文件和所需资源。全部组件从 `src/runtime` 构建，SkeletonClient 在启动时识别前置并选择 BoneSystemClient 或 UbsClient；两个后端保留各自宿主和接口。需要重编原生模块时用 [原生模块编译](NATIVE.md) 的入口。
 
 ## 便携源码复建
 
-1.2.3 源码 ZIP 包含重编全部 10 个 WMP 原生模块所需的固定输入。安装 [原生编译](NATIVE.md) 列出的工具链后，用下面的命令生成 BoneSystem 和 UBS 两个安装 ZIP。
+1.2.4 源码 ZIP 包含重编全部 10 个 WMP 原生模块所需的固定输入。安装 [原生编译](NATIVE.md) 列出的工具链后，用下面的命令生成统一安装 ZIP。
 
 ~~~powershell
 python -B tools/build.py --mingw "C:/tools/llvm-mingw/bin" --msvc-root "C:/tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10"
@@ -27,7 +27,7 @@ python -B tools/build.py --mingw "C:/tools/llvm-mingw/bin" --msvc-root "C:/tools
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。两版均内带 LifetimeGuard 1.0.0 和 SKS 兼容补丁 1.1.0。BoneSystem 版还内带 BoneSystem 查表补丁 1.0.0。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.0 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 的构建入口在 `projects/WMPDependencyCompatibility/artifacts/sks-1.24-upstream/AdaptSKS124.py`。在该脚本目录运行 `python -B AdaptSKS124.py --version 1.1.0 --readme release/1.1.0/README.md --out release/1.1.0/dist` 可独立重建。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -48,11 +48,17 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 `lua54 tests/avm_catalog.lua` 核对 AVM 原版材质名不改变同套五部件编号，覆盖早期静态 Catalog、运行时 Catalog、冻结计划，以及已保存搭配的明确混搭。
 
-在项目根目录运行 `lua54 tests/early_static_startup.lua`，核对提前静态准备、已发布会话复用及两版隔离环境中的实际模块加载。`lua54 tests/ubs_private_skeleton.lua` 核对 UBS 私有骨架的底层资源身份，以及共享就绪检查和即时换装收尾使用的读取接口。
+在项目根目录运行 `lua54 tests/early_static_startup.lua`，核对提前静态准备、已发布会话复用及隔离环境中的实际模块加载。`lua54 tests/ubs_private_skeleton.lua` 核对 UBS 私有骨架的底层资源身份，以及共享就绪检查和即时换装收尾使用的读取接口。
+
+## 统一骨骼后端回归
+
+`lua54 tests/skeleton_backend.lua` 核对 BS、UBS、无前置、双前置冲突，以及 BS 专属查表入口和兼容扩展的隔离。`tests/private_skeleton_startup.lua` 继续验证 BS 私有 VM 和 UBS 主 VM 各自的实际客户端协议。
+
+`python -B tests/unified_package.py` 直接从当前统一 ZIP 运行启动、热加载和显隐消费者，并执行打包后的 BS 查表入口隔离测试；可用第一个参数指定其它安装 ZIP。
 
 ## NPC 即时应用回归
 
-`lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对两版中英文反馈。`tests/static_compensation.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。
+`lua54 tests/npc_policy_reload.lua` 核对指定 NPC 的选择失效及无关角色的会话选择保留。`lua54 tests/npc_reload_changes.lua` 核对套装、脸源与无关设置的影响范围。`lua54 tests/npc_live_reload.lua` 核对排队、请求接受、模型就绪后的骨骼收尾、连续修改与场景切换；`lua54 tests/npc_live_menu.lua` 核对共用菜单在各后端中的中英文反馈。`tests/static_compensation.lua` 同时覆盖静态与动态的即时覆盖、原始来源恢复、拒绝回滚、未就绪时保留当前模型，以及重复提交同一套装时保留显隐验收回执。
 
 `lua54 tests/npc_baseline_loading.lua` 核对异步原始 USER 的单次创建与持有。`lua54 tests/npc_face_prefab_loading.lua` 核对脸部模板的 Standby、Ready 与引用持有；共享 Prefab 的并存和退役由 `tests/static_compensation.lua` 覆盖。`lua54 tests/npc_live_native.lua` 核对原生重建适配器及体格消费者，并复现恢复无捏脸输入时旧角色编辑控制器继续生成头部部件的时序与提交失败回滚。 同时核对主 Lua 重载后无 URI 输入的实际来源恢复，以及身体就绪、头部仍生成时的完成屏障。
 

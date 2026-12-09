@@ -1,4 +1,4 @@
-"""Compile WMP and build both installation ZIPs on Windows x64."""
+"""Compile WMP and build the unified installation ZIP on Windows x64."""
 from argparse import ArgumentParser
 from pathlib import Path
 import subprocess

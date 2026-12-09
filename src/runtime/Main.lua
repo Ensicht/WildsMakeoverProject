@@ -11,7 +11,7 @@ local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
 local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 Main.__index = Main
-Main.VERSION = "1.2.3"
+Main.VERSION = "1.2.4"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",

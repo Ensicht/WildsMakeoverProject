@@ -18,7 +18,7 @@ WORK = PROJECT.parents[1]
 PREFIX = "reframework/autorun/WildsMakeoverProject/"
 README_FILES = frozenset(("README.md", "README_ADVANCED.md"))
 MAX_BYTES = 64 * 1024 * 1024
-MAX_MEMBERS = 512
+MAX_MEMBERS = 528
 GENERATED_INPUTS = {
     "reframework/plugins/WMPStaticSession.dll": "artifacts/native/WMPStaticSession.dll",
     PREFIX + "Compatibility/WMPLifetimeGuardStatus.dll": "artifacts/native-status/WMPLifetimeGuardStatus.dll",
@@ -101,6 +101,7 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
             expected = ("src/runtime/" + name.removeprefix(PREFIX) if name.startswith(PREFIX)
                 else "src/Entry.lua" if name == "reframework/autorun/WildsMakeoverProject.lua"
                 else "src/bootstrap/WMPBoneSystemBridge.lua" if name == "reframework/autorun/WMPBoneSystemBridge/bootstrap.lua"
+                else "src/runtime/BoneSystemLookupEntry.lua" if name == "reframework/autorun/BoneSystemLookupFix.lua"
                 else "assets/runtime/" + name if manifest.get("distribution") != "core" and name in COMPANIONS
                 else None)
             if source != expected:

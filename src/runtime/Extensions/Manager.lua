@@ -9,13 +9,19 @@ end
 
 function Manager.new(env, options)
     options = options or {}
-    return setmetatable({ env = env, options = options, records = {}, closed = false }, Manager)
+    local selected = {}
+    for _, definition in ipairs(definitions) do
+        if not definition.backend or options.skeleton and options.skeleton.provider == definition.backend then
+            selected[#selected + 1] = definition
+        end
+    end
+    return setmetatable({ env = env, options = options, definitions = selected, records = {}, closed = false }, Manager)
 end
 
 function Manager:configure(settings, master_enabled)
     if self.closed then return false, "compatibility_closed" end
     settings = settings or {}
-    for _, definition in ipairs(definitions) do
+    for _, definition in ipairs(self.definitions) do
         local record = self.records[definition.name]
         if not record then
             record = { status = "unavailable", enabled = false }
@@ -58,7 +64,7 @@ end
 
 function Manager:snapshot(refresh, name)
     local result = {}
-    for _, definition in ipairs(definitions) do
+    for _, definition in ipairs(self.definitions) do
         local record = self.records[definition.name]
         local row = { status = record and record.status or "not_started",
             enabled = record and record.enabled or false, message = record and record.message or nil }
@@ -77,8 +83,8 @@ end
 function Manager:close()
     if self.closed then return true end
     self.closed = true
-    for index = #definitions, 1, -1 do
-        local record = self.records[definitions[index].name]
+    for index = #self.definitions, 1, -1 do
+        local record = self.records[self.definitions[index].name]
         if record and record.instance and record.instance.close then
             local ok, accepted, reason = pcall(record.instance.close, record.instance)
             record.status = ok and accepted ~= false and "closed" or "restore_pending"

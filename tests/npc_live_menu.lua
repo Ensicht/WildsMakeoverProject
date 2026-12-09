@@ -46,10 +46,12 @@ local function fixture(Menu, language, receipt)
     end
 end
 
-for _,path in ipairs({"src/runtime/Menu.lua","variants/UBS/src/runtime/Menu.lua"}) do
+for _,provider in ipairs({"bonesystem","ubs","none"}) do
+    local path="src/runtime/Menu.lua"
     local Menu=assert(loadfile(path))()
     for language,t in pairs(expected) do
-        local menu,_,draw=fixture(Menu,language,report)
+        local menu,main,draw=fixture(Menu,language,report)
+        main.skeleton={provider=provider}
         menu:result(true,"reload_queued",{npc=true,hunter=true,restart=true})
         assert(menu.message == "reload_queued","static restart feedback hid queued status")
         local text,calls=draw()
@@ -87,6 +89,13 @@ for _,path in ipairs({"src/runtime/Menu.lua","variants/UBS/src/runtime/Menu.lua"
     assert(menu.message=="mode_pending")
     menu:result(false,"reload_queued",{npc=true})
     assert(menu.message=="failed")
+end
+
+for language, expected_issue in pairs({zh="同时检测到 BS 与 UBS",en="Both BS and UBS are installed"}) do
+    local Menu=assert(loadfile("src/runtime/Menu.lua"))()
+    local _,main,draw=fixture(Menu,language)
+    main.skeleton={provider="none",dependency_issue=function() return "skeleton_backend_conflict" end}
+    assert(draw():find(expected_issue,1,true),"unified menu omitted the conflicting prerequisites")
 end
 
 print("NPC live reload menu feedback passed for BoneSystem and UBS in Chinese and English")

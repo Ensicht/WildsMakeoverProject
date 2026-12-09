@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "01a3d2e6b7b24d5743e48674fba3382c78ba99e403ba4dab7f020f7043abcb47",
+      "sha256": "57b61218cfce4b97661fba6c5c684aaedc9244df66733814dff3eab96a71f311",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "47a1401f4079d91889c91e5fd08f4d4a2c38363de080cef58ef824de0f3a1130",
+      "sha256": "ea5a71671c8eec9581fdb279ee735b21f42596719be0017d03d73236bf7f8f9d",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -266,6 +266,10 @@
       "sha256": "3beb7c86f9b0b7c58af22db19fc6f99445fe609b83c5c7854d99076b0db73a31",
       "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/WyverianPinkyArmsFull.jcns.102"
     },
+    "reframework/autorun/BoneSystemLookupFix.lua": {
+      "sha256": "5913e3879ab2a4217a0379179a7d726650aca7901a33bc5deba3e50f35c00b30",
+      "source": "src/runtime/BoneSystemLookupEntry.lua"
+    },
     "reframework/autorun/WMPBoneSystemBridge/bootstrap.lua": {
       "sha256": "b336b1f7525ed094333bf1c9bf196096fbd3f2b71f6ef1e809b3fef723dec6a3",
       "source": "src/bootstrap/WMPBoneSystemBridge.lua"
@@ -293,6 +297,10 @@
     "reframework/autorun/WildsMakeoverProject/BatchSelection.lua": {
       "sha256": "8cd43b7a62abd252bae2129ba46e04b0ba37885c5f4a98821a071f4da689fbdc",
       "source": "src/runtime/BatchSelection.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/BoneSystemClient.lua": {
+      "sha256": "474f216f9c2584708761dd528170b449a58830d9e9ccd8dbdb38665c607890fc",
+      "source": "src/runtime/BoneSystemClient.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility.lua": {
       "sha256": "7372006c240704a9d3c6d014bfd01346907ab7ccb186f86b168aed098a23ac03",
@@ -387,11 +395,11 @@
       "source": "src/runtime/ExpressionView.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Extensions/Manager.lua": {
-      "sha256": "9817cd5799723af8252c0b61ad2458fda2d63eb4f474c46b02f44eb07c3f941c",
+      "sha256": "d973036cf82438d2ccb5f4578086bdd03e461f941fb534676fd0076666998906",
       "source": "src/runtime/Extensions/Manager.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Extensions/Registry.lua": {
-      "sha256": "23077f16c99701df140d7f0a89a5e228c87329e6b220ff4cb0ae72ca45b3c5a4",
+      "sha256": "c485cc0debec860d0de3d8b1169b1cbce1dce13bc4f22c82b98c50d5a669b818",
       "source": "src/runtime/Extensions/Registry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Extensions/Sks.lua": {
@@ -427,11 +435,11 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "e95f701b000bd4544696eeaed13cbce77a4d5244f89150dd270a602cb8b57796",
+      "sha256": "5b88eee40e6321f216fd16b44f7ceb97967979640681afec77b9429119f3957d",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "9e2f5d2e5892eb63c21f1d297c44d4c3e0f374d763a90bcaf3bf318d58bddaf5",
+      "sha256": "39114e17476c7faeab66372e7fab8ba93cfb7f6542615ed97452917b451cbec0",
       "source": "src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NativeFaceProvider.lua": {
@@ -707,7 +715,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "8f8e5a5970d1d3b0e6fa1ca8ff83050edf6fb010fe4607785a1116fa133181f6",
+      "sha256": "f4524ace22bfdadc3dba7418c0a93cb08c4a931062e5f35699971bc4db1dd66b",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -770,12 +778,16 @@
       "sha256": "22b07ead5dd936f56b6ccaee90073d767a2415a67659347c7a9e1cd9b61a6520",
       "source": "src/runtime/Skeleton.lua"
     },
+    "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
+      "sha256": "3f036b0aaceb54aad3172fdcf88804689c4a766b3a7495caec03069e06eda116",
+      "source": "src/runtime/SkeletonBackend.lua"
+    },
     "reframework/autorun/WildsMakeoverProject/SkeletonBridge.lua": {
       "sha256": "5b98d2938578fa0fe8bf51502a87a117da902c2c0d8bc7d7d8e031cb6080cc2c",
       "source": "src/runtime/SkeletonBridge.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonClient.lua": {
-      "sha256": "474f216f9c2584708761dd528170b449a58830d9e9ccd8dbdb38665c607890fc",
+      "sha256": "7fbdc0cfa24f020270e07bf80518b96deced38533ece7989f8b1fd3a7c65d7bb",
       "source": "src/runtime/SkeletonClient.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonHost.lua": {
@@ -829,6 +841,26 @@
     "reframework/autorun/WildsMakeoverProject/UI/Text.lua": {
       "sha256": "9b69cecb237bc2f56ceb9e7808490536d7d38ce537e4f7ac04c3e8901cb5af4d",
       "source": "src/runtime/UI/Text.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsClient.lua": {
+      "sha256": "d0d1d9b8dd118b1aa87f045466fd96cf2f11f198e41d5af4b1e118c2cbfdc00e",
+      "source": "src/runtime/UbsClient.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsExpressions.lua": {
+      "sha256": "daaa1af9e24edbccf3420b6829c326b387af4344e3b7e008fffa62060c3f7ac2",
+      "source": "src/runtime/UbsExpressions.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsHunterFaceGate.lua": {
+      "sha256": "7313626c7f13d071d3e4a286a9a81f65895924b1481778986e2cec9d098460c6",
+      "source": "src/runtime/UbsHunterFaceGate.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
+      "sha256": "ff65bba8b3fdd0e2a4d6d69e36f648364504b1e3bfd10aa0f85a130ac542e2af",
+      "source": "src/runtime/UbsSelectedOutfit.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
+      "sha256": "3ee29e8568dbfd55feafd627c4500a00a6ae467fdbfe26953879b30abc73259e",
+      "source": "src/runtime/UbsSkeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/VariantPass.lua": {
       "sha256": "231afda8d402b7ed8067945c0fc6bd21852364ee94374137031c6c0afca11a34",
@@ -892,5 +924,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.2.3"
+  "version": "1.2.4"
 }
