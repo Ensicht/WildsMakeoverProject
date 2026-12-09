@@ -51,7 +51,8 @@ local function fixture(options)
     local helmet = object('helmet'); helmet.components = options.no_helper and {} or {['app.HairAdjustController'] = helper}
     local helm = object('helm_creator', {_VisualSetting = input, _Object = helmet}, ready)
     local creators = {helm}
-    for i = 2, 6 do creators[i] = object('armor_creator', {_Object = object('armor'), _Mesh = object('armor_mesh')}, ready) end
+    for i = 2, 6 do creators[i] = object('armor_creator', {_VisualSetting = input,
+        _Object = object('armor'), _Mesh = object('armor_mesh')}, ready) end
     local array = {get_size = function() return 6 end, get_element = function(_, index) return creators[index + 1] end}
     local owner = object('owner', {_Owner = root, _VisualSetting = input, _Access = access,
         _FaceCreator = face_creator, _HunterEquipCreator = object('hunter', {_ArmorCreator = array})},
@@ -110,9 +111,11 @@ local function fixture(options)
         return table.unpack(result, 2, result.n)
     end}
     local head = Head.new(sdk, native, function(value) return value and value.id end)
+    local slots = {}
+    for index = 0, 5 do slots[index] = creators[index + 1] end
     return {head = head, entry = entry, helper = helper, owner = owner, hair = hair, options = options,
-        armors = creators, mesh = mesh, face = face, input = input, object = object,
-        run = function() return head:apply(entry, creators, function() return current end) end,
+        armors = slots, mesh = mesh, face = face, input = input, object = object,
+        run = function() return head:apply(entry, slots, function() return current end) end,
         writes = function() return writes end, retire = function() current = false end,
         replace_hair = function()
             hair = object('hair'); hair.components = {['app.CharacterEditRegion'] = region, ['app.MeshSetting'] = setting,
@@ -152,7 +155,7 @@ local failed = fixture({fail = 'style'})
 ready, reason = failed.run()
 assert(not ready and reason:find('native failed', 1, true) and not failed.entry.head_appearance_stamp)
 local alias = fixture({})
-alias.armors[6].fields._Mesh = alias.mesh
+alias.armors[5].fields._Mesh = alias.mesh
 assert(not alias.run() and alias.writes() == 0, 'equipment alias was edited')
 local ordinary = fixture({no_helper = true})
 ready, reason = ordinary.run()

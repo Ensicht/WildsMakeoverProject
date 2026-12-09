@@ -523,7 +523,7 @@
       "source": "src/runtime/NpcFaceReceiver.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcHeadAppearance.lua": {
-      "sha256": "165b5ef2a1957cf99ee9d46d036f54d0c9eb60dbb5393217678b57c0d9c2d6b5",
+      "sha256": "ba8a64263c40e7538b41bcbaef5a7daf15b23a82572dbd48a78637e198ec7978",
       "source": "src/runtime/NpcHeadAppearance.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcHeadMotionBasis.lua": {

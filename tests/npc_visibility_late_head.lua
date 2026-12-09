@@ -22,6 +22,7 @@ local types,fields,parents={},{},{
     ["via.Transform"]="via.Component",["via.render.Mesh"]="via.Component",[ROOT]="via.Component",
     [REGION]="via.Component",["app.MeshSetting"]="ace.MeshSettingCore",
     [P..".cFaceCreator"]=P..".cBaseCreator",[P..".cBaseCreator"]=V,[V]=C,
+    [H..".cArmorCreator"]=C,
     [B..".cFaceModelInfo"]=B..".cModelInfoBase",
     ["via.render.MeshResourceHolder"]="via.ResourceHolder",["via.render.MeshMaterialResourceHolder"]="via.ResourceHolder",
 }
@@ -181,6 +182,14 @@ local function fixture(detached, head)
     creator.fields._HairObject.valid=false
     local owner=object(P,{_VisualSetting=input,_Access=object("app.NpcAccessor"),_IsActualDestroy=false,_FaceCreator=creator,
         _HunterEquipCreator=object(H,{_ArmorCreator=array(H..".cArmorCreator[]",{},6),_WeaponCreator=array(H..".cWeaponCreator[]",{})})})
+    if head then
+        local armors=owner.fields._HunterEquipCreator.fields._ArmorCreator
+        for slot=0,4 do
+            local armor=object(H..".cArmorCreator",{_VisualSetting=input,_Object=go()})
+            armor.slot=slot
+            armors.items[slot+1]=armor
+        end
+    end
     local entry={source=original,replacement=input,source_held=true,ticket={root=input},key="owner:"..owner.id,
         life_key="same-life",hide_native_face=head==nil,hide_native_hair=head==nil,
         info={owner=owner,object=body,input_event=true,accept_field="_VisualSetting",generation=0}}
@@ -303,6 +312,8 @@ do
     local head={reference=function(entry) return not entry.hide_native_face and not entry.hide_native_hair end,
         apply=function(_,entry,armors,current)
             assert(armors and current(),"ordinary head lost its current armor/owner proof")
+            assert(armors[0] and armors[0].slot==0 and armors[1].slot==1,
+                "runtime changed native Helm=0 / Body=1 slot mapping")
             calls=calls+1
             return ready,"head_parts_pending"
         end}

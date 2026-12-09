@@ -39,7 +39,8 @@ function Head:_apply(entry, armors, owner_current)
     if owner:call('isBodyReady()') ~= true or owner:call('get_IsEnd()') ~= true then
         return false, 'head_body_pending'
     end
-    local helm = armors and armors[1]
+    -- The runtime preserves native ARMOR_PARTS indices: Helm=0, Body=1.
+    local helm = armors and armors[0]
     if not helm or helm:call('get_IsReady') ~= true then return false, 'helmet_pending' end
     if not same(helm:get_field('_VisualSetting'), input) then return false, 'helmet_input_changed' end
     local helmet = helm:get_field('_Object')
