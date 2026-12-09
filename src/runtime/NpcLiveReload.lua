@@ -6,7 +6,51 @@ Reload.__index = Reload
 function Reload.new(options)
     return setmetatable({driver=options.driver, reader=options.reader, now=options.now,
         ready=options.ready, complete=assert(options.complete,"NPC backend completion required"),
-        wake=options.wake, overrides={}, jobs={}, rows={}, revision=0}, Reload)
+        wake=options.wake, overrides={}, jobs={}, rows={}, observed={}, revision=0}, Reload)
+end
+
+local function same_input(left, right)
+    return left and right and left.owner == right.owner and left.actor == right.actor
+        and left.input == right.input and left.outfit == right.outfit
+end
+
+function Reload:observe(entry)
+    local info = entry and entry.info
+    if not info or not info.context or not info.input_event or info.accept_field ~= "_VisualSetting"
+        or info.generation ~= self.driver.generation or entry.disposed
+        or entry.hide_native_face == true or entry.hide_native_hair == true
+        or type(info.npc_id) ~= "string" or type(info.key) ~= "string"
+        or type(info.actor_key) ~= "string" or type(entry.root_key) ~= "string"
+        or type(entry.outfit) ~= "string" then return false end
+    local id = Identity.rule_id(info.npc_id)
+    local token = {owner=info.key, actor=info.actor_key, input=entry.root_key, outfit=entry.outfit}
+    if self.driver.explicit_reload then
+        self.observed[id] = token
+        return false
+    end
+    for _, member in ipairs(Identity.members(id)) do
+        local job = self.jobs[member]
+        if job and not job.observed then return false end
+    end
+    if same_input(self.observed[id], token) then return false end
+    self.observed[id] = token
+    self.revision = self.revision + 1
+    self.jobs[id] = {token=token, observed=true, revision=self.revision, due=0, deadline=self.now()+15}
+    self.rows[id] = {status="accepted", revision=self.revision}
+    if self.wake then self.wake() end
+    return true
+end
+
+function Reload:retire(entry)
+    local info = entry and entry.info
+    local id = info and Identity.rule_id(info.npc_id)
+    local token = info and {owner=info.key, actor=info.actor_key, input=entry.root_key, outfit=entry.outfit}
+    if same_input(self.observed[id], token) then self.observed[id] = nil end
+    local job = id and self.jobs[id]
+    if job and job.observed and same_input(job.token, token) then
+        self.jobs[id] = nil
+        self.rows[id] = {status="superseded", reason="native_input_retired", revision=job.revision}
+    end
 end
 
 function Reload:owns(id)
@@ -45,7 +89,7 @@ function Reload:scene()
     for id, job in pairs(self.jobs) do
         self.rows[id] = {status="scene_changed", revision=job.revision}
     end
-    self.jobs = {}
+    self.jobs, self.observed = {}, {}
 end
 
 local function step(self, id, job)

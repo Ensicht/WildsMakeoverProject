@@ -296,7 +296,7 @@ function Module.new(env, changed)
         visit(actor.go)
     end
 
-    function observer.restored(root, source)
+    function observer.restored(root, source, stock_body)
         local actor, row = current_actor(root)
         if not actor then return true end
         if not restore_helpers then return false, "ubs_restore_contract_unavailable" end
@@ -307,13 +307,14 @@ function Module.new(env, changed)
         actor.hide_spec, actor.tasks, actor.face_addr, actor.cook = nil, nil, nil, nil
         restore_materials(actor)
         actor.hidden, actor.hide_spec, actor.pose = {}, nil, nil
-        actor.tasks, actor.doStart_pending, actor.worn, actor.applied = nil, nil, nil, nil
-        actor.dirty, actor.own_skel, actor.own_rig = true, source.path, source.rig and source.rig.path
+        actor.tasks, actor.doStart_pending = nil, nil
+        actor.worn, actor.applied = stock_body, stock_body and ("wmp-stock|" .. stock_body)
+        actor.dirty, actor.own_skel, actor.own_rig = not stock_body, source.path, source.rig and source.rig.path
         actor.src = {kind="own"}
         cached[actor], aliases[actor] = nil, nil
         local previous = profiles[row]
         profiles[row] = nil
-        if previous then changed(root, previous.part, previous.data, nil) end
+        if previous and not stock_body then changed(root, previous.part, previous.data, nil) end
         return true
     end
 

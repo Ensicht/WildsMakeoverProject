@@ -54,7 +54,7 @@ def runtime():
 
 for test in ('skeleton_backend','private_skeleton_startup','early_static_startup','npc_adult_leg_reload','ubs_private_skeleton','ubs_native_restore','ubs_restore_visibility',
              'npc_live_menu','static_compensation','npc_skeleton_reload','npc_live_reload','npc_live_native',
-             'npc_visibility_late_head','npc_face_prefab_loading','npc_face_capture','npc_fixed_face_reload',
+             'npc_visibility_late_head','npc_head_appearance','npc_face_prefab_loading','npc_face_capture','npc_fixed_face_reload',
              'outfit_source_store','outfit_source_reload','outfit_source_menu','npc_reload_changes'):
     runtime().execute((root / f'tests/{test}.lua').read_text(encoding='utf-8'))
 

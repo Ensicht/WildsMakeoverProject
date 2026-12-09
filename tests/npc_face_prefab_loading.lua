@@ -135,7 +135,8 @@ for _,detail in ipairs({"hunter_face_prefab_pending","hunter_face_prefab_mismatc
             return object(),{face_template_error="female_face_prefab_unavailable",face_template_detail=detail,
                 release=function() released=true;return true end}
         end}})
-    driver.live_reload={overrides={["NPC102_00_001"]={}},owns=function() return true end}
+    driver.live_reload={overrides={["NPC102_00_001"]={}},owns=function() return true end,
+        observe=function() end,retire=function() end}
     local transaction,reason=driver:prepare("setup",{},source)
     local mismatch=type(detail)=="string" and detail:find("mismatch",1,true)
     local prefix=mismatch and "face_unavailable:" or "face_pending:"

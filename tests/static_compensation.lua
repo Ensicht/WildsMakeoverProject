@@ -147,6 +147,13 @@ local function driver(assembly)
     return Driver.new({api=api,native=native,types=Types,projection=Projection,service=service,assembly=assembly}), service
 end
 local function owner(npc) local result=object("controller");result.npc=npc;return result end
+local function observe_acceptance(driver)
+    local seen={accepted={},retired={}}
+    driver.live_reload={overrides={},owns=function() return false end,
+        observe=function(_,entry) seen.accepted[#seen.accepted+1]=entry end,
+        retire=function(_,entry) seen.retired[#seen.retired+1]=entry end}
+    return seen
+end
 local function accept(driver, who, source)
     local rejected=driver.stats.rejected
     local tx, reason = driver:prepare("setup", who, source)
@@ -225,11 +232,18 @@ local adopted=visual(alma,1,35,1)
 adopted.uri=alma_source
 adopted.fields._HunterEquipData.uri=successful.accepted[key(alma_source)].private_equipment
 for i=0,4 do adopted.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[i].fields._IsInstantiate=true end
+local static_observation=observe_acceptance(sd)
 local stable=accept(sd,owner(alma),adopted)
 equal(stable.passthrough,true,"adopted static input passes through")
 equal(sd.stats.built,0,"successful static NPC allocates no dynamic projection")
 equal(successful:report().verified_instances,1,"actual static adoption counted")
 equal(successful:report().dynamic_compensation_instances,0,"static success is not compensation")
+equal(static_observation.accepted[1],stable.entry,"first frozen static adoption notifies completion observer")
+local reused_static=accept(sd,stable.info.owner,adopted)
+equal(reused_static.entry,stable.entry,"same static input reused")
+equal(#static_observation.accepted,2,"reused static input notifies the deduplicating observer")
+sd:retire(stable.entry)
+equal(static_observation.retired[1],stable.entry,"static input retirement cancels its completion observer")
 print("PASS existing successful static instance stays static")
 
 local failed=assemble({{alma,alma_path,alma_source,"shared_catalog_lookup_already_observed"}})
@@ -249,6 +263,7 @@ equal(fd.count,0,"scene ownership retired")
 print("PASS rejection rollback and scene retirement")
 
 local dd, dynamic_service=driver({mode="dynamic"})
+local natural_observation=observe_acceptance(dd)
 -- Dynamic mode keeps its existing selector and appearance behavior.
 dd.native.appearance_source.female_face_pool=false
 local dyn=accept(dd,owner(alma),alma_original)
@@ -256,6 +271,7 @@ equal(dyn.replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorPar
 equal(dynamic_service.draws,1,"dynamic selector invoked")
 equal(dynamic_service.applied_count,1,"dynamic rule acknowledged")
 equal(dyn.entry.static_fallback,nil,"dynamic instance is not compensation")
+equal(natural_observation.accepted[1],dyn.entry,"natural dynamic setup notifies completion observer")
 print("PASS dynamic mode unchanged")
 
 local Menu = require("WildsMakeoverProject.Menu")

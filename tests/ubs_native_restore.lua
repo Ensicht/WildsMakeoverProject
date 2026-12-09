@@ -133,6 +133,43 @@ local function restore(f,source,task)
     return f.protected(function() return f.api.restore_original(f.root,f.motion,f.skeleton,source,task) end)
 end
 
+-- Ordinary WMP armor keeps the NPC's motion rig while the shared pipeline
+-- replaces only its skeleton with the requested male/female stock resource.
+for _, options in ipairs({{}, {no_rig=true}, {no_chest=true}}) do
+    local f=fixture(options); local source=assert(capture(f)); local entry={}
+    local function prepare()
+        return f.protected(function()
+            return f.api.prepare_stock(f.root,f.motion,f.skeleton,source,entry,'ch03_008_0012')
+        end)
+    end
+    if options.no_chest then f.actor.body=false end
+    local before=f.skeleton.holder.path
+    local status,reason=prepare()
+    assert(status=='pending' and reason=='waiting_for_native_pose_cleanup')
+    assert(f.skeleton.holder.path==before, 'stock motion reset wrote the original male skeleton')
+    if not options.no_rig then assert(f.rig.holder.path==paths.rig) end
+    assert(f.layer.rate==1 and not f.actor.bind and not f.actor.pose)
+    f.actor.feet_zero=nil
+    assert(prepare()=='ready')
+    f.skeleton.holder.path='WMPSkeleton/WMP_StockHumanFemale.fbxskel'
+    f.tick()
+    assert(f.skeleton.holder.path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel',
+        'UBS replayed the previous source after stock preparation')
+    assert(f.actor.applied=='wmp-stock|ch03_008_0012' and f.actor.worn=='ch03_008_0012')
+end
+for _, options in ipairs({{rig_ignored=true},{pose_ignored=true}}) do
+    local f=fixture(options); local source=assert(capture(f)); local entry={}
+    local status=f.protected(function()
+        return f.api.prepare_stock(f.root,f.motion,f.skeleton,source,entry,'ch03_008_0012')
+    end)
+    assert(status=='failed', 'ignored stock motion restoration was accepted')
+end
+local missing_rig=fixture({}); local source=assert(capture(missing_rig)); source.rig=nil
+local status,why=missing_rig.protected(function()
+    return missing_rig.api.prepare_stock(missing_rig.root,missing_rig.motion,missing_rig.skeleton,source,{},'ch03_008_0012')
+end)
+assert(status=='failed' and why=='restore_rig_baseline_unavailable')
+
 for _, options in ipairs({{}, {no_rig=true}}) do
     local f=fixture(options)
     local source=assert(capture(f))

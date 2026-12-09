@@ -156,7 +156,7 @@ sdk.to_managed_object=function(pointer) return type(pointer)=="table" and pointe
 local shared={identity=function(value) return value and string.format("%x",value.id) end,
     retain=function(value) value.refs=(value.refs or 0)+1;return true end,
     release=function(value) value.refs=value.refs-1;assert(value.refs>=0);return true end}
-local function fixture(detached)
+local function fixture(detached, head)
     local body,face=go(),go()
     local root=component(body,ROOT);root.parts={}
     local function part(hash,parent,linked_root)
@@ -182,10 +182,10 @@ local function fixture(detached)
     local owner=object(P,{_VisualSetting=input,_Access=object("app.NpcAccessor"),_IsActualDestroy=false,_FaceCreator=creator,
         _HunterEquipCreator=object(H,{_ArmorCreator=array(H..".cArmorCreator[]",{},6),_WeaponCreator=array(H..".cWeaponCreator[]",{})})})
     local entry={source=original,replacement=input,source_held=true,ticket={root=input},key="owner:"..owner.id,
-        life_key="same-life",hide_native_face=true,hide_native_hair=true,
+        life_key="same-life",hide_native_face=head==nil,hide_native_hair=head==nil,
         info={owner=owner,object=body,input_event=true,accept_field="_VisualSetting",generation=0}}
     local native={owns_input=function() return true end}
-    local runtime=assert(Runtime.new({sdk=sdk,api=shared,native=native,adapter=Native,policy=Policy,detached_hair=detached}))
+    local runtime=assert(Runtime.new({sdk=sdk,api=shared,native=native,adapter=Native,policy=Policy,detached_hair=detached,head=head}))
     for _,row in ipairs(runtime.methods) do if row.event=="hair_root_registered" then runtime.hair_registration_hook=true end end
     assert(runtime.hair_registration_hook,"BoneSystem must listen for late head-region registration")
     root.parts[FACE]=face
@@ -194,7 +194,7 @@ local function fixture(detached)
     local details={}
     for _,row in ipairs(runtime.errors) do details[#details+1]=row.message end
     for _,row in ipairs(record.rejected_details or {}) do details[#details+1]=row.reason end
-    assert(face_part.mesh.enabled[1]==false,"existing native Face was not hidden: "..table.concat(details,"; "))
+    assert(face_part.mesh.enabled[1]==(head~=nil),"native Face visibility changed: "..table.concat(details,"; "))
     return {runtime=runtime,root=root,face=face,entry=entry,creator=creator,part=part,children=child_list,
         token={actor=shared.identity(body),owner=entry.key,input=shared.identity(input)}}
 end
@@ -297,3 +297,31 @@ do
     assert(ready==nil and reason=="visibility_owner_missing")
 end
 print("PASS reload completion waits for its own visibility work and rejects retired/stale inputs")
+
+do
+    local calls,ready=0,false
+    local head={reference=function(entry) return not entry.hide_native_face and not entry.hide_native_hair end,
+        apply=function(_,entry,armors,current)
+            assert(armors and current(),"ordinary head lost its current armor/owner proof")
+            calls=calls+1
+            return ready,"head_parts_pending"
+        end}
+    local env=fixture(false,head)
+    assert(calls==0,"head joint references were captured before the bone backend completed")
+    assert(env.runtime:reload_status(env.token)==false)
+    assert(env.runtime:backend_ready(env.token))
+    assert(env.runtime:drain(true,1))
+    assert(calls>0,"ordinary visible heads bypassed helmet adaptation")
+    assert(env.runtime:reload_status(env.token)==false,"unadapted head was reported complete")
+    local hair=env.part(HAIR,env.face)
+    ready=true
+    register(env,hair,HAIR)
+    assert(env.runtime:drain(true,2))
+    assert(env.runtime:reload_status(env.token))
+    assert(hair.mesh.enabled[1],"ordinary hair was blanket-hidden by the MOD visibility policy")
+    local count=calls
+    assert(env.runtime:retire(env.entry))
+    env.runtime:drain(true,10)
+    assert(calls==count,"retired head adapter was called again")
+end
+print("PASS ordinary helmet adaptation shares late head scheduling and completion without hiding the face")

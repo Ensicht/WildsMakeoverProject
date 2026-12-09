@@ -73,6 +73,8 @@ function App:complete_npc_reload(id, token, revision, submitted)
     local status = receipt.status
     if status == "ready" or status == "native_restored" or status == "native_unmodified" then
         if token.outfit and self.visibility then
+            local accepted, reason = self.visibility:backend_ready(token)
+            if accepted ~= true then return "failed", reason end
             local ready, reason = self.visibility:reload_status(token)
             if ready ~= true then return ready == false and "pending" or "failed",reason end
         end

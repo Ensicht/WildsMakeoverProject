@@ -73,3 +73,5 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 `lua54 tests/npc_adult_leg_reload.lua` 使用完整骨架字节和实际派生、缓存模块，核对跨套装重新生成成人腿部修正、同源复用和连续双向切换。`npc_skeleton_reload.lua` 同时核对 BS、UBS 换装后复用原始腿部参考，不从已替换的关节重新采样。
 
 `lua54 tests/npc_visibility_late_head.lua` 运行实际显隐适配器、事件路由与材质策略，核对晚登记的头发和眉毛、晚就绪材质、当前脸部归属及本角色显隐队列完成；保留原注册子物和 UBS 独立头发契约。
+
+`lua54 tests/npc_head_appearance.lua` 核对普通装备的原生头盔适配、同显示模式下晚生成的头发、当前实例绑定和过期对象拒写。`npc_skeleton_reload.lua` 同时覆盖 MOD 与普通男女装备的切换、通用骨架实际挂载和构造完成，以及取消后的原装恢复；UBS 的动作、姿态与足部清理由 `ubs_native_restore.lua` 验证。

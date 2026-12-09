@@ -167,6 +167,7 @@ end
 
 function Driver:dispose(entry)
     if not entry or entry.disposed then return end
+    if self.live_reload then self.live_reload:retire(entry) end
     local actor = entry.info and entry.info.actor_key
     if actor and self.equipped_actors[actor] == entry then self.equipped_actors[actor] = nil end
     self:skeleton_event("retire", entry)
@@ -555,6 +556,7 @@ function Driver:publish(entry, previous)
     self.lives[entry.life_key], life[entry.key] = life, true
     self:skeleton_event("accepted", entry)
     self:visibility_event("accepted", entry)
+    if self.live_reload then self.live_reload:observe(entry) end
 end
 
 function Driver:finish(tx, accepted)
@@ -620,6 +622,7 @@ function Driver:finish(tx, accepted)
     elseif tx.entry and tx.reused then
         self:skeleton_event("accepted", tx.entry)
         self:visibility_event("accepted", tx.entry)
+        if self.live_reload then self.live_reload:observe(tx.entry) end
     end
     self.stats.accepted = self.stats.accepted + 1
     if tx.acknowledges_rule ~= false and not (tx.entry and tx.entry.static_fallback) then

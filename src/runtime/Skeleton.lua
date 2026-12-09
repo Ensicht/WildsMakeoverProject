@@ -2388,6 +2388,19 @@ local function resolve_target(character, root_obj, entry, options)
             ubs_profile = ubs_profile, npc_id = npc_id, chest_state = chest_state, cache_changed = changed}
     end
 
+    -- Only a verified menu request can supply a stock target. Ordinary scene
+    -- discovery still leaves unconfigured NPCs alone.
+    if not auto_by_body_id[chest_state.chest_body_id] and not npc_is_auto_blocked(npc_id) then
+        local target = API.ordinary_reload_target(character, root_obj, entry, chest_state, npc_id)
+        if target then
+            clear_fallback_cache(entry)
+            local changed = update_resolution_cache(entry, npc_id, chest_state)
+            entry.resolved_target = target
+            return {target = target, body_id = target.body_id, npc_id = npc_id,
+                chest_state = chest_state, cache_changed = changed, match_source = "wmp_stock_reload"}
+        end
+    end
+
     local existing_session_key = make_session_unmatched_key(npc_id, chest_state, root_obj, true)
     if options.disable_session_cache ~= true and existing_session_key and session_unmatched_cache[existing_session_key] then
         update_resolution_cache(entry, npc_id, chest_state)
@@ -2589,7 +2602,9 @@ function API.resolve_bone_data(resolution, bone_body_id)
         end
         return selected, "ubs_selected_outfit"
     end
-    if target.wyverian_fallback then return target.wyverian_fallback, "wmp_stock_human" end
+    if target.wyverian_fallback or target.stock_fallback then
+        return target.wyverian_fallback or target.stock_fallback, "wmp_stock_human"
+    end
     return load_bone_config(bone_body_id)
 end
 
@@ -3961,6 +3976,10 @@ local function perform_stage(candidate, motion, custom_skeleton, target, bone_bo
     if cache_entry and candidate.label == "root" and config.mode ~= "probe" then
         local saved, reason = API.capture_npc_bone(candidate.obj, motion, custom_skeleton, cache_entry)
         if not saved then return false, reason end
+        if target.stock_fallback then
+            local prepared, reason = API.prepare_npc_stock(candidate.obj, motion, custom_skeleton, cache_entry, target.body_id)
+            if not prepared then return false, reason end
+        end
     end
     local accepted, status = API.apply_skeleton(candidate, motion, custom_skeleton, target, data,
         original_path, expression_scope, operation)
@@ -7031,6 +7050,19 @@ end
         end
     end
 
+    function API.prepare_npc_stock(root, motion, skeleton, entry, body)
+        if not API.prepare_stock then return true end
+        local original = originals[address(root)]
+        if not original or not original.backend then
+            entry.stock_prepare_status = "failed"
+            entry.stock_prepare_reason = original and original.backend_reason or "restore_baseline_unavailable"
+            return false, entry.stock_prepare_reason
+        end
+        local status, reason = API.prepare_stock(root, motion, skeleton, original.backend, entry, body)
+        entry.stock_prepare_status, entry.stock_prepare_reason = status, reason
+        return status == "ready", reason
+    end
+
     function API.record_npc_bone(root, motion, skeleton, expected, status)
         local original = originals[address(root)]
         if original and original.motion == address(motion) and original.skeleton == address(skeleton) then
@@ -7070,6 +7102,27 @@ end
             end
         end
         return nil, "npc_owner_or_input_changed"
+    end
+
+    function API.ordinary_reload_target(character, root, entry, chest, npc_id)
+        local task = requests[npc_id]
+        if not task or not task.outfit or task.outfit ~= chest.chest_body_id then return end
+        local current = resolve(task)
+        if not current or not same_runtime_object(current.character, character)
+            or not same_runtime_object(current.root, root) then return end
+        local _, gender = safe_field(current.input, "_Gender")
+        local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
+        if not family or gender ~= (family == "ch03" and 1 or 0) then return end
+        local target = entry.stock_reload_target
+        if not target or target.body_id ~= task.outfit then
+            target = {body_id = task.outfit, bone_system_body_id = task.outfit, stock_fallback = {
+                FbxPath = gender == 1 and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
+                Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
+                HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
+            }}
+            entry.stock_reload_target = target
+        end
+        return target
     end
 
     local function retire_restore_entry(current)
@@ -7186,6 +7239,11 @@ end
             update()
             for _, row in ipairs(active) do
                 local task, entry = row.task, row.entry
+                if requests[task.npc_id] == task and entry and entry.stock_prepare_status == "failed" then
+                    set(task, "failed", entry.stock_prepare_reason)
+                elseif requests[task.npc_id] == task and entry and entry.stock_prepare_status == "pending" then
+                    set(task, "bone_pending", entry.stock_prepare_reason)
+                end
                 if requests[task.npc_id] == task and entry and entry.applied
                     and entry.body_id == task.outfit
                     and not (entry.nonhuman_ik_pending or entry.adult_head_pending

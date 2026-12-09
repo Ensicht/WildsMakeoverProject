@@ -399,6 +399,37 @@ function Module.new(env)
                 pose_rate=actor.pose and actor.pose[2] or layer and layer:call("get_BlendRate")}
         end
 
+        function result.prepare_stock(root, motion, skeleton, source, entry, body)
+            if root:get_address() ~= source.root or motion:get_address() ~= source.motion
+                or skeleton:get_address() ~= source.skeleton then return "failed", "bone_components_changed" end
+            local rig = services.get_component(root, "via.motion.RetargetRig")
+            if (rig and rig:get_address() or nil) ~= source.rig_id then
+                return "failed", "native_rig_components_changed"
+            end
+            if rig and not source.rig then return "failed", "restore_rig_baseline_unavailable" end
+            local region = services.get_component(root, "app.CharacterEditRegion")
+            local layer = region and region:get_field("_SequentialPoseBlendLayer")
+            if not entry.stock_prepared then
+                if rig then
+                    source.rig.holder:add_ref()
+                    rig:call("set_RetargetRigAsset", source.rig.holder)
+                end
+                if layer and source.pose_rate ~= nil then layer:call("set_BlendRate", source.pose_rate) end
+                local cleared, reason = selected.restored(root, source, body)
+                if not cleared then return "failed", reason end
+                entry.stock_prepared = true
+            end
+            local holder = rig and rig:call("get_RetargetRigAsset")
+            if rig and (not holder or not Module.matches(holder:call("get_ResourcePath"), source.rig.path)) then
+                return "failed", "native_rig_readback_mismatch"
+            end
+            if layer and source.pose_rate ~= nil and layer:call("get_BlendRate") ~= source.pose_rate then
+                return "failed", "native_pose_readback_mismatch"
+            end
+            if selected.restore_pending(root) then return "pending", "waiting_for_native_pose_cleanup" end
+            return "ready", "native_motion_ready"
+        end
+
         function result.restore_original(root, motion, skeleton, source, task)
             if root:get_address() ~= source.root or motion:get_address() ~= source.motion
                 or skeleton:get_address() ~= source.skeleton then return "failed", "bone_components_changed" end
@@ -444,7 +475,7 @@ function Module.new(env)
 
         function result.apply_skeleton(_, _, skeleton, target, data, original, _, operation)
             local called, accepted, reason = services.measure_root(operation, result.apply_outfit,
-                skeleton, data, original, target.wyverian_fallback ~= nil)
+                skeleton, data, original, target.wyverian_fallback ~= nil or target.stock_fallback ~= nil)
             return called and accepted == true, tostring(called and reason or accepted)
         end
     end

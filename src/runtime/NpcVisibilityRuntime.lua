@@ -22,7 +22,7 @@ local function message(err) return tostring(err):sub(1, 1024) end
 function Runtime.new(options)
     local ok, result = pcall(function()
         local self = setmetatable({ sdk = options.sdk, api = options.api, native = options.native,
-            restore_enabled = options.restore == true, skin = options.skin,
+            restore_enabled = options.restore == true, skin = options.skin, head = options.head,
             generation = options.generation or 0, by_entry = {}, owners = {}, settings = {}, creators = {}, regions = {}, accessories = {},
             hair_roots = {}, retiring = {}, count = 0, forward_count = 0, setting_count = 0, errors = {}, busy = false, closed = false,
             armor_queue = {}, armor_pending = 0, deferred_queue = {}, deferred_pending = 0,
@@ -255,7 +255,7 @@ end
 
 function Runtime:_index_owner(record)
     local entry, index = record.entry, { settings = {}, creators = {}, regions = {}, accessories = {}, objects = {}, object_count = 0 }
-    if record.skin_tint then index.armors = {} end
+    if record.skin_tint or record.head_adaptation then index.armors = {} end
     assert(self.native:owns_input(entry.info, entry.replacement) == true, "visibility wake owner changed")
     local function object(go)
         if not go then return end
@@ -311,7 +311,7 @@ function Runtime:_index_owner(record)
         end
     end
     for _, field in ipairs(self.owner_creators) do creator(field:get_data(entry.info.owner)) end
-    if entry.hide_native_hair == true then
+    if entry.hide_native_hair == true or record.head_adaptation then
         local root, parts = self.adapter:registered_head_parts(entry.info.object)
         if root then
             if self.hair_registration_hook then index.hair_root = tonumber(self.api.identity(root), 16) end
@@ -504,6 +504,26 @@ function Runtime:_process(record, event, source_id)
             end
         else self:_error("skin_tint", writes, record) end
     end
+    if record.head_adaptation then
+        if not record.head_backend_ready then
+            record.pending, record.head_status, record.head_reason = true, "pending", "waiting_for_bone_completion"
+            self:_defer(record)
+            return false
+        end
+        local ok, ready, reason, receipt = pcall(self.head.apply, self.head,
+            record.entry, index.armors, function()
+                return record.active and record.generation == self.generation and not record.entry.disposed
+                    and self.native:owns_input(record.entry.info, record.entry.replacement)
+            end)
+        record.head_status, record.head_reason, record.head_receipt = ok and (ready and "ready" or "pending") or "failed",
+            ok and reason or tostring(ready), receipt
+        if not ok then self:_error("head_adaptation", ready, record) end
+        if not ok or ready ~= true then
+            record.pending = true
+            self:_defer(record)
+            return false
+        end
+    end
     -- A later native event may already have collected the same completed cohort.
     -- Preserve a reentrant new notification instead of clearing its work.
     if record.armor_serial == armor_serial then self:_drop_armor(record) end
@@ -587,11 +607,26 @@ function Runtime:accepted(entry)
             if ok then record.skin_tint = tint
             else self:_error("skin_reference", tint, record) end
         end
+        if self.head then record.head_adaptation = self.head.reference(entry) == true end
         self.by_entry[entry], self.owners[object_id] = record, record
         self.count, self.stats.accepted = self.count + 1, self.stats.accepted + 1
         self.forward_count = self.forward_count + 1
     end
     return self:_event(record, "created")
+end
+
+function Runtime:backend_ready(token)
+    local record = self.owners[token.actor]
+    if not record or not record.active or record.forward_stopped or record.entry.disposed
+        or record.generation ~= self.generation or record.key ~= token.owner
+        or self.api.identity(record.entry.replacement) ~= token.input then
+        return nil, "visibility_owner_changed"
+    end
+    if record.head_adaptation and not record.head_backend_ready then
+        record.head_backend_ready, record.pending, record.retry_due = true, true, nil
+        self:_defer(record, "bone_ready")
+    end
+    return true
 end
 
 function Runtime:reload_status(token)
@@ -838,6 +873,9 @@ function Runtime:snapshot(full)
             local row = { key = record.key, generation = record.generation,
                 pending = record.pending, state = record.state, targets = record.target_count,
                 error = record.error, rejected = record.rejected, rejected_details = rejected }
+            if record.head_adaptation then
+                row.head = {status = record.head_status, reason = record.head_reason, receipt = record.head_receipt}
+            end
             if full then
                 row.owner_revalidations = record.owner_revalidations
                 row.last_owner_proof_error = record.last_owner_proof_error

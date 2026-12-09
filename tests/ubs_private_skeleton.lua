@@ -108,4 +108,9 @@ verify({fallback=true}, true, "wmp_special_skeleton_applied", {sets=1, applied=1
 verify({native_resource=32, unknown_layout=true}, false, "wmp_skeleton_holder_layout_unavailable",
     {sets=0, applied=0, path_queries=0})
 verify({native_resource=32,author_path=true}, true, "outfit_skeleton_ready", {sets=0, applied=0, path_queries=1}, body)
+local stock, receiver, counts=fixture({native_resource=128})
+stock.initialize_skeleton({measure_root=function(_, callback, ...) return pcall(callback, ...) end})
+local ready, why=stock.apply_skeleton(nil,nil,receiver,{stock_fallback={}}, {FbxPath=private}, body,nil,{})
+assert(ready and why=='wmp_special_skeleton_applied' and receiver.address==64
+    and counts.sets==1 and counts.applied==1, 'ordinary stock target waited for a nonexistent author skeleton')
 print("PASS UBS private skeleton identity, stale assignment, source, layout, fallback, and ordinary outfit")

@@ -180,11 +180,13 @@ local function fixture(options)
         return native_loadfile(path, mode, child or env)
     end
     local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
-    function backend.apply_skeleton(candidate, _, skeleton)
+    function backend.apply_skeleton(candidate, _, skeleton, _, data)
         assert(depth > 0, "requested bone stage escaped native global frame")
         calls.stages = calls.stages + 1
         -- Stock BoneSystem may mutate the current holder in place.
-        if not options.no_write then skeleton.fields.holder.fields.path = "BoneSystem/Test.fbxskel" end
+        if not options.no_write then
+            skeleton.fields.holder.fields.path = options.stock and backend.resource_path(data) or "BoneSystem/Test.fbxskel"
+        end
         if options.rebuild_pending then
             for _, value in pairs(actors) do
                 if value.root == candidate.obj then value.motion.fields.ready = false end
@@ -198,7 +200,17 @@ local function fixture(options)
         end
         return true, "test_stage_ok"
     end
+    if options.stock then
+        backend.resource_path = function(data)
+            return (data.FbxPath:match('^WMP_') and 'WMPSkeleton/' or 'BoneSystem/') .. data.FbxPath .. '.fbxskel'
+        end
+    end
     if options.ubs then backend.outfit_profile = function() end end
+    if options.stock_motion then
+        backend.prepare_stock = function()
+            return options.stock_motion, 'waiting_for_native_pose_cleanup'
+        end
+    end
     if options.ubs_restore then
         backend.capture_original = function(root)
             assert(depth > 0, "UBS baseline capture escaped native global frame")
@@ -248,6 +260,66 @@ local function fixture(options)
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
         tick = tick, request = request, status = status, object = object }
+end
+
+-- An equipped vanilla set has no BS index row. It must replace the last mod
+-- skeleton with the requested physique, then preserve the true native inverse.
+for _, options in ipairs({{stock=true}, {stock=true, ubs=true, ubs_restore=true}}) do
+    local f = fixture(options)
+    local function apply(outfit, gender, revision)
+        f.nata.chest.fields.name = outfit
+        f.nata.controller.fields._VisualSetting = f.object({_Gender=gender})
+        local req = f.request(f.nata, outfit, revision)
+        assert(f.service.npc_reload(req)); f.tick()
+        assert(f.status(req).status == 'ready', f.status(req).reason)
+        return f.status(req).path
+    end
+    assert(apply('ch03_034_0012', 1, 1) == 'BoneSystem/Test.fbxskel')
+    assert(apply('ch03_008_0012', 1, 2) == 'WMPSkeleton/WMP_StockHumanFemale.fbxskel',
+        'ordinary female equipment retained the prior mod skeleton')
+    assert(apply('ch02_008_0012', 0, 3) == 'WMPSkeleton/WMP_StockHumanMale.fbxskel')
+    assert(apply('ch03_035_0012', 1, 4) == 'BoneSystem/Test.fbxskel')
+    assert(apply('ch03_008_0012', 1, 5) == 'WMPSkeleton/WMP_StockHumanFemale.fbxskel')
+    f.nata.chest.fields.name = 'native_chest'
+    local cancel = f.request(f.nata, nil, 6)
+    assert(f.service.npc_reload(cancel)); f.tick(); f.tick()
+    assert(f.status(cancel).status == 'native_restored', f.status(cancel).reason)
+    assert(f.nata.skeleton.fields.holder.fields.path == f.nata.original_path)
+end
+for _, options in ipairs({{stock=true,no_write=true}, {stock=true,epoch_pending=true}}) do
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local req=f.request(f.nata,'ch03_008_0012',1)
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(f.status(req).status~='ready', 'ordinary stock target bypassed skeleton readback/construction')
+end
+local unrequested=fixture({stock=true})
+unrequested.nata.chest.fields.name='ch03_008_0012'
+unrequested.nata.controller.fields._VisualSetting=unrequested.object({_Gender=1})
+unrequested.tick(); unrequested.tick()
+assert(unrequested.calls.stages==0, 'stock fallback expanded ordinary scene discovery')
+local mismatched=fixture({stock=true})
+mismatched.nata.chest.fields.name='ch03_008_0012'
+mismatched.nata.controller.fields._VisualSetting=mismatched.object({_Gender=0})
+local bad=mismatched.request(mismatched.nata,'ch03_008_0012',1)
+assert(mismatched.service.npc_reload(bad)); mismatched.tick()
+assert(mismatched.status(bad).status~='ready' and mismatched.calls.stages==0,
+    'stock fallback ignored the actual visual physique')
+for _, options in ipairs({{stock=true,ubs=true,stock_motion='ready'},
+    {stock=true,ubs=true,ubs_restore=true,stock_motion='pending'}}) do
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local req=f.request(f.nata,'ch03_008_0012',1)
+    assert(f.service.npc_reload(req)); f.tick()
+    local status=f.status(req)
+    if options.ubs_restore then
+        assert(status.status=='bone_pending' and status.reason=='waiting_for_native_pose_cleanup')
+    else
+        assert(status.status=='failed' and status.reason=='restore_baseline_unavailable')
+    end
+    assert(f.calls.stages==0, 'stock skeleton was committed before native motion restoration')
 end
 
 -- Explicit entry replacement must recover the native reference after the root

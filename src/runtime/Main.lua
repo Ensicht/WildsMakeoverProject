@@ -8,6 +8,7 @@ local copy = require("WildsMakeoverProject.Config.Values").copy
 local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
+local NpcHeadAppearance = require("WildsMakeoverProject.NpcHeadAppearance")
 local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
@@ -276,6 +277,7 @@ function Main:install(entry_us)
         local visibility, visibility_error = m.NpcVisibilityRuntime.new({ sdk = env.sdk, api = api, native = native,
             policy = m.NpcVisibility, adapter = m.NpcVisibilityNative, generation = 0, restore = false,
             detached_hair = self.skeleton.detached_hair == true,
+            head = NpcHeadAppearance.new(env.sdk, native, api.identity),
             skin = NpcSkinTint.new(env.sdk, api.identity, Vector4f and Vector4f.new) })
         self.visibility = visibility
         if not visibility then self:error("npc_visibility", visibility_error) end

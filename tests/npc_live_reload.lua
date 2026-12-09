@@ -319,8 +319,14 @@ do
     end
     reply.npc_reload.status="ready"
     local visible,detail,visibility_calls=false,"visibility_pending",0
-    app.visibility={reload_status=function(_,current)
+    local backend_ready=false
+    app.visibility={backend_ready=function(_,current)
+        assert(current==token and reply.npc_reload.status=="ready")
+        backend_ready=true
+        return true
+    end, reload_status=function(_,current)
         assert(current==token)
+        assert(backend_ready,"visibility completed before the backend-ready boundary")
         visibility_calls=visibility_calls+1
         return visible,detail
     end}
@@ -346,6 +352,58 @@ do
     failure="npc_reload_receipt_mismatch"
     status,reason=complete(true)
     assert(status=="failed" and reason==failure)
+end
+
+-- Accepted ordinary inputs (including a frozen static USER) need only backend
+-- completion; observing them must never recreate the already-built NPC.
+do
+    local env,reload=fixture({nata})
+    reload.driver.generation=3
+    local function entry(input, options)
+        options=options or {}
+        return {key='owner',root_key=input,outfit='ch03_008_0012',
+            hide_native_face=options.hide_face or false,hide_native_hair=options.hide_hair or false,
+            static_input=options.static_input,
+            info={key='owner',actor_key='abc',npc_id=early,generation=3,
+                context=not options.no_context and {} or nil,input_event=true,accept_field='_VisualSetting'}}
+    end
+    local accepted=entry('100',{static_input=true})
+    assert(reload:observe(accepted) and reload.jobs[nata].token.input=='100')
+    assert(not reload:owns(nata), 'ordinary initialization changed the user rule overrides')
+    assert(not reload:observe(accepted), 'same accepted input was queued twice')
+    env.check=function() return false,'mesh_pending' end
+    assert(reload:work() and not env.completions and #env.requests==0)
+    env.time=0.11;env.check=function() return true end
+    assert(not reload:work() and env.completions==1 and reload.rows[nata].status=='applied')
+    assert(not reload:observe(accepted), 'completed input was queued again')
+    local next_input=entry('200')
+    assert(reload:observe(next_input) and reload.jobs[nata].token.input=='200')
+    reload:retire(accepted)
+    assert(reload.jobs[nata], 'old retirement removed a newer input')
+    reload:retire(next_input)
+    assert(not next(reload.jobs), 'retired accepted input stayed in the completion queue')
+    assert(not reload:observe(entry('300',{hide_face=true})))
+    assert(not reload:observe(entry('300',{no_context=true})), 'cutscene was submitted to the scene resolver')
+    reload.driver.explicit_reload={}
+    assert(not reload:observe(entry('300')), 'explicit synchronous acceptance stole the active user job')
+    reload.driver.explicit_reload=nil
+    assert(not reload:observe(entry('300')), 'explicit accepted input was queued again on reuse')
+    reload:configure({outfits={[nata]=true}})
+    local user_job=reload.jobs[nata]
+    assert(not reload:observe(entry('400')) and reload.jobs[nata]==user_job)
+    reload:retire(entry('300'))
+    assert(reload.jobs[nata]==user_job, 'retirement cancelled a pending user configuration')
+    reload:scene()
+    assert(reload:observe(accepted), 'new scene could not observe an input after scene invalidation')
+    local before=reload.jobs[nata]
+    env.check=function()
+        assert(reload:observe(entry('500')))
+        return true
+    end
+    reload:work()
+    assert(reload.jobs[nata]~=before and reload.jobs[nata].token.input=='500'
+        and not reload.jobs[nata].model_ready, 'stale model return overwrote a newer natural input')
+    assert(#env.requests==0)
 end
 
 print("NPC live reload scheduling and backend completion passed")
