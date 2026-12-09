@@ -278,7 +278,15 @@ local function live_fixture(assembly, npc, original, options)
     local d, service = driver(assembly)
     local who, holder = owner(npc), object("param_holder")
     holder.controller = who
-    local clock, requests, baseline_reads = 0, 0, 0
+    local clock, requests, baseline_reads, scope_depth = 0, 0, 0, 0
+    d.native.with_global_frame = function(callback)
+        if options.no_prebuild_scope then return nil,"native_global_frame_context_unavailable" end
+        scope_depth=scope_depth+1
+        local values=table.pack(pcall(callback))
+        scope_depth=scope_depth-1
+        if not values[1] then error(values[2],0) end
+        return table.unpack(values,2,values.n)
+    end
     local baseline_path = options.baseline_path or "WMPBaseline/" .. npc .. ".user"
     local baseline_original, baseline_published = original.uri, false
     assembly.api = assembly.api or {}
@@ -306,6 +314,10 @@ local function live_fixture(assembly, npc, original, options)
         service.current_faces = (service.current_faces or 0) + 1
         equal(id, npc, "current face selection target")
         if options.face_pending then return nil, "face_sources_pending" end
+        if options.require_prebuild_scope and scope_depth==0 then
+            return nil,"face_sources_pending",{source="preset:17",managed_step="npc_private_face_unavailable",
+                error="sol_lua_push: appearance returned outside global frame"}
+        end
         local donor = object("app.characteredit.protagonist.cXXAppearance")
         local result, reason = prepare(self, donor, "hunter", "current-face")
         return result, result and "current-face" or reason
@@ -326,6 +338,7 @@ local function live_fixture(assembly, npc, original, options)
         return {owner=who, source=who.current, actor=who.id}
     end
     d.native.request_reload = function(_, target, replacement, owned_input, is_accepted)
+        equal(scope_depth,0,"prebuild scope did not close before the native request")
         requests = requests + 1
         local prepared = assert(d.explicit_reload, "projection must exist before requesting native rebuild")
         equal(target.owner,who,"native request retains the resolved actor")
@@ -378,6 +391,35 @@ local function request_live(fixture, changes)
     fixture.reload:work()
     return fixture.reload:report().instances[fixture.who.npc]
 end
+
+-- Explicit prebuild runs on the Lua update callback, outside a native input
+-- event. The appearance factory must hand its result to a retained ticket
+-- before the engine can process deferred releases at the end of that scope.
+do
+    local native=visual(alma,1,0,0);native.uri=alma_source
+    local guarded=live_fixture(assemble({{alma,alma_path,nil,alma_source}}),alma,native,{require_prebuild_scope=true})
+    guarded.who.current=native
+    local select=guarded.service.select
+    for i,id in ipairs({35,34,57,66,35}) do
+        guarded.service.select=function(self)
+            local profile=select(self)
+            profile.body_id=("ch03_%03d_0012"):format(id)
+            for _,pair in pairs(profile.parts) do pair.id,pair.sub_id=id,1 end
+            return profile
+        end
+        local row=request_live(guarded,{outfits={[alma]=true}})
+        equal(row.status,"accepted","face factory ran outside the explicit prebuild frame")
+        equal(guarded.requests(),i,"protected prebuild never reached native recreation")
+        guarded.advance();guarded.reload:work()
+        equal(guarded.reload.rows[alma].status,"applied","protected prebuild did not finish")
+    end
+    guarded.options.no_prebuild_scope=true
+    local row=request_live(guarded,{outfits={[alma]=true}})
+    equal(row.status,"failed","unavailable native scope reported success")
+    equal(row.reason,"native_global_frame_context_unavailable","scope failure detail lost")
+    equal(guarded.requests(),5,"failed scope still submitted a native request")
+end
+print("PASS repeated explicit face prebuilds retain native temporaries inside GlobalFrame and reject missing context")
 
 -- A late static compensation is replaced in place, and its per-process edit
 -- remains authoritative when the native game later sends the old source again.

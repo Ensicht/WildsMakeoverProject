@@ -428,7 +428,8 @@ local tribe_nodes = {"_GenderIdentity","_HairStyle","_EyebrowStyle","_BeardStyle
 
 local function load_nodes(self, target, source, names, remote)
     for _, name in ipairs(names) do
-        local src, dst = assert(source:get_field(name)), assert(target:get_field(name))
+        local src = assert(source:get_field(name))
+        local dst = assert(target:get_field(name))
         local kind = src:get_type_definition():get_full_name()
         if kind ~= dst:get_type_definition():get_full_name() then
             return nil, "unsupported"

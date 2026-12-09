@@ -236,11 +236,17 @@ function Native:face_appearance(npc_id, same_gender, recipient, required, frozen
     end
     local function appearance_userdata(_, original, source_kind, source_id)
         local copy, reason
+        local fixed = source_id and service.fixed_face_available and service:fixed_face_available(source_id)
+        local donor = original
+        if fixed then
+            donor, reason = service:materialize_fixed_face(source_id)
+            if not donor then return nil, reason, "npc_detached_face_unavailable" end
+        end
         if same_gender then
             local original_edit = recipient and recipient:call("get_Appearance")
-            copy, reason = service:face_on_female(original_edit, original)
-        elseif source_id and service.fixed_face_available and service:fixed_face_available(source_id) then
-            copy, reason = service:materialize_fixed_face(source_id)
+            copy, reason = service:face_on_female(original_edit, donor)
+        elseif fixed then
+            copy = donor
         else
             copy, reason = service:snapshot_face_source(original, source_kind)
         end

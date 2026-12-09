@@ -116,7 +116,8 @@ do
 end
 
 -- Live prebuild keeps the displayed NPC intact and reports its actual wait.
-for _,detail in ipairs({"hunter_face_prefab_pending","hunter_face_prefab_mismatch"}) do
+for _,detail in ipairs({"hunter_face_prefab_pending","hunter_face_prefab_mismatch",
+    {source="local",managed_step="npc_private_face_unavailable",error="face copy failed"}}) do
     local source=object({_ParamPackOwCategory=1})
     local profile={body_id="ch03_035_0012",gender=1,parts={}}
     for _,part in ipairs(Armor.parts) do profile.parts[part]={id=35,sub_id=1} end
@@ -136,8 +137,10 @@ for _,detail in ipairs({"hunter_face_prefab_pending","hunter_face_prefab_mismatc
         end}})
     driver.live_reload={overrides={["NPC102_00_001"]={}},owns=function() return true end}
     local transaction,reason=driver:prepare("setup",{},source)
-    local prefix=detail:find("mismatch",1,true) and "face_unavailable:" or "face_pending:"
-    assert(not transaction and reason==prefix.."female_face_prefab_unavailable:"..detail)
+    local mismatch=type(detail)=="string" and detail:find("mismatch",1,true)
+    local prefix=mismatch and "face_unavailable:" or "face_pending:"
+    assert(not transaction and reason==prefix.."female_face_prefab_unavailable"..(type(detail)=="string" and ":"..detail or ""))
+    assert(driver:report().last_face_deferred.detail==detail,"discarded prebuild lost the face failure detail")
     assert(released and source.refs==0 and driver.count==0,"pending prebuild retained an incomplete input")
 end
 

@@ -345,13 +345,21 @@ function Sources:choose(actor, prefer_ready, capture_private, native_female, ali
                 end
             else
                 local value, physique, guard
-                status, value, physique, step, guard = read(self, row, batch, true)
+                if fixed and capture_private and self.host.fixed_face_available
+                    and self.host:fixed_face_available(id) then
+                    -- NPC projections materialize fixed graphs themselves.
+                    -- Do not make their next input depend on a cached native donor.
+                    status = "ready"
+                else
+                    status, value, physique, step, guard = read(self, row, batch, true)
+                end
                 if status == "ready" then
                     local capture = capture_private or (not fixed and (self.snapshot or self.host.snapshot_face_source))
                     local ok, detached, reason, detail, identity = true, value
                     if capture then
                         -- Fixed NPC parameters already use the hunter type.
-                        ok, detached, reason, detail, identity = pcall(capture, self.host, value, fixed and "hunter" or row.kind, id)
+                        ok, detached, reason, detail, identity = xpcall(capture, debug.traceback,
+                            self.host, value, fixed and "hunter" or row.kind, id)
                     end
                     if ok and detached and guard then
                         local checked, still_same = pcall(guard)
@@ -364,7 +372,7 @@ function Sources:choose(actor, prefer_ready, capture_private, native_female, ali
                     else
                         status = ok and reason == "unsupported" and "unsupported" or "pending"
                         step = detail or (capture_private and "npc_private_face_unavailable" or "managed_face_graph_unavailable")
-                        if not ok and capture_private then snapshot_error = tostring(detached):sub(1, 256) end
+                        if not ok and capture_private then snapshot_error = tostring(detached):sub(1, 1024) end
                     end
                 end
             end

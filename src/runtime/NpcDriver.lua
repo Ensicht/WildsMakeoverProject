@@ -502,6 +502,8 @@ function Driver:prepare(event, owner, incoming, accessor)
     end
     entry.replacement, entry.ticket = replacement, ticket
     if live and ticket.face_template_error then
+        self.last_face_deferred = {npc_id=info.npc_id, visual=info.source_uri,
+            reason=ticket.face_template_error, detail=ticket.face_template_detail}
         local reason = "face_pending:" .. ticket.face_template_error
         if type(ticket.face_template_detail) == "string" then
             if ticket.face_template_detail:find("mismatch",1,true) then
@@ -706,7 +708,11 @@ end
 function Driver:reload(id)
     local target, reason = self.native:reload_target(id)
     if not target then return false, nil, reason end
-    local tx, why = self:prepare("recreate",target.owner,target.source)
+    local frame = self.native.with_global_frame
+    if type(frame) ~= "function" then return false, nil, "native_global_frame_unavailable" end
+    -- Appearance factories return native temporaries before Lua can retain
+    -- them. Keep deferred releases suspended through the complete prebuild.
+    local tx, why = frame(function() return self:prepare("recreate",target.owner,target.source) end)
     if not tx then return false, nil, why or "reload_input_unavailable" end
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
