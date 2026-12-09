@@ -416,6 +416,11 @@ function Assembly:retained_original(id, uri)
     return false
 end
 
+function Assembly:encounter_input(id, uri)
+    local key = resource_key(uri)
+    return key and self.encounter_inputs and self.encounter_inputs[id .. ":" .. key] == true
+end
+
 function Assembly:live_profile(id, uri)
     local key = resource_key(uri)
     for _, row in ipairs(self.plan and self.plan.states or {}) do
@@ -608,6 +613,14 @@ function Assembly:prepare(resolve_catalog, inventory, compatibility, publisher, 
         local coverage = assert(self.json.load_string(bytes), "invalid_materialization_report")
         local bindings, counts = verified_rows(self.plan, coverage)
         self.coverage = counts
+        -- Only a planned encounter draw can enter the live selector here.
+        -- A refused static publication keeps its original input.
+        for _, row in ipairs(self.plan.states) do
+            if row.reason == "encounter_random" and not row.outfit then
+                self.encounter_inputs = self.encounter_inputs or {}
+                self.encounter_inputs[row.npc .. ":" .. resource_key(row.source_visual or row.asset)] = true
+            end
+        end
         step = "restore_publication"
         local snapshot = self.api.peek()
         self.native_materialization_us = snapshot.materialization_us
@@ -627,7 +640,8 @@ function Assembly:prepare(resolve_catalog, inventory, compatibility, publisher, 
         self.face_states = #diagnostics > 0 and diagnostics or nil
         if counts.materialized == 0 then
             self.prepared = true
-            self.reason = counts.unsupported > 0 and "unsupported_target_states" or "all_targets_retain_original"
+            self.reason = counts.unsupported > 0 and "unsupported_target_states"
+                or self.encounter_inputs and "encounter_runtime" or "all_targets_retain_original"
             return
         end
         -- Generating bytes is insufficient to register a live instance. Only

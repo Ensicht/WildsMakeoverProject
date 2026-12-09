@@ -157,6 +157,7 @@ function Driver:needs_inputs()
     if self.assembly and self.assembly.mode ~= "dynamic" then
         -- Published faces need an input callback before they count as verified.
         return self.count > 0 or #self.cleanup > 0 or next(self.assembly.accepted) ~= nil
+            or self.assembly.encounter_inputs ~= nil
     end
     -- Configuring the next load must not release a currently accepted input.
     return self.count > 0 or next(self.roots) ~= nil or #self.cleanup > 0
@@ -345,9 +346,12 @@ function Driver:prepare(event, owner, incoming, accessor)
     local origin = self.roots[self.api.identity(source)]
     local previous = self.entries[info.key]
     local live = self.live_reload and self.live_reload:owns(info.npc_id)
+    local assembly = self.assembly
+    local encounter = assembly and assembly.encounter_inputs
+        and assembly:encounter_input(info.npc_id, origin and origin.info.source_uri or info.source_uri)
     info.live_reload = live or nil
-    if not live and self.assembly and self.assembly.mode ~= "dynamic" then
-        local tx, reason = self.assembly:observe(self, info)
+    if not live and not encounter and assembly and assembly.mode ~= "dynamic" then
+        local tx, reason = assembly:observe(self, info)
         if reason == "static_userdata_pending" and self.live_reload then
             self.live_reload:queue_prepared(info, self.api.identity(source))
         end
@@ -359,8 +363,8 @@ function Driver:prepare(event, owner, incoming, accessor)
         source = origin.source
         info.source_gender = origin.info.source_gender or info.source_gender
     end
-    if live and self.assembly and self.assembly.mode == "static" then
-        local retained = not origin and not previous and self.assembly:retained_original(info.npc_id,info.source_uri)
+    if live and assembly and assembly.mode == "static" then
+        local retained = not origin and not previous and assembly:retained_original(info.npc_id,info.source_uri)
         if origin and origin.source_held and not origin.static_input then
             -- Previous live inputs already retain their original source.
             info.source_uri = origin.info.source_uri
@@ -371,11 +375,12 @@ function Driver:prepare(event, owner, incoming, accessor)
                 asset, reason = self.native:reload_source_uri(info)
                 if not asset then return nil,reason end
             end
-            local original, uri = self.assembly:live_source(asset)
+            local original, uri = assembly:live_source(asset)
             if not original then return nil, uri end
             source, info.source_uri = original, uri
             info.source_gender = source:get_field("_Gender")
         end
+        encounter = encounter or assembly:encounter_input(info.npc_id, info.source_uri)
     end
     local state = author_states and author_states[Identity.rule_id(info.npc_id)]
     if state and state.visual and origin then info.source_uri = origin.info.source_uri end
@@ -384,8 +389,8 @@ function Driver:prepare(event, owner, incoming, accessor)
         info.source_body_id, info.original_body = self.native:source_body_id(source, true)
     end
     local profile, reason, selection_revision
-    if live and self.assembly and self.assembly.mode == "static" and not self.live_reload:outfit_changed(info.npc_id) then
-        profile, reason = self.assembly:live_profile(info.npc_id, info.source_uri)
+    if live and not encounter and assembly and assembly.mode == "static" and not self.live_reload:outfit_changed(info.npc_id) then
+        profile, reason = assembly:live_profile(info.npc_id, info.source_uri)
     else
         profile, reason, selection_revision = self.service:select(info)
     end

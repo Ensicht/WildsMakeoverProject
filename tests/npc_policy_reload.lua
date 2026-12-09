@@ -114,4 +114,17 @@ assigned:invalidate_npcs({[nata]=true})
 equal(assigned:choose(n), second, "removed group member cannot survive invalidation")
 equal(assigned.life_count, 1, "group edits retain the lifetime admission")
 
+local encounter = Policy.new(pool)
+local per_encounter = rules({ids={first,second}}, false)
+per_encounter.random_mode = "load"
+encounter:begin_generation(1)
+encounter:configure(per_encounter)
+draws = stream_calls
+encounter:choose(n)
+encounter:choose(n)
+equal(stream_calls, draws+1, "native callbacks in one encounter reuse the draw")
+encounter:retire_life(n.life_key)
+encounter:choose(event(nata,"new-nata"))
+equal(stream_calls, draws+2, "a new native life draws again")
+
 print("NPC targeted selection invalidation passed")

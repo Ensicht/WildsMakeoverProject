@@ -90,7 +90,7 @@ local function prepare(env, options)
     local status = "deferred"
     if type(published) == "number" and published > 0 then status = "published"
     elseif assembly.stage == "failed" or assembly.stage == "unavailable" then status = "failed"
-    elseif assembly.reason == "all_targets_retain_original" then status = "not_required" end
+    elseif assembly.reason == "all_targets_retain_original" or assembly.reason == "encounter_runtime" then status = "not_required" end
     return {status=status, reason=assembly.reason, mode=mode, stage=assembly.stage, published=published,
         source=source}
 end

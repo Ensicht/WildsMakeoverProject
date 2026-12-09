@@ -100,6 +100,33 @@ for _,state in ipairs(plan.states) do
 end
 print("PASS frozen static plans preserve the corrected equipment slots")
 
+local automatic=assert(Schema.normalize_rules(nil,Settings))
+local rules=automatic.replacement
+rules=assert(Rules.edit(rules,"assign","npc","one",{ids[1]},"list",{"ch03_034_0012"}))
+rules=assert(Rules.edit(rules,"assign","npc","one",{ids[2]},"list",{"ch03_035_0012","ch03_066_0012"}))
+rules=assert(Rules.edit(rules,"exclude","npc","one",{ids[4]},"all"))
+automatic.replacement=rules
+local function by_actor()
+    local compiled=Plan.compile(automatic,Rules.compile(rules),early,nil,inventory,123)
+    local rows={}
+    for _,state in ipairs(compiled.states) do rows[state.npc]=state end
+    return rows
+end
+local fixed=by_actor()
+assert(fixed[ids[1]].outfit=="ch03_034_0012" and fixed[ids[2]].outfit and fixed[ids[3]].outfit)
+rules.random_mode="load"
+local encountered=by_actor()
+assert(encountered[ids[1]].outfit==fixed[ids[1]].outfit,"a fixed assignment still uses the startup asset")
+for _,id in ipairs({ids[2],ids[3]}) do
+    assert(not encountered[id].outfit and encountered[id].reason=="encounter_random",
+        "a per-encounter outfit was frozen at startup")
+end
+assert(encountered[ids[4]].reason=="npc_disabled","an excluded actor was admitted to encounter draws")
+automatic.npc.random_enabled=false
+encountered=by_actor()
+assert(encountered[ids[2]].reason=="encounter_random" and encountered[ids[3]].reason=="random_disabled")
+print("PASS automatic planning prepares fixed outfits and leaves only eligible encounter draws to runtime")
+
 local saved={slot=1,parts={Helm={id=34,sub_id=1},Body={id=35,sub_id=1},Arm={id=60,sub_id=0},
     Waist={id=57,sub_id=1},Leg={id=66,sub_id=1}}}
 local saved_index={valid={saved=true},saved={saved=saved},rejected={},ignored=0,source="saved"}

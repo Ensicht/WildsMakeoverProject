@@ -38,22 +38,20 @@ local labels = {
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
-        npc_mode_hint = "（两种模式均可即时应用当前场景 NPC 的套装和脸源；模式切换需重启游戏）",
         small_foot_pose_hint = "（下次启动游戏时生效）",
         npc_saved_static = "已保存，NPC 重启游戏后生效", npc_saved_dynamic = "已保存，NPC 重载后生效",
         hunter_saved = "已保存，联机猎人重载后生效",
         refresh = "刷新套装列表", report = "写出报告",
-        npc_mode = "NPC替换模式", static_mode = "静态方案", dynamic_mode = "动态方案",
-        static_waiting = "NPC 静态装配等待中", static_inactive = "NPC 静态装配未激活（详见高级排障）",
-        static_detail = "NPC 静态装配状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
+        force_runtime = "强制运行时装配（重启游戏后生效）",
+        static_waiting = "正在等待预生成 NPC 外观", static_inactive = "NPC 外观预生成未就绪（详见高级排障）",
+        static_detail = "NPC 外观预生成状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
         static_rebound_counts = "已用预生成外观替换 %d 次缓存输入",
         static_saved = "已保存，联机猎人重载后生效，NPC 重启游戏生效", dynamic_saved = "已保存，重载后生效",
-        mode_pending = "已保存，NPC 替换模式将于重启游戏后切换", mode_current = "已保存，继续使用当前 NPC 替换模式",
-        mode_saved = "已保存，下次启动游戏时将读取 NPC 替换模式",
+        mode_pending = "已保存，重启游戏后应用装配设置", mode_current = "已保存，当前装配方式已生效",
         saved = "已保存，等待角色下次加载", restart_saved = "已保存，下次启动游戏时生效",
         applied = "已应用", failed = "操作未完成", reported = "报告已写出",
         reload_queued = "已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",
-        static_live = "静态方案（含即时覆盖）", static_live_count = "即时覆盖目标：%d 个 NPC",
+        static_live = "自动装配（含即时覆盖）", static_live_count = "即时覆盖目标：%d 个 NPC",
         reload_counts = "即时应用：排队 %d · 请求已接受 %d · 骨骼/显隐处理 %d · 已完成 %d · 失败 %d · 延后 %d · 未加载 %d",
         outfits_refreshed = "套装列表已刷新，下次重载角色时应用", rule_settings_saved = "设置已更新，下次重载角色时生效",
         weights_saved = "随机权重已保存，下次重载角色时生效",
@@ -113,22 +111,21 @@ local labels = {
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
-        npc_mode_hint = "(Both modes update outfits and faces for current-scene NPCs. Changing modes requires a game restart.)",
         small_foot_pose_hint = "(Applies on next game launch)",
         npc_saved_static = "Saved. NPCs update on game restart.", npc_saved_dynamic = "Saved. NPCs update on character reload.",
         hunter_saved = "Saved. Remote hunters update on character reload.",
         refresh = "Reload outfits", report = "Write report",
-        npc_mode = "NPC replacement mode", static_mode = "Static", dynamic_mode = "Dynamic",
-        static_waiting = "Waiting for static NPC assembly", static_inactive = "Static NPC assembly inactive (see diagnostics)",
-        static_detail = "Static NPC assembly status", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
+        force_runtime = "Force runtime assembly (requires restart)",
+        static_waiting = "Waiting for NPC appearance preparation", static_inactive = "NPC appearance preparation unavailable (see diagnostics)",
+        static_detail = "NPC appearance preparation", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
         static_rebound_counts = "%d cached inputs replaced with prepared appearances",
         static_saved = "Saved. Remote hunters update on character reload, NPCs on game restart.",
-        dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. NPC mode changes on game restart.",
-        mode_current = "Saved. Keeping the current NPC mode.", mode_saved = "Saved. NPC mode will be read on game start.",
+        dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. Assembly setting applies on game restart.",
+        mode_current = "Saved. The assembly setting is already active.",
         saved = "Saved for the next character load", restart_saved = "Saved for the next game launch",
         applied = "Applied", failed = "Action incomplete", reported = "Report written",
         reload_queued = "Saved. Current-scene NPC updates queued; remote hunters update on reload.",
-        static_live = "Static with live overrides", static_live_count = "Live overrides: %d NPCs",
+        static_live = "Automatic assembly with live overrides", static_live_count = "Live overrides: %d NPCs",
         reload_counts = "Live update: queued %d · accepted %d · finishing %d · complete %d · failed %d · deferred %d · not loaded %d",
         outfits_refreshed = "Outfit list refreshed. Used on the next character load.",
         rule_settings_saved = "Settings updated. Applies the next time the character loads.",
@@ -228,7 +225,7 @@ function Menu:feedback(imgui, t, inline)
     if self.error then
         message = message .. " · " .. tostring(self.error)
     elseif self.message == "reload_queued" or self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
-        or self.message == "mode_current" or self.message == "mode_saved" or self.message == "restart_saved"
+        or self.message == "mode_current" or self.message == "restart_saved"
         or self.message == "npc_saved_static" or self.message == "npc_saved_dynamic" or self.message == "hunter_saved" then
         color = 0xff46a2ff
     end
@@ -314,10 +311,10 @@ end
 
 local function settings_layout(imgui, t)
     local label_width, widest = 0, 0
-    for _, label in ipairs({t.outfit_source,t.npc_mode,t.wyverian_scope,t.small_foot_pose}) do
+    for _, label in ipairs({t.outfit_source,t.wyverian_scope,t.small_foot_pose}) do
         label_width = math.max(label_width,imgui.calc_text_size(label).x)
     end
-    for _, choice in ipairs({t.source_avm,t.source_saved,t.static_mode,t.dynamic_mode,
+    for _, choice in ipairs({t.source_avm,t.source_saved,
         t.scope_off,t.scope_adult,t.scope_all,t.hoof_ankle,t.hoof_toe}) do
         widest = math.max(widest,imgui.calc_text_size(choice).x)
     end
@@ -688,7 +685,8 @@ function Menu:header(imgui, main, t)
     elseif static and overrides > 0 then status = t.static_live
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
         status = t.static_original
-    elseif assembly and assembly.stage ~= "active" and assembly.stage ~= "published" then
+    elseif assembly and assembly.reason ~= "encounter_runtime"
+        and assembly.stage ~= "active" and assembly.stage ~= "published" then
         local waiting = assembly.stage == "selected" or assembly.stage == "deferred"
             or assembly.stage == "frozen" and not assembly.reason
         status = waiting and t.static_waiting or t.static_inactive
@@ -734,6 +732,14 @@ function Menu:diagnostics(imgui, main, t, language)
         end
     end
     local value = App.settings_view(main)
+    local mode_changed, runtime_only = imgui.checkbox(t.force_runtime .. "##WMPForceRuntimeAssembly",
+        value.npc.replacement_mode == "dynamic")
+    if mode_changed then
+        local requested = runtime_only and "dynamic" or "static"
+        local ok, why = main:configure("npc", {replacement_mode = requested})
+        if ok then self.npc_mode = requested end
+        self:result(ok, why, requested == self.active_npc_mode and "mode_current" or "mode_pending")
+    end
     local ready = main.skeleton and main.skeleton.ready == true
     local syncing = value.skeleton.enabled ~= false
     local pending = main.skeleton_configuration and main.skeleton_configuration.pending
@@ -857,21 +863,6 @@ function Menu:settings(imgui, main, t, language)
             Text.wrap(imgui, t.source_waiting, nil, true)
         end
     end
-    local npc_settings = App.settings_view(main).npc
-    local changed_mode, selected_mode = compact_combo(imgui, t.npc_mode, "##WMPNpcMode",
-        npc_settings.replacement_mode == "dynamic" and 2 or 1, {t.static_mode, t.dynamic_mode}, layout)
-    if changed_mode then
-        local selected = selected_mode == 2 and "dynamic" or "static"
-        local ok, why = main:configure("npc", {replacement_mode = selected})
-        if ok then self.npc_mode = selected end
-        -- The saved choice may cancel a prior switch before the next game launch.
-        local message = "mode_saved"
-        if self.active_npc_mode then
-            message = selected == self.active_npc_mode and "mode_current" or "mode_pending"
-        end
-        self:result(ok, why, message)
-    end
-    Text.wrap(imgui, t.npc_mode_hint, nil, true)
     if self.replacement then
         self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end,
             function(label,id,selected,choices) return compact_combo(imgui,label,id,selected,choices,layout) end)
