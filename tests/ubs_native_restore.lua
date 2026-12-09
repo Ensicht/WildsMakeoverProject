@@ -26,6 +26,11 @@ local function fixture(options)
     end
     local root, motion, skeleton, rig, region, layer = object(),object(),object(),object(),object(),object()
     root.components={['via.motion.RetargetRig']=not options.no_rig and rig or nil,['app.CharacterEditRegion']=region}
+    function root:call(method)
+        if method=="get_Valid" then return true end
+        if method=="getComponent(System.Type)" or method=="get_Transform" then return nil end
+        error(method)
+    end
     motion.epoch, motion.ready, motion.count = 1,true,236
     function motion:call(method)
         if method=="get_SkeletonConstructCount" then return self.epoch end
@@ -87,7 +92,7 @@ local function fixture(options)
         get_size=function() return 24 end,get_parent_type=function()
             return {get_full_name=function() return "via.ResourceHolder" end,get_size=function() return 24 end}
         end}
-    local env={sdk={find_type_definition=function() return resource_type end,
+    local env={sdk={typeof=function(name) return name end,find_type_definition=function() return resource_type end,
         create_resource=function(kind,path)
             assert(depth>0,"resource snapshot escaped native scope")
             return {create_holder_global=function(_,name)
