@@ -190,6 +190,16 @@ function Panel:role_rows(main, t)
 end
 
 function Panel:outfit_rows(main, language, t)
+    local source = main.store.outfit_source
+    if self.active_outfit_source ~= source then
+        if self.active_outfit_source then
+            self.prefilled_outfits = nil
+            self.outfits:clear()
+            self.rules:clear()
+            if self.basic then self.basic.outfit_picker, self.basic.outfit_pool = {}, {} end
+        end
+        self.active_outfit_source = source
+    end
     local raw = App.catalog_view(main)
     local weights = App.settings_view(main).replacement.weights
     local saved_ids = self.prefilled_outfits

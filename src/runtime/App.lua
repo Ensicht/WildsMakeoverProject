@@ -127,7 +127,7 @@ function App:bind_replacement()
             local runtime = self.hunters.runtime
             return not runtime.catalog_dirty and runtime.catalog or nil
         end,
-        changed = function(before,old_index,value,index)
+        changed = function(before,old_index,value,index,catalog_changed)
             local old, new = before.replacement, value.replacement
             local faces_changed = before.general.face_sources ~= value.general.face_sources
                 and not Values.same(before.general.face_sources, value.general.face_sources)
@@ -155,7 +155,9 @@ function App:bind_replacement()
             end
             if before.performance ~= value.performance then return self:apply_performance() end
             if master then self:apply_performance() end
-            if self.live_reload and self.live_reload:configure(ReloadChanges.compare(before,old_index,value,index)) then
+            local change = ReloadChanges.compare(before,old_index,value,index)
+            if catalog_changed then change.outfits = true end
+            if self.live_reload and self.live_reload:configure(change) then
                 return true, "reload_queued"
             end
             return true, before.compatibility ~= value.compatibility and "immediate" or "next_load"
@@ -260,10 +262,7 @@ end
 function App:set_outfit_source(source)
     if not self.ready or self.closed then return false, "not_ready" end
     if source ~= "avm" and source ~= "saved" then return false, "invalid_outfit_source" end
-    local ok, reason = self.store:set_section("outfit_source",source)
-    if not ok or reason == "unchanged" then return ok, reason end
-    if source == "saved" then self:watch_saved_outfits() end
-    return true, self.store.outfit_source ~= source and "next_game_start" or "unchanged"
+    return self.outfit_sources:request(source)
 end
 
 function App:catalog_view()
@@ -302,6 +301,7 @@ function App:resolve_catalog()
 end
 
 function App:refresh_catalog_index()
+    if self.outfit_sources then return self.outfit_sources:refresh() end
     local runtime = self.hunters.runtime
     local ok, reason = runtime:refresh_index()
     if ok and runtime.env and runtime.env.saved_outfits and runtime:queue_catalog_warmup() then self.hunters:wake() end

@@ -10,6 +10,7 @@ local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
 local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
+local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 Main.__index = Main
 Main.VERSION = "1.2.4"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
@@ -66,45 +67,13 @@ function Main:configure_face_sources(ids, matching, saved)
     self:refresh_personal_faces(ids, not saved)
 end
 
-function Main:arm_saved_outfits()
-    if self.closed or not self.saved_outfits then return end
-    self.saved_outfits_job = {due=0, attempts=0}
-    self.hunters:wake()
-end
-
-local function uses_saved_outfits(store)
-    return store.outfit_source == "saved" or store.value.outfit_source == "saved"
-end
-
 function Main:watch_saved_outfits()
-    if self.closed or not self.saved_outfits or not uses_saved_outfits(self.store) then return end
+    if self.closed or not self.saved_outfits then return end
     self.saved_outfits:watch(function()
-        if uses_saved_outfits(self.store) then
-            self:arm_saved_outfits()
+        if self.outfit_sources and self.outfit_sources:requested() == "saved" then
+            self.outfit_sources:refresh()
         end
     end)
-    self:arm_saved_outfits()
-end
-
-function Main:work_saved_outfits(runtime, now)
-    local job = self.saved_outfits_job
-    if not job then return false end
-    if now < job.due then return true end
-    local ready
-    if runtime.env.saved_outfits then
-        ready = runtime:refresh_index()
-        if ready then runtime:queue_catalog_warmup() end
-    else ready = self.saved_outfits:refresh() end
-    if self.assembly:update_saved_outfit_state(self.saved_outfits) then
-        self:write_startup_receipt(self.startup_timing, false, true)
-    end
-    job.attempts = job.attempts + 1
-    if ready and not self.saved_outfits.write_failed or job.attempts >= 5 then
-        self.saved_outfits_job = nil
-        return false
-    end
-    job.due = now + 0.5
-    return true
 end
 
 function Main:install(entry_us)
@@ -225,8 +194,8 @@ function Main:install(entry_us)
             local value = self.store.value
             self:refresh_personal_faces(value.face_matching and FaceRules.references(value.face_matching)
                 or value.general.face_sources)
-            if self.saved_outfits and uses_saved_outfits(self.store) and self.saved_outfits.live_role == nil then
-                self:arm_saved_outfits()
+            if self.outfit_sources and self.outfit_sources:requested() == "saved" then
+                self.outfit_sources:refresh()
             end
             if runtime:queue_catalog_warmup() then self.hunters:wake() end
         end)
@@ -248,6 +217,7 @@ function Main:install(entry_us)
         end
         local early_block, late_catalog_attempt, prepared_index = nil, {}, nil
         local function prepare_static(late)
+            if self.outfit_sources and self.outfit_sources.overridden then return false end
             if not early_catalog or assembly.prepared or assembly.stage == "failed" then return false end
             if not assembly.plan and runtime.index and runtime.index.pending then
                 assembly.reason = "waiting_for_saved_outfits"
@@ -327,13 +297,21 @@ function Main:install(entry_us)
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
         self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
-            ready=function() return not runtime.event_loading and not runtime.wait_fade
+            ready=function() return not (self.outfit_sources and self.outfit_sources.job)
+                and not runtime.event_loading and not runtime.wait_fade
                 and not runtime.driver.faulted and not native:loading() end,
             complete=function(id,token,revision,submitted)
                 return self:complete_npc_reload(id,token,revision,submitted)
             end,
             wake=self.driver.wake})
         self.driver.live_reload = self.live_reload
+        if self.store.outfit_source then
+            self.outfit_sources = OutfitSource.new(self)
+            local frozen = assembly.frozen_settings
+            if self.store.outfit_source == "saved" or frozen and frozen.outfit_source ~= self.store.outfit_source then
+                self.outfit_sources:refresh()
+            end
+        end
         if visibility then visibility.wake = self.driver.wake end
         self.hunters:set_work(function()
             if self.closed then return false end
@@ -342,7 +320,7 @@ function Main:install(entry_us)
             self.hunter_lookup:update()
             local lookup_work = self.hunter_lookup:has_work()
                 or (api and api.hunter_lookup_has_work and api:hunter_lookup_has_work()) == true
-            local saved_work = self.saved_outfits_job and self:work_saved_outfits(runtime, clock())
+            local source_work = self.outfit_sources and self.outfit_sources:work()
             if pending_static then
                 local now = clock()
                 if now >= next_static_check then
@@ -383,7 +361,7 @@ function Main:install(entry_us)
             -- Waiting for a face or visibility retry leaves room for a catalog slice.
             if prepare_catalog then catalog_work = runtime:work_catalog_warmup() end
             local reload_work = self.live_reload:work()
-            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or saved_work or reload_work
+            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or source_work or reload_work
         end)
         self:watch_saved_outfits()
         if pending_static then self.hunters:wake() end
@@ -460,7 +438,8 @@ function Main:snapshot(full, startup)
         npc_live_reload = self.live_reload and self.live_reload:report() or nil,
         npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
         outfit_source = self.saved_outfits and {active=self.store.outfit_source,
-            selected=self.store.value.outfit_source, saved_status=self.saved_outfits.status,
+            selected=self.outfit_sources and self.outfit_sources:requested() or self.store.value.outfit_source,
+            switch=self.outfit_sources and self.outfit_sources:report(), saved_status=self.saved_outfits.status,
             cached_at_start=self.saved_outfits.cached_at_start,
             saved_role=self.saved_outfits.snapshot and self.saved_outfits.snapshot.role,
             saved_count=self.saved_outfits.snapshot and #self.saved_outfits.snapshot.rows} or nil,

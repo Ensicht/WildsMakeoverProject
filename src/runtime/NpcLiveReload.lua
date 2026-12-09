@@ -61,6 +61,7 @@ local function step(self, id, job)
         if self.jobs[id] ~= job then return end
         if ok then
             job.model_ready = true
+            if job.token.unchanged and not job.token.needs_restore then return "applied","native_unmodified" end
             local status, detail = self.complete(Identity.rule_id(id),job.token,job.revision,job.backend_started == true)
             if self.jobs[id] ~= job then return end
             if status == "ready" then return "applied" end
@@ -87,17 +88,23 @@ local function step(self, id, job)
 end
 
 function Reload:work()
-    local now = self.now()
+    local now, checked = self.now(), 0
     for id, job in pairs(self.jobs) do
         if now >= job.due then
             local called, status, reason = pcall(step,self,id,job)
             if not called then status,reason="failed",tostring(status) end
             -- A newer menu commit can supersede a request inside an SDK call.
-            if self.jobs[id] == job and status then
-                self.rows[id] = {status=status, reason=reason, revision=job.revision, model_ready=job.model_ready}
+            local current = self.jobs[id] == job
+            if current and status then
+                self.rows[id] = {status=status, reason=reason, revision=job.revision, model_ready=job.model_ready,
+                    unchanged=job.token and job.token.unchanged or nil}
                 self.jobs[id] = nil
             end
-            break
+            checked = checked + 1
+            -- Empty scene entries and verified native inputs should not put a
+            -- visible NPC behind hundreds of frames. Submit one real rebuild.
+            if not current or checked >= 8 or not (status == "not_loaded"
+                or job.token and job.token.unchanged and not job.token.needs_restore) then break end
         end
     end
     return next(self.jobs) ~= nil

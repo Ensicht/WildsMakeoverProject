@@ -30,6 +30,9 @@ local function only(change, field, id)
     assert(not Changes.affected(change[field],id == nata and alma or nata),field.." affected unrelated actor")
 end
 
+assert(compare(function(value) value.outfit_source="saved" end).outfits==true,
+    "source change after reset did not override the frozen outfit source")
+
 none(compare(function(value)
     value.general.language = value.general.language == "zh" and "en" or "zh"
     value.performance.npc_expression_distance = 15

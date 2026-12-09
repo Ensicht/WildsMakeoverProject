@@ -29,7 +29,11 @@ local labels = {
         other = "其他设置", ready = "运行正常", paused = "已关闭", starting = "初始化中",
         small_foot_pose = "小型龙人足部姿态切换", hoof_ankle = "原生蹄尖在脚踝", hoof_toe = "原生蹄尖在脚尖",
         outfit_source = "套装源", source_avm = "差分管理器配置文件", source_saved = "游戏内保存的装备外观",
-        source_pending = "（下次启动游戏时生效）", source_waiting = "（等待读取存档）",
+        source_pending = "正在准备套装来源，完成后刷新列表和 NPC。", source_waiting = "（等待读取当前角色存档）",
+        source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
+        source_ready = "套装来源已切换。",
+        source_hint = "切换来源无需重启；两种来源各自保留规则和权重。",
+        source_live = "保存的装备外观已接入本局即时装配。",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
@@ -100,7 +104,11 @@ local labels = {
         other = "Other Settings", ready = "Working normally", paused = "Disabled", starting = "Initializing",
         small_foot_pose = "Small Wyverian foot pose", hoof_ankle = "Native hoof at heel", hoof_toe = "Native hoof at toe",
         outfit_source = "Outfit source", source_avm = "Armor Variant Manager presets", source_saved = "Saved equipment appearances",
-        source_pending = "(Applies on game restart)", source_waiting = "(Waiting for save data)",
+        source_pending = "Preparing the outfit source; the list and NPCs will update when ready.", source_waiting = "(Waiting for the current character's save data)",
+        source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
+        source_ready = "Outfit source switched.",
+        source_hint = "Source changes apply without restarting. Each source keeps its own rules and weights.",
+        source_live = "Saved equipment appearances now use this session's immediate NPC assembly.",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
@@ -190,7 +198,7 @@ local appearance_saves = { rules_saved=true, rule_settings_saved=true, rules_rem
 function Menu:result(ok, reason, message, effect)
     if ok and reason == "unchanged" then return true, reason end
     if type(message) == "table" then effect, message = message, nil end
-    self.message = ok and (reason == "reload_queued" and "reload_queued" or message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
+    self.message = ok and (reason == "source_preparing" and "source_pending" or reason == "reload_queued" and "reload_queued" or message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
         or reason == "next_game_start" and "restart_saved" or "saved")) or "failed"
     if ok and reason ~= "reload_queued" and reason ~= "immediate" and reason ~= "reported"
         and (not message or appearance_saves[message]) then
@@ -642,6 +650,10 @@ local function live_status(main)
 end
 
 function Menu:header(imgui, main, t)
+    if self.message == "source_pending" and main.outfit_sources then
+        if main.outfit_sources.status == "ready" then self.message = "source_ready"
+        elseif main.outfit_sources.status == "failed" then self.message = "source_failed" end
+    end
     self:checkbox(imgui, main, t, "general", "enabled", "master")
     header_field(imgui, t.version:format(main.VERSION or ""))
     header_field(imgui, t.author)
@@ -671,7 +683,9 @@ function Menu:header(imgui, main, t)
     end
     if assembly and assembly.saved_outfits_deferred then
         local message = t[assembly.reason]
-        if assembly.reason == "saved_outfits_restart_required" then
+        if main.outfit_sources then
+            Text.wrap(imgui, main.outfit_sources.applied and t.source_live or t.source_waiting, nil, true)
+        elseif assembly.reason == "saved_outfits_restart_required" then
             Text.wrap(imgui, message, 0xff46a2ff, true, nil, "##WMPSavedOutfitsRestart")
         else
             Text.wrap(imgui, message, nil, true)
@@ -807,13 +821,17 @@ function Menu:settings(imgui, main, t, language)
         self.diagnostics_open = false
         return
     end
-    local chosen = App.settings_view(main).outfit_source
+    local chosen = main.outfit_sources and main.outfit_sources:requested() or App.settings_view(main).outfit_source
     if main.store.outfit_source then
         local changed, choice = compact_combo(imgui, t.outfit_source, "##WMPOutfitSource",
             chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved})
         if changed then self:result(main:set_outfit_source(choice == 2 and "saved" or "avm")) end
         local _, _, index = App.catalog_view(main)
-        if App.settings_view(main).outfit_source ~= main.store.outfit_source then
+        local source = main.outfit_sources and main.outfit_sources:report()
+        Text.wrap(imgui, t.source_hint)
+        if source and source.status == "failed" then
+            Text.wrap(imgui, t.source_failed, nil, true)
+        elseif source and source.pending then
             Text.wrap(imgui, t.source_pending, nil, true)
         elseif chosen == "saved" and index and index.pending
             and not (main.assembly and main.assembly.saved_outfits_deferred) then

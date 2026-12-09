@@ -73,30 +73,28 @@ function Store.open(storage, remote_settings, startup_clock, freeze_outfit_sourc
     if failure then return nil, failure end
     local value, invalid, migration = Schema.normalize_rules(raw, remote_settings)
     if not value then return nil, invalid, migration end
-    local active_source, inactive_avm, source_added
+    local active_source, banks, source_added
     if freeze_outfit_source then
         local wanted = value.outfit_source
         if wanted ~= "saved" and wanted ~= "avm" then wanted = nil end
-        active_source = freeze_outfit_source(wanted)
-        if active_source ~= "avm" and active_source ~= "saved" then return nil, "outfit_source_unavailable" end
-        value.outfit_source = wanted or active_source
+        local startup_source = freeze_outfit_source(wanted)
+        if startup_source ~= "avm" and startup_source ~= "saved" then return nil, "outfit_source_unavailable" end
+        active_source = wanted or startup_source
+        value.outfit_source = active_source
         source_added = wanted == nil
-        if active_source == "saved" then
-            -- 旧版 replacement 是 AVM 专用数据。当前会话只编译所选来源的规则。
-            inactive_avm = value.replacement
-            -- 首次使用游戏保存的套装时，从该来源的空规则和默认权重开始。
-            local saved = value.saved_outfit_replacement
-            if saved == nil then saved = {random_mode = "session"} end
-            local replacement, err = Rules.normalize(saved)
-            if not replacement then return nil, err end
-            value.replacement, value.saved_outfit_replacement = replacement, nil
-        end
+        local saved, err = Rules.normalize(value.saved_outfit_replacement or {random_mode="session"})
+        if not saved then return nil, err end
+        banks = {avm=value.replacement, saved=saved}
+        value.replacement, value.saved_outfit_replacement = banks[active_source], nil
     end
-    local function persist(settings)
-        if inactive_avm then
+    local self
+    local function persist(settings, source)
+        if banks then
+            source = source or self and self.outfit_source or active_source
             local disk = {}
             for key, field in pairs(settings) do disk[key] = field end
-            disk.replacement, disk.saved_outfit_replacement = inactive_avm, settings.replacement
+            disk.replacement = source == "avm" and settings.replacement or banks.avm
+            disk.saved_outfit_replacement = source == "saved" and settings.replacement or banks.saved
             return save(storage, disk)
         end
         return save(storage, settings)
@@ -121,14 +119,14 @@ function Store.open(storage, remote_settings, startup_clock, freeze_outfit_sourc
     end
     local external = External.read(paths and {load=storage.load,list_external_rules=function() return paths.rules end} or storage)
     if timing then timing.rules_compile_us = startup_clock() end
-    local self = {value = value, revision = 0, external = external, index = External.compile(value.replacement, external),
+    self = {value = value, revision = 0, external = external, index = External.compile(value.replacement, external),
         outfit_source = active_source, migrated = migrated, migration = migrated and migration or nil}
     if timing then timing.config_end_us = startup_clock() end
     function self:defaults() return assert(Schema.normalize_rules(nil, remote_settings)) end
-    function self:commit(candidate, admission)
+    function self:commit(candidate, admission, source)
         local next_value, reason = Schema.normalize_rules(candidate, remote_settings, self.value)
         if not next_value then return false, reason end
-        if same(next_value, self.value) then return true, "unchanged" end
+        if same(next_value, self.value) and (not source or source == self.outfit_source) then return true, "unchanged" end
         local old_value, old_index = self.value, self.index
         local index = old_index
         if next_value.replacement.rules ~= old_value.replacement.rules then
@@ -157,8 +155,13 @@ function Store.open(storage, remote_settings, startup_clock, freeze_outfit_sourc
                 return rollback(called and (failure or "admission_failed") or tostring(accepted))
             end
         end
-        local written, failure = persist(next_value)
+        local written, failure = persist(next_value, source)
         if not written then return rollback(failure or "config_write_failed") end
+        if banks then
+            banks[self.outfit_source] = old_value.replacement
+            self.outfit_source = source or self.outfit_source
+            banks[self.outfit_source] = next_value.replacement
+        end
         self.value, self.index, self.revision = next_value, index, self.revision + 1
         return true, "next_load"
     end
@@ -170,6 +173,14 @@ function Store.open(storage, remote_settings, startup_clock, freeze_outfit_sourc
         return self:commit(candidate, admission)
     end
     function self:set_skeleton(settings) return self:set_section("skeleton", settings) end
+    function self:switch_outfit_source(source, admission)
+        if not banks or not banks[source] then return false, "invalid_outfit_source" end
+        local candidate = {}
+        for key, field in pairs(self.value) do candidate[key] = field end
+        candidate.outfit_source = source
+        candidate.replacement = source == self.outfit_source and self.value.replacement or banks[source]
+        return self:commit(candidate, admission, source)
+    end
     self.hunter_store = {
         load = function() return Schema.remote(self.value, remote_settings, self.index) end,
         save = function() return false, "root_configuration_required" end,

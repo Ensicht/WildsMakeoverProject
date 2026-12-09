@@ -43,6 +43,7 @@ end
 local function outfits(before, old_index, value, index)
     local old, current = old_index.npc, index.npc
     local global = before.general.enabled ~= value.general.enabled
+        or before.outfit_source ~= value.outfit_source
         or before.replacement.random_mode ~= value.replacement.random_mode
         or not Values.same(before.replacement.weights,value.replacement.weights)
         or not Values.same(group(old.category_assignment),group(current.category_assignment))

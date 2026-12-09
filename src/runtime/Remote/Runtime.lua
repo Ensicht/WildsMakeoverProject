@@ -142,6 +142,15 @@ function Runtime:refresh_index(startup_paths)
         end
         return ready, not ready and self.env.saved_outfits.status or nil
     end
+    local index, reason = self:read_avm_index(startup_paths)
+    if not index then self:record_error("config_scan",reason); return false, reason end
+    self:cancel_catalog_warmup("index_refreshed")
+    self.index, self.catalog_dirty = index, true
+    self:refresh_pool_rows()
+    return true
+end
+
+function Runtime:read_avm_index(startup_paths)
     local paths = startup_paths
     if not paths then
         local scans, errors = 0, {}
@@ -155,15 +164,11 @@ function Runtime:refresh_index(startup_paths)
                 errors[#errors + 1] = tostring(found)
             end
         end
-        if scans == 0 then self:record_error("config_scan", table.concat(errors, "; ")); return false end
+        if scans == 0 then return nil, table.concat(errors, "; ") end
     end
-    if #paths > 8192 then self:record_error("config_scan", "too many configuration paths"); return false end
+    if #paths > 8192 then return nil, "too many configuration paths" end
     local index, err = self.modules.Catalog.read_index(paths, self.env.json.load_file, self.native_only.prefixes)
-    if not index then self:record_error("config_scan", err.scan_error); return false end
-    self:cancel_catalog_warmup("index_refreshed")
-    self.index, self.catalog_dirty = index, true
-    self:refresh_pool_rows()
-    return true
+    return index, err and err.scan_error
 end
 
 function Runtime:refresh_pool_rows()
@@ -206,6 +211,12 @@ local function publish_catalog(self, catalog)
     self:refresh_pool_rows()
     self:trace("catalog_resolve_end")
     if self.ready then self:request_present() end
+end
+
+function Runtime:activate_source(index, catalog, saved_outfits)
+    self:cancel_catalog_warmup("source_changed")
+    self.env.saved_outfits, self.index = saved_outfits, index
+    publish_catalog(self, catalog)
 end
 
 function Runtime:resolve_catalog()

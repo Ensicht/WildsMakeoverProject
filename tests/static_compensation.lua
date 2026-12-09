@@ -531,6 +531,28 @@ equal(newly_enabled.baseline_reads(),0,"first assignment and cancellation avoid 
 equal(newly_enabled.driver.count,0,"cancelled first assignment retires projection ownership")
 print("PASS retained original to first live assignment and cancellation without side-loading")
 
+do
+    local untouched=live_fixture(retained_assembly,alma,retained_original)
+    untouched.who.current=retained_original
+    untouched.service.select=function() return nil,"random_disabled",3 end
+    local row=request_live(untouched,{outfits=true})
+    equal(row.status,"accepted","unchanged native NPC was rejected by a global refresh")
+    equal(untouched.requests(),0,"unchanged NPC was needlessly rebuilt")
+    untouched.advance();untouched.reload:work()
+    row=untouched.reload.rows[alma]
+    equal(row.status,"applied","unchanged native input did not satisfy the current rule")
+    equal(row.reason,"native_unmodified","unchanged native input was reported as a rebuild")
+    equal(untouched.who.current,retained_original,"global refresh changed an unmanaged input")
+end
+print("PASS global source refresh verifies an unchanged native NPC without recreating it")
+do
+    local requests=newly_enabled.requests()
+    request_live(newly_enabled,{outfits=true})
+    local token=newly_enabled.reload.jobs[alma].token
+    assert(token.unchanged and token.needs_restore,"previously owned input skipped its bone restoration check")
+    equal(newly_enabled.requests(),requests,"already native input was unnecessarily recreated")
+end
+
 -- A genuinely adopted static USER is not the baseline for another projection.
 local adopted_assembly=assemble({{alma,alma_source}})
 local adopted_original=visual(alma,1,9,0)

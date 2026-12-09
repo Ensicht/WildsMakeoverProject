@@ -59,6 +59,46 @@ end
 
 -- A personal rule queues its two Nata identities, leaving Alma unchanged.
 do
+    local ids={"NPC111_00_001","NPC111_00_002","NPC111_00_003",alma}
+    local env,reload=fixture(ids)
+    env.request=function(id)
+        if id~=alma then return false,nil,"npc_not_loaded" end
+        return true,{id=id}
+    end
+    reload:configure({outfits=true})
+    setmetatable(reload.jobs,{__pairs=function(t)
+        local index=0
+        return function()
+            repeat index=index+1 until not ids[index] or rawget(t,ids[index])
+            if ids[index] then return ids[index],rawget(t,ids[index]) end
+        end
+    end})
+    reload:work()
+    assert(#env.requests==4 and reload.rows[alma].status=="accepted",
+        "unloaded NPCs delayed the loaded actor across update frames")
+end
+
+do
+    local env,reload=fixture({nata})
+    env.request=function() return true,{id=nata,unchanged=true} end
+    env.check=function() return false,"model_pending" end
+    reload:configure({outfits=true});reload:work();env.time=0.1;reload:work()
+    assert(not env.completions and reload.rows[nata].status=="accepted")
+    env.check=function() return true end
+    env.time=0.2;reload:work()
+    assert(not env.completions and reload.rows[nata].status=="applied" and reload.rows[nata].reason=="native_unmodified")
+end
+
+do
+    local env,reload=fixture({nata})
+    env.request=function() return true,{id=nata,unchanged=true,needs_restore=true} end
+    env.complete=function() return "failed","restore_baseline_unavailable" end
+    reload:configure({outfits=true});reload:work();env.time=0.1;reload:work()
+    assert(reload.rows[nata].status=="failed" and env.completions==1,
+        "previously modified actor bypassed its skeleton restoration")
+end
+
+do
     local env, reload = fixture()
     assert(reload:configure({outfits={[nata]=true}}))
     assert(count(reload.jobs) == 2 and reload.jobs[early] and reload.jobs[nata] and not reload.jobs[alma])

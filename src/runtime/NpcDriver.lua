@@ -22,7 +22,7 @@ function Driver.new(options)
         owned_wyverian = options.owned_wyverian,
         recipes = setmetatable({}, { __mode = "k" }),
         recipe_outfits = {}, recipe_outfit_count = 0,
-        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, equipped_actors = {}, cleanup = {},
+        entries = {}, roots = {}, lives = {}, actors = {}, life_actors = {}, equipped_actors = {}, modified_lives = {}, cleanup = {},
         generation = 0, revision = 0, count = 0, max_entries = 1024,
         stats = { events = 0, built = 0, reused = 0, accepted = 0, rejected = 0, retired = 0,
             dynamic_bind_calls = 0, dynamic_input_rewrites = 0,
@@ -250,7 +250,7 @@ function Driver:scene(generation)
     self:visibility_event("scene", generation)
     local entries = self.entries
     self.entries, self.roots, self.lives, self.actors, self.life_actors, self.count = {}, {}, {}, {}, {}, 0
-    self.equipped_actors = {}
+    self.equipped_actors, self.modified_lives = {}, {}
     local cleanup = self.cleanup
     self.cleanup = {}
     for _, entry in pairs(entries) do self:dispose(entry) end
@@ -399,6 +399,9 @@ function Driver:prepare(event, owner, incoming, accessor)
                 return { info = info, replacement = source, passthrough = true,
                     generation = generation, reason = reason, selection_revision = selection_revision }
             end
+            if live and acknowledged and not previous and self.native:valid(info) then
+                return nil, "native_unmodified", info
+            end
             return nil
         end
         if not self.native:valid(info) then return nil end
@@ -545,6 +548,7 @@ function Driver:publish(entry, previous)
     self.entries[entry.key] = entry
     local actor = entry.info.actor_key
     if actor then self.equipped_actors[actor] = entry end
+    self.modified_lives[entry.life_key] = true
     -- Only dynamic outputs are private clones. A static resource may be shared by several actors.
     if not entry.static_input then self.roots[entry.root_key] = entry end
     local life = self.lives[entry.life_key] or {}
@@ -712,7 +716,12 @@ function Driver:reload(id)
     if type(frame) ~= "function" then return false, nil, "native_global_frame_unavailable" end
     -- Appearance factories return native temporaries before Lua can retain
     -- them. Keep deferred releases suspended through the complete prebuild.
-    local tx, why = frame(function() return self:prepare("recreate",target.owner,target.source) end)
+    local tx, why, unchanged = frame(function() return self:prepare("recreate",target.owner,target.source) end)
+    if not tx and why == "native_unmodified" then
+        return true, {owner=unchanged.key, actor=unchanged.actor_key,
+            input=self.api.identity(unchanged.source), unchanged=true,
+            needs_restore=self.modified_lives[unchanged.life_key] == true}
+    end
     if not tx then return false, nil, why or "reload_input_unavailable" end
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
