@@ -103,8 +103,11 @@ function HookDriver:before(kind, control, incoming, thread_id, live)
             if why == "player_departing" then self.state:forget(key) end
             return why
         end
-        if live and (owner.hunter_id ~= live.hunter_id or owner.control_key ~= live.control_key) then
-            return "live_owner_changed"
+        if live then
+            if owner.hunter_id ~= live.hunter_id or owner.control_key ~= live.control_key then
+                return "live_owner_changed"
+            end
+            owner.assignment_id = owner.assignment_id or live.assignment_id
         end
         diagnostic_owner = owner
         local participates, disabled_reason = true, nil

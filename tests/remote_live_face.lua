@@ -69,11 +69,12 @@ function host:face_on_female(actual, donor)
 end
 function host:copy(actual) return face(actual.values.face, actual.values.body, actual.values.voice) end
 
-local function configure(id)
-    local matching = FaceRules.normalize({default_pool={"local"}})
+local function configure(id, defaults, seed)
+    local matching = FaceRules.normalize({default_pool=defaults or {"local"}})
     matching = assert(FaceRules.edit(matching, "assign", false, {target}, {id}))
-    local sources = assert(host:configure_face_sources(Sources, FaceRules.references(matching), 42))
+    local sources = assert(host:configure_face_sources(Sources, FaceRules.references(matching), seed or 42))
     sources.matching = FaceRules.compile(matching)
+    return sources
 end
 local function submit(original, restore)
     local replacement = create(original.values._Appearance)
@@ -106,4 +107,21 @@ local restored, _, stock, plan = submit(second, true)
 assert(restored and plan.restore_female_face)
 assert(stock.values._Appearance.values.face == "stock face"
     and stock.values._Appearance.values.voice == "peer voice" and stock.values.weapon == 42)
-print("PASS remote fixed faces honor the short hunter ID, retry a pending donor and restore the original")
+-- The same actor may be seen by the source selector before its short ID is
+-- available. A previously chosen default must not override the exact rule.
+target = {kind="hunter", id="TM8R87VN"}
+owner = {hunter_id="8a00f89fb8753c4fa6357ce8a8fe812a", control_key="peer-late-alias"}
+record = {source={gender="female", slots={}}, instance_key="peer-life-new", key=owner.control_key}
+local service = configure("preset:16", {"preset:16", "preset:20"}, 2)
+local warmed, _, using_default = submit(create(recipient))
+assert(warmed and record.template_kind == "preset:20", "seed must first choose default preset 20")
+owner.assignment_id = target.id
+local found_alias, _, using_rule = submit(using_default)
+assert(host.face_sources == service and found_alias and record.template_kind == "preset:16",
+    "a cached default choice must not override a newly resolved short-ID rule")
+assert(using_rule.values._Appearance.values.face == "preset:16")
+local repeated, _, same_rule = submit(using_rule)
+assert(repeated and same_rule.values._Appearance.values.face == "preset:16",
+    "rechecking the same resolved rule must retain its choice")
+
+print("PASS remote fixed faces honor short hunter IDs, isolate cached choices, defer pending donors and restore the original")
