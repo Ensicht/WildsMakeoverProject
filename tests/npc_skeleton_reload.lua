@@ -89,6 +89,31 @@ local function fixture(options)
         end
         local input = object()
         local controller = object({ _Owner = root, _VisualSetting = input, _IsDestroy = false })
+        local mesh, old_mesh
+        if options.avm then
+            local names = {"black", "white", "ribbon"}
+            mesh = object({enabled=true, ready=true, materials={black=true,white=false,ribbon=true}}, {
+                ["get_MeshReady()"]=function(self) return self.fields.ready end,
+                ["get_MaterialReady()"]=function(self) return self.fields.ready end,
+                get_MaterialNum=function() return #names end,
+                getMaterialName=function(_,index) return names[index+1] end,
+                getMaterialsEnable=function(self,index) return self.fields.materials[names[index+1]] end,
+                setMaterialsEnable=function(self,index,value)
+                    if not self.fields.blocked then self.fields.materials[names[index+1]]=value end
+                end,
+                get_Enabled=function(self) return self.fields.enabled end,
+                set_Enabled=function(self,value) self.fields.enabled=value end,
+            })
+            chest.methods["getComponent(System.Type)"]=function(_,kind) if kind=="via.render.Mesh" then return mesh end end
+            if legacy_chest then
+                old_mesh = object({enabled=true,ready=true,materials={black=true,white=false,ribbon=true}},mesh.methods)
+                legacy_chest.methods["getComponent(System.Type)"]=function(_,kind)
+                    if kind=="via.render.Mesh" then return old_mesh end
+                end
+            end
+            controller.methods["isBodyReady()"]=function() return true end
+            controller.methods["get_IsEnd()"]=function() return true end
+        end
         local chest_creator
         if options.stock then
             chest_creator = object({_Object=chest,_VisualSetting=input}, {["get_IsReady()"] = function() return true end})
@@ -107,7 +132,7 @@ local function fixture(options)
         local result = { root = root, character = character, chest = chest, motion = motion,
             skeleton = skeleton, original = original, original_path = original.fields.path,
             controller = controller, input = input, info = info, accessor = accessor, id = id,
-            chest_creator = chest_creator }
+            chest_creator = chest_creator, mesh = mesh, old_mesh = old_mesh }
         actors[fixed] = result
         return result
     end
@@ -158,14 +183,19 @@ local function fixture(options)
     }
     env.json = { load_file = function(path)
         if path:find("Skeleton/Config.json", 1, true) then
-            return { auto_sync_armor_variant = false, inspect_interval = 0.1 }
+            return { auto_sync_armor_variant = options.avm ~= nil, inspect_interval = 0.1 }
         end
         if path:find("BoneSystemIndex.json", 1, true) then
             return { body_ids = { "ch03_034_0012", "ch03_035_0012" } }
         end
         if path:match("BoneSystem/ch03_%d+_%d+.json$") then return { FbxPath = "Test", Enable = true } end
-    end, dump_file = function() return true end }
-    env.fs = { glob = function() return {} end, create_directory = function() end }
+    end, dump_file = function() return true end, load_string=function(path)
+        if path=="WildsMakeoverProject/Settings.json" then return options.avm.settings end
+        return options.avm.config
+    end }
+    env.fs = { glob = function() return {} end, create_directory = function() end, read=function(path)
+        if options.avm and (path=="WildsMakeoverProject/Settings.json" or path:match("^ArmorVariantManager/")) then return path end
+    end }
     env.log = { info = function() end, error = function() end, warn = function() end }
     env.re = setmetatable({}, { __index = function(_, name)
         return function(...)
@@ -198,6 +228,7 @@ local function fixture(options)
         return native_loadfile(path, mode, child or env)
     end
     local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
+    if options.avm then backend.new_variant_pass=assert(native_loadfile("src/runtime/VariantPass.lua"))().new end
     function backend.apply_skeleton(candidate, _, skeleton, _, data)
         assert(depth > 0, "requested bone stage escaped native global frame")
         calls.stages = calls.stages + 1
@@ -580,3 +611,67 @@ for _, id in ipairs({"alma","nata"}) do
     assert(native.calls.captures == 1 and native.calls.stages == 1)
 end
 print("PASS private skeleton targeted reload, native baseline inverse, alias/identity/revision and global-frame boundaries")
+
+for _, use_ubs in ipairs({false,true}) do
+    local body, alma, nata = "ch03_035_0012", "NPC102_00_001", "NPC101_00_004"
+    local function chest(materials, enabled) return {["1"]={materials=materials,mesh_enabled=enabled}} end
+    local config = {default_preset="Default",presets={Default=chest({black=true,white=false}),
+        Alternate=chest({black=true,white=false,ribbon=false},false)},groups={
+        Color={is_global=true,default_preset="Black",presets={Black=chest({black=true,white=false}),
+            White=chest({black=false,white=true})}},
+    }}
+    local choices = {[alma]={[body]={Color="White",[""]="Alternate"}},[nata]={[body]={Color="Black"}}}
+    local settings = {outfit_source="avm",replacement={avm_presets=choices}}
+    local f = fixture({stock=true,ubs=use_ubs,stale_chest=true,avm={config=config,settings=settings}})
+    f.alma.chest.fields.name, f.nata.chest.fields.name = body, body
+    local function refresh(actor, revision, id)
+        local req = f.request(actor,body,revision,id)
+        req.variant_only = true
+        assert(f.service.npc_reload(req))
+        return req
+    end
+    f.alma.mesh.fields.ready = false
+    local a, n = refresh(f.alma,1), refresh(f.nata,1,nata)
+    f.tick(false)
+    assert(f.status(a).status=="variant_pending",f.status(a).reason)
+    assert(f.status(n).status=="ready",f.status(n).reason)
+    assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
+    assert(f.alma.mesh.fields.materials.ribbon and f.calls.stages==0)
+    f.alma.mesh.fields.ready, f.alma.mesh.fields.blocked = true, true
+    f.tick(false)
+    assert(f.status(a).status=="variant_pending" and f.status(a).reason=="npc_avm_native_setter_incomplete")
+    f.alma.mesh.fields.blocked = nil
+    f.tick(false)
+    assert(f.status(a).status=="ready",f.status(a).reason)
+    assert(f.alma.mesh.fields.materials.white and not f.alma.mesh.fields.materials.black
+        and not f.alma.mesh.fields.materials.ribbon and not f.alma.mesh.fields.enabled)
+    assert(not f.alma.old_mesh.fields.materials.white and f.alma.old_mesh.fields.materials.ribbon,
+        "an old getParts mesh was changed instead of the current armor creator's mesh")
+
+    -- A saved-source switch deactivates the selections. Sparse AVM presets
+    -- also release the live flag that only the alternate preset touched.
+    settings.outfit_source = "saved"
+    local reset = refresh(f.alma,2)
+    f.tick(false)
+    assert(f.status(reset).status=="ready",f.status(reset).reason)
+    assert(not f.alma.mesh.fields.materials.white and f.alma.mesh.fields.materials.black
+        and f.alma.mesh.fields.materials.ribbon and f.alma.mesh.fields.enabled and f.calls.stages==0)
+
+    settings.outfit_source = "avm"
+    local stale = refresh(f.alma,3)
+    f.alma.controller.fields._VisualSetting = f.object({_Gender=1})
+    f.tick(false)
+    assert(f.status(stale).status=="superseded" and not f.alma.mesh.fields.materials.white)
+
+    local equip = f.request(f.alma,body,4)
+    assert(f.service.npc_reload(equip)); f.tick(); f.tick()
+    assert(f.status(equip).status=="ready",f.status(equip).reason)
+    assert(f.alma.mesh.fields.materials.white and not f.alma.mesh.fields.materials.ribbon)
+    assert(not f.alma.old_mesh.fields.materials.white and f.alma.old_mesh.fields.materials.ribbon)
+    local stages = f.calls.stages
+    local targeted = refresh(f.alma,5)
+    f.tick(false)
+    assert(f.status(targeted).status=="ready" and f.status(equip).status=="ready" and f.calls.stages==stages)
+    assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
+end
+print("PASS AVM material refresh and default restoration on two current NPCs through both private backends")

@@ -1,5 +1,6 @@
 local Rules = require("WildsMakeoverProject.ReplacementRules")
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local Avm = require("WildsMakeoverProject.AvmPresets")
 local Controller = {}
 Controller.__index = Controller
 
@@ -95,6 +96,35 @@ function Controller:set_personal_outfit(kind, id, choice)
     local value, reason = Rules.set_personal_outfit(self.store.value.replacement,kind,id,choice)
     if not value then return false, reason end
     return self:save_rules(value,kind,{id})
+end
+
+function Controller:set_avm_preset(id, body, group, preset)
+    id = Rules.target_id("npc", id)
+    if self.store.outfit_source ~= "avm" then return false, "avm_source_required" end
+    if not id or not Avm.body_id(body) or type(group) ~= "string" then return false, "invalid_avm_choice" end
+    local rows = self.options.avm_presets(body)
+    local current = self.store.value
+    local existing = Avm.choices(current, id, body)
+    if (existing and existing[group] or nil) == preset then return true, "unchanged" end
+    if preset ~= nil then
+        local found
+        for _, row in ipairs(rows or {}) do
+            if row.name == group then
+                for _, choice in ipairs(row.presets) do if choice == preset then found = true; break end end
+                break
+            end
+        end
+        if not found then return false, "avm_preset_unavailable" end
+    end
+    local replacement = shallow(current.replacement)
+    local settings = shallow(replacement.avm_presets or {})
+    local outfits = shallow(settings[id] or {})
+    local selected = shallow(existing or {})
+    selected[group] = preset
+    outfits[body] = next(selected) and selected or nil
+    settings[id] = next(outfits) and outfits or nil
+    replacement.avm_presets = next(settings) and settings or nil
+    return self:save_rules(replacement)
 end
 
 -- 合并按钮只做一次配置提交。禁用角色后外观和脸都不装配，原个人捏脸可供以后恢复。

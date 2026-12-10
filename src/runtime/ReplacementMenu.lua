@@ -31,7 +31,7 @@ local words = {
         prefill_hint="双击「指定」「排除」或「不接管」，在上方选中对应角色和套装。",
         replacement_mode="替换方式",
         assigned_only="仅按指定",
-        random_mode="抽选时机", static_timing_note="（对静态方案 NPC 无效）", session="本次启动固定", encounter="每次相遇随机" },
+        random_mode="抽选时机", session="本次启动固定", encounter="每次相遇随机" },
     en = { heading="Replacement Rules", nearby="Search Nearby", reload="Refresh Outfit List",
         all="Entire Category", all_short="Entire category", all_npc="Apply to all NPCs",
         all_hunter="Apply to all remote hunters", all_outfits="Apply to all outfits",
@@ -54,7 +54,7 @@ local words = {
         prefill_hint="Double-click Assign, Exclude or Not managed to select its characters and outfits above.",
         replacement_mode="Category Mode",
         assigned_only="Assignments only",
-        random_mode="Draw Timing", static_timing_note="(Does not apply to NPCs in static mode.)", session="Fixed for this session", encounter="Random each encounter" },
+        random_mode="Draw Timing", session="Fixed for this session", encounter="Random each encounter" },
 }
 
 Panel.labels = words
@@ -482,7 +482,6 @@ function Panel:draw_behavior(imgui, main, language, result, combo)
     local changed, value = combo(t.random_mode,"##WMPReplacementRandom",
         App.settings_view(main).replacement.random_mode == "session" and 1 or 2,{t.session,t.encounter})
     if changed then notify(result,true,main:configure("replacement",{random_mode=value == 1 and "session" or "load"})) end
-    Text.wrap(imgui,t.static_timing_note,nil,true)
 end
 
 function Panel:draw(imgui, main, language, result, get_face_panel)

@@ -2,39 +2,9 @@
 local Pass = {}
 Pass.__index = Pass
 
-local unavailable_setter = setmetatable({}, { __mode = "k" })
-
-local function lacks_enabled_setter(definition)
-    return definition:get_full_name() == "via.GameObject"
-        and definition:get_method("set_Enabled") == nil
-        and definition:get_method("set_Enabled(System.Boolean)") == nil
-end
-
-local function has_type(object, definition)
-    return object:get_type_definition() == definition
-end
-
-function Pass:cannot_set_enabled(object)
-    local find_type = self.find_type
-    if not find_type then return false end
-    local definition = unavailable_setter[find_type]
-    if definition == nil then
-        local ok, candidate = pcall(find_type, "via.GameObject")
-        if not ok or not candidate then return false end
-        local checked, missing = pcall(lacks_enabled_setter, candidate)
-        if not checked then return false end
-        definition = missing and candidate or false
-        unavailable_setter[find_type] = definition
-    end
-    if not definition then return false end
-    -- The SDK compares TypeDefinition instances by native identity.
-    local ok, matches = pcall(has_type, object, definition)
-    return ok and matches == true
-end
-
-function Pass.new(collect_children, collect_meshes, call, find_type)
+function Pass.new(collect_children, collect_meshes, call)
     return setmetatable({ collect_children = collect_children, collect_meshes = collect_meshes,
-        call = call, find_type = find_type, child_rows = {}, part_rows = {}, identity_rows = {} }, Pass)
+        call = call, child_rows = {}, part_rows = {}, identity_rows = {} }, Pass)
 end
 
 function Pass:identity(object, resolve_object, object_name)

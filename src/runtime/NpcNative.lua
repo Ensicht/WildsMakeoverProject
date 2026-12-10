@@ -93,6 +93,26 @@ function Native:reload_target(id)
     return {entity=entity, owner=owner, source=source, actor=self.api.identity(root), access=access}
 end
 
+function Native:variant_target(id, outfits)
+    local target, reason = self:reload_target(id)
+    if not target then return false, nil, reason end
+    local equip = target.owner:get_field("_HunterEquipCreator")
+    local creators = equip and equip:get_field("_ArmorCreator")
+    local chest = creators and creators:get_size() >= 2 and creators:get_element(1)
+    local object = chest and chest:get_field("_Object")
+    if not object or object:call("get_Valid") ~= true then
+        local expected, instantiated = self:source_body_id(target.source,true)
+        if instantiated == false or expected and not outfits[expected] then return false, nil, "variant_outfit_not_worn" end
+        return false, nil, "armor_pending"
+    end
+    if chest:call("get_IsReady()") ~= true
+        or not self:same(chest:get_field("_VisualSetting"),target.source) then return false, nil, "armor_pending" end
+    local body = tostring(object:call("get_Name")):match("(ch0[23]_%d%d%d_%d%d%d%d)")
+    if not body or not outfits[body] then return false, nil, "variant_outfit_not_worn" end
+    return true, {owner=self:key(target.owner), actor=target.actor, input=self.api.identity(target.source),
+        outfit=body, variant_only=true}
+end
+
 function Native:reload_source_uri(info)
     if not info.input_event or not self:valid(info)
         or not self:same(info.owner:get_field("_VisualSetting"),info.source) then
@@ -188,7 +208,7 @@ function Native:reload_status(id, token)
     if not target then return false, reason == "npc_busy" and "model_pending" or reason end
     if self:key(target.owner) ~= token.owner or target.actor ~= token.actor
         or self.api.identity(target.source) ~= token.input then return false, "reload_owner_changed" end
-    if token.outfit then
+    if token.outfit and not token.variant_only then
         local equip = target.owner:get_field("_HunterEquipCreator")
         local creators = equip and equip:get_field("_ArmorCreator")
         if not creators then return false, "armor_pending" end

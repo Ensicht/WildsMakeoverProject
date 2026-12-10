@@ -12,8 +12,8 @@ local SkeletonHost = {
 }
 local copy, document, report_object = Settings.copy, Settings.document, Settings.report_object
 
-local reload_identity = { "npc_id", "root", "input", "outfit", "revision" }
-local reload_status = { queued=true, bone_pending=true, restore_pending=true,
+local reload_identity = { "npc_id", "root", "input", "outfit", "revision", "variant_only" }
+local reload_status = { queued=true, bone_pending=true, restore_pending=true, variant_pending=true,
     ready=true, native_restored=true, native_unmodified=true, failed=true, superseded=true }
 
 function SkeletonHost.npc_reload_request(value)
@@ -22,6 +22,7 @@ function SkeletonHost.npc_reload_request(value)
         or type(value.root) ~= "string" or value.root == ""
         or type(value.input) ~= "string" or value.input == ""
         or type(value.revision) ~= "number" or value.revision < 0 or value.revision % 1 ~= 0
+        or value.variant_only ~= nil and (value.variant_only ~= true or not value.outfit)
         or value.outfit ~= nil and (type(value.outfit) ~= "string" or value.outfit == "") then
         return nil, "npc_reload_request_invalid"
     end

@@ -41,6 +41,66 @@ local function fixture(ids)
     return env, reload
 end
 
+do
+    local env, reload = fixture({nata,alma})
+    local outfit = "ch03_035_0012"
+    reload.variant_outfits = function(id) if id==alma then return {[outfit]={Color="White"}} end end
+    reload.driver.native.variant_target = function(_,id,outfits)
+        assert(id==alma and outfits[outfit])
+        return true,{actor="actor",input="original",outfit=outfit,variant_only=true}
+    end
+    env.complete=function(id,token,revision)
+        assert(id==alma and token.variant_only and token.input=="original")
+        if revision==1 then
+            reload:configure({variants={[alma]={[outfit]=true}}})
+            return "pending","older selection"
+        end
+        return "ready"
+    end
+    assert(reload:configure({variants={[alma]={[outfit]=true}}}))
+    assert(reload:work() and reload.variant_rows[alma].status=="queued" and reload.variant_rows[alma].revision==2)
+    assert(not reload:work() and reload.variant_rows[alma].status=="applied")
+    assert(#env.requests==0 and #env.invalidations==0 and not reload:owns(alma))
+    reload.driver.generation=1
+    local adopted={info={npc_id=alma,context=true,input_event=true,accept_field="_VisualSetting",key="owner",
+        actor_key="actor",generation=1},root_key="original",outfit=outfit,hide_native_face=true}
+    reload:observe(adopted)
+    local job=assert(reload.variant_jobs[alma],"newly adopted outfit did not queue its saved AVM choice")
+    reload:observe(adopted)
+    assert(reload.variant_jobs[alma]==job,"the same native appearance queued its variant twice")
+    reload:scene()
+    assert(not reload:work() and reload.variant_rows[alma].status=="scene_changed")
+    reload:configure({variants={[nata]={[outfit]=true}}})
+    assert(reload.variant_jobs[early] and reload.variant_jobs[nata],"variant changes skipped the early Nata identity")
+end
+
+do
+    local env, reload = fixture({alma})
+    local outfit = "ch03_035_0012"
+    local resolved = 0
+    reload.driver.native.variant_target = function()
+        resolved = resolved+1
+        return true,{actor="actor",input="same-input",outfit=outfit,variant_only=true}
+    end
+    env.complete=function(id,token,revision,submitted)
+        assert(id==alma and token.variant_only)
+        if revision==1 then
+            if submitted then return "failed","scene_changed" end
+            return "pending","queued"
+        end
+        assert(revision==2 and not submitted and token.input=="same-input")
+        return "ready"
+    end
+    reload:configure({variants={[alma]={[outfit]=true}}})
+    assert(reload:work())
+    env.time=0.2
+    assert(reload:work() and reload.variant_jobs[alma].revision==2,
+        "backend scene invalidation cancelled a still-current natural appearance")
+    env.time=0.4
+    assert(not reload:work() and resolved==2 and reload.variant_rows[alma].status=="applied")
+    assert(#env.requests==0 and #env.invalidations==0)
+end
+
 -- Input acceptance is not proof that the displayed model has finished rebuilding.
 do
     local env, reload = fixture({nata})

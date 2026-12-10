@@ -167,7 +167,7 @@ function Runtime:read_avm_index(startup_paths)
         if scans == 0 then return nil, table.concat(errors, "; ") end
     end
     if #paths > 8192 then return nil, "too many configuration paths" end
-    local index, err = self.modules.Catalog.read_index(paths, self.env.json.load_file, self.native_only.prefixes)
+    local index, err = self.modules.Catalog.read_index(paths, self.env.json.load_file, self.native_only.prefixes, true)
     return index, err and err.scan_error
 end
 

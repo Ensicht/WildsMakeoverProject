@@ -5,14 +5,14 @@ table.insert(package.searchers,1,function(name)
 end)
 local nata,alma = "NPC101_00_004","NPC102_00_001"
 local expected = {
-    zh={queued="已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",live="静态方案（含即时覆盖）",
+    zh={queued="已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",live="自动装配（含即时覆盖）",
         count="即时覆盖目标：2 个 NPC",
         summary="即时应用：排队 1 · 请求已接受 1 · 骨骼/显隐处理 1 · 已完成 1 · 失败 1 · 延后 2 · 未加载 1",
         unloaded="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 0 · 未加载 1",
         accepted="即时应用：排队 0 · 请求已接受 1 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 0 · 未加载 0",
         finishing="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 1 · 已完成 0 · 失败 0 · 延后 0 · 未加载 0",
         complete="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 0 · 已完成 1 · 失败 0 · 延后 0 · 未加载 0"},
-    en={queued="Saved. Current-scene NPC updates queued; remote hunters update on reload.",live="Static with live overrides",
+    en={queued="Saved. Current-scene NPC updates queued; remote hunters update on reload.",live="Automatic assembly with live overrides",
         count="Live overrides: 2 NPCs",
         summary="Live update: queued 1 · accepted 1 · finishing 1 · complete 1 · failed 1 · deferred 2 · not loaded 1",
         unloaded="Live update: queued 0 · accepted 0 · finishing 0 · complete 0 · failed 0 · deferred 0 · not loaded 1",
@@ -96,6 +96,47 @@ for language, expected_issue in pairs({zh="同时检测到 BS 与 UBS",en="Both 
     local _,main,draw=fixture(Menu,language)
     main.skeleton={provider="none",dependency_issue=function() return "skeleton_backend_conflict" end}
     assert(draw():find(expected_issue,1,true),"unified menu omitted the conflicting prerequisites")
+end
+
+do
+    local Menu=assert(loadfile("src/runtime/Menu.lua"))()
+    local ReplacementMenu=require("WildsMakeoverProject.ReplacementMenu")
+    local advanced, controls, printed = false, {}, {}
+    local imgui={same_line=function() end,new_line=function() end,tree_pop=function() end,separator=function() end,
+        set_next_item_width=function() end,button=function() return false end,begin_table=function() return false end,
+        text=function(value) printed[value]=true end,
+        get_cursor_pos=function() return {x=0} end,get_window_size=function() return {x=100} end,
+        calc_text_size=function(value) return {x=#value,y=16} end,
+        combo=function(id) controls[id]=true; return false end,
+        checkbox=function(id)
+            local force=id:find("##WMPForceRuntimeAssembly",1,true)
+            if force then controls.force=true; return true,true end
+            return false
+        end,
+        tree_node=function(label)
+            return label:find("##WildsMakeoverProject",1,true) or label:find("##WMPSettings",1,true)
+                or advanced and label:find("##WMPDiagnostics",1,true)
+        end}
+    local menu=setmetatable({now=function() return 0 end,language=function() end,
+        replacement={draw=function() end,draw_behavior=ReplacementMenu.draw_behavior}},Menu)
+    local main={ready=true,replacement=true,active_npc_mode="static",
+        assembly={stage="frozen",reason="encounter_runtime"},
+        compatibility={snapshot=function() return {} end},
+        store={value={general={language="zh",enabled=true},npc={replacement_mode="static"},
+            skeleton={},compatibility={},replacement={random_mode="load"}}},
+        configure=function(self, section, value)
+            assert(section=="npc" and value.replacement_mode=="dynamic")
+            self.store.value.npc.replacement_mode=value.replacement_mode
+            return true,"next_game_start"
+        end}
+    menu:draw(imgui,main)
+    assert(controls["##WMPReplacementRandom"] and not controls["##WMPNpcMode"] and not controls.force,
+        "ordinary settings expose draw timing without an assembly mode selector")
+    assert(printed["运行正常"],"encounter-only startup must show a ready status")
+    advanced=true
+    menu:draw(imgui,main)
+    assert(controls.force and main.store.value.npc.replacement_mode=="dynamic" and menu.message=="mode_pending",
+        "advanced diagnostics can request the existing runtime-only mode for next startup")
 end
 
 print("NPC live reload menu feedback passed for BoneSystem and UBS in Chinese and English")

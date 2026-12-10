@@ -94,8 +94,28 @@ local function faces(before, value)
     return next(changed) and changed or nil
 end
 
+local function variants(before, value)
+    local old = before.outfit_source == "avm" and before.replacement.avm_presets or empty
+    local current = value.outfit_source == "avm" and value.replacement.avm_presets or empty
+    if old == current then return nil end
+    local changed = {}
+    local function collect(left, right)
+        for id, outfits in pairs(left) do
+            for body, choices in pairs(outfits) do
+                if not Values.same(choices, (right[id] or empty)[body]) then
+                    local row = changed[id] or {}
+                    row[body], changed[id] = true, row
+                end
+            end
+        end
+    end
+    collect(old, current)
+    collect(current, old)
+    return next(changed) and changed or nil
+end
+
 function Changes.compare(before, old_index, value, index)
-    return {outfits=outfits(before,old_index,value,index), faces=faces(before,value)}
+    return {outfits=outfits(before,old_index,value,index), faces=faces(before,value), variants=variants(before,value)}
 end
 
 return Changes

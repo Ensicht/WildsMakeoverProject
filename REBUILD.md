@@ -42,13 +42,15 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 
 ## 静态 NPC 接管回归
 
-在项目根目录用 Lua 5.4 运行 `lua54 tests/npc_static_input.lua`。测试覆盖游戏先持有原始 USER、有无访问日志、资源晚就绪、原生装配接受与回滚，以及场景或实例变化时取消过期提交。`python -B tests/frozen_faces.py` 使用 `lupa.lua54` 核对冻结脸源和真实脸部图谱的合成。
+在项目根目录用 Lua 5.4 运行 `lua54 tests/npc_static_input.lua`。测试覆盖游戏先持有原始 USER、有无访问日志、资源晚就绪、原生装配接受与回滚，以及场景或实例变化时取消过期提交。自动装配回归同时核对同一角色的不同状态、仅有相遇抽选时的启动、发布冲突保留和只换脸时沿用本次抽中的套装。`python -B tests/frozen_faces.py` 使用 `lupa.lua54` 核对冻结脸源和真实脸部图谱的合成。
 
 `tests/native_static_setup.cpp` 使用 Session 的生产编译输入，验证真实 PAK 支持的静态发布。将测试程序命名为 `MonsterHunterWilds.exe`，分别在与游戏同盘的两个新目录内运行，参数为已安装游戏的绝对路径和 `observed` 或 `unobserved`。测试在独立目录硬链接原版 PAK，核对公共入口、缓存后只发布私有资源和第三方外观冲突。游戏验收仍需核对实际控制器采用的 USER、装备和捏脸。
 
 `lua54 tests/private_skeleton_startup.lua` 在没有 autorun 模块搜索路径的隔离环境中执行完整骨骼入口，核对 BoneSystem 独立 VM 的依赖加载。游戏 SDK 和回调注册由测试替身提供，不代表真实游戏中的骨骼验收。
 
 `lua54 tests/avm_catalog.lua` 核对 AVM 原版材质名不改变同套五部件编号，覆盖早期静态 Catalog、运行时 Catalog、冻结计划，以及已保存搭配的明确混搭。
+
+`lua54 tests/npc_avm_presets.lua` 核对分组顺序、默认项、全局组显隐及每个 NPC 的独立保存。`lua54 tests/npc_skeleton_reload.lua` 同时覆盖两种后端的现役差分刷新、恢复默认和过期输入拒绝。
 
 在项目根目录运行 `lua54 tests/early_static_startup.lua`，核对提前静态准备、已发布会话复用及隔离环境中的实际模块加载。`lua54 tests/ubs_private_skeleton.lua` 核对 UBS 私有骨架的底层资源身份，以及共享就绪检查和即时换装收尾使用的读取接口。
 

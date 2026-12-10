@@ -114,7 +114,7 @@ local function publication(npc, path, source, reason, with_face)
     end
     return plan, material, record
 end
-local function assemble(specs)
+local function assemble(specs, retained)
     local plan = {schema="wmp.static-plan.v1", seed=123, states={}, face_sources={"preset:17"}}
     local coverage = {schema="wmp.static-coverage.v1",states={},materialized=0,unsupported=0,retained=0,plan_sha256="plan"}
     local published = {schema="wmp.static-publication.v1",states={},published=0,plan_sha256="plan"}
@@ -140,6 +140,12 @@ local function assemble(specs)
             resources[key(record.setup_visual)] = input
         end
     end
+    for _, choice in ipairs(retained or {}) do
+        plan.states[#plan.states+1] = choice
+        coverage.states[#coverage.states+1] = {asset=choice.asset, source_visual=choice.source_visual,
+            npc=choice.npc, status="retained"}
+        coverage.retained = coverage.retained + 1
+    end
     published.publication_evidence = published.published>0 and "files_leased" or "no_files_leased"
     local receipts = {coverage=coverage,publication=published}
     local self = setmetatable({mode="static",stage="frozen",seed=123,plan=plan,accepted={},count=0,
@@ -150,7 +156,11 @@ local function assemble(specs)
         end},
         json={load_string=function(s) return assert(receipts[s]) end},
         api={materialize=function() return "coverage" end,
-            peek=function() return {stage="published", publication="publication"} end},
+            peek=function()
+                if #specs > 0 then return {stage="published", publication="publication"} end
+                return {stage="frozen"}
+            end},
+        native_face_provider={available=function() return false end},
         face_service={prepare_faces=function() error("static adoption called the live face factory") end}}, Assembly)
     self:prepare()
     assert(self.prepared and self.stage ~= "failed", self.reason)
@@ -264,6 +274,32 @@ local invalid_owner=owner(alma)
 d.native.valid=function() return false end
 equal(d:prepare("setup",invalid_owner,alma_original),nil,"invalid receiver is untouched")
 print("PASS conflicts, unplanned NPCs and invalid receivers remain excluded")
+
+local encounter_state={npc=alma,asset=alma_path,source_visual=alma_source,reason="encounter_random"}
+local alma_fixed=visual(alma,1,9,0)
+alma_fixed.uri=prefix .. "Main/" .. alma .. "/Data/" .. alma .. "_01_VisualSetting.user.3"
+local encounter_assembly=assemble({{nata,nata_path,nil,"loose_file_conflict"},{alma,alma_fixed.uri}}, {encounter_state})
+local encounter_driver, encounter_service=driver(encounter_assembly)
+encounter_driver.native.appearance_source.female_face_pool=false
+local encounter_owner=owner(alma)
+equal(encounter_driver:prepare("setup",owner(nata),original),nil,"static file conflict must not trigger a live draw")
+equal(encounter_driver:prepare("setup",owner(nata),alma_original),nil,"an encounter route belongs to its planned actor")
+equal(accept(encounter_driver,owner(alma),alma_fixed).entry.static_input,true,
+    "the same actor's fixed state still adopts its prepared USER")
+equal(encounter_service.draws,nil,"blocked targets did not select a live outfit")
+local encounter_tx=accept(encounter_driver,encounter_owner,alma_original)
+equal(encounter_tx.entry.outfit,"ch03_099_0002","an encounter selects its runtime outfit")
+equal(encounter_tx.entry.static_input,nil,"encounter outfit is an in-memory projection")
+equal(accept(encounter_driver,encounter_owner,encounter_owner.current).reused,true,
+    "an encounter still routes through its original URI after receiving its own projection")
+print("PASS automatic encounters use the runtime path without bypassing static publication conflicts")
+
+local encounter_only=assemble({},{encounter_state})
+equal(encounter_only.reason,"encounter_runtime","encounter-only plan completes without publishing files")
+local encounter_only_driver=driver(encounter_only)
+equal(encounter_only_driver:needs_inputs(),true,"encounter draw needs hooks without a static lease")
+encounter_only_driver.native.appearance_source.female_face_pool=false
+accept(encounter_only_driver,owner(alma),alma_original)
 
 local successful=assemble({{alma,alma_source}})
 local sd=driver(successful)
@@ -693,6 +729,17 @@ equal(face_live.service.draws,nil,"face-only edit does not consult live outfit s
 equal(face_live.driver.entries[face_live.who.id].ticket.face_template,"current-face","face-only edit uses current face source")
 equal(face_live.service.current_faces,1,"current face source was actually materialized")
 print("PASS face-only edit keeps frozen outfit and refreshes the face source")
+
+local encounter_face=live_fixture(encounter_assembly,alma,alma_original)
+accept(encounter_face.driver,encounter_face.who,alma_original)
+encounter_face.driver.native.appearance_source.face_source_revision=2
+row=request_live(encounter_face,{faces={[alma]=true}})
+equal(row.status,"accepted","face-only edit still works for an encounter outfit")
+equal(chest_id(encounter_face.who.current),99,"encounter face-only edit keeps the live outfit")
+equal(encounter_face.driver.entries[encounter_face.who.id].ticket.face_template,"current-face",
+    "encounter face-only edit uses the updated face source")
+equal(encounter_face.baseline_reads(),0,"encounter face-only edit reuses its original input")
+print("PASS automatic encounter keeps its outfit during a face-only hot reload")
 
 -- Disabling after a static adoption restores the original USER, not the
 -- generated 35/1 input retained when the actor was first observed.

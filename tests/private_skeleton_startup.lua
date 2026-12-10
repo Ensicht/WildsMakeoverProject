@@ -51,7 +51,7 @@ local request = {npc_id="NPC102_00_001",root="250516bc50",input="24cc5a7740",
     outfit="ch03_034_0012",revision=1}
 local function receipt(value)
     local result = {}
-    for _, key in ipairs({"npc_id","root","input","outfit","revision"}) do result[key]=value[key] end
+    for _, key in ipairs({"npc_id","root","input","outfit","revision","variant_only"}) do result[key]=value[key] end
     result.status, result.reason, result.path = phase, phase, "WMPSkeleton/test.fbxskel"
     return result
 end
@@ -134,4 +134,13 @@ for _, missing_client in ipairs({Client.new(absent),UbsClient.new(absent)}) do
             and response.npc_reload.revision==request.revision and response.npc_reload.outfit==request.outfit)
     end
 end
+request.variant_only = true
+phase = "variant_pending"
+for _, available in ipairs({client,ubs}) do
+    response=assert(available:request("npc_reload",request))
+    assert(response.ok and response.npc_reload.variant_only and response.npc_reload.status==phase)
+    response=assert(available:request("npc_reload_status",request))
+    assert(response.ok and response.npc_reload.variant_only)
+end
+assert(Client.new(absent):request("npc_reload",request)==nil)
 print("PASS UBS shared reload identity and missing optional backend completion")
