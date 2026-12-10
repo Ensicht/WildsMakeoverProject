@@ -83,3 +83,118 @@ for _, name in ipairs({'004', '035', '004'}) do
     current = Resource.game_path(chosen.FbxPath, true)
 end
 print('PASS adult leg reload: bidirectional sources, verified retention, memo reuse, reach and unmodified inputs')
+
+local Wyverian = assert(loadfile("src/runtime/NpcWyverianLegs.lua"))()
+local function support_fixture(height, measured)
+    local layers = {}
+    local root, transform, ik, constraints = {id=1}, {id=2}, {id=3}, {id=4}
+    local function vector(x,y,z) return {x=x,y=y,z=z} end
+    local zero = vector(0,0,0)
+    transform.Scale, ik.GameObject, ik.EnableGroundAdjust = vector(height,height,height), root, true
+    ik.FootPositionCtrl, ik.LeftFootPos, ik.RightFootPos = 0, zero, zero
+    local suffix = measured and "place000075.jcns" or "place48.jcns"
+    local function layer(id, name, timing)
+        return {id=id, JointConstraintsAsset={ResourcePath="BoneSystemForNPC/Constraints/WMPAdultSupport"..name},
+            Pause=false, BlendRate=1, EnabledOverrideUpdateTiming=true, OverrideUpdateTiming=timing}
+    end
+    local function read(obj, name, index)
+        if not obj then return end
+        if name == "getLayerCount" then return #layers end
+        if name == "getLayer(System.Int32)" then return layers[index+1] end
+        return obj[name:match("^get_(.+)$")]
+    end
+    local function call(obj, name, value)
+        if name == "setLayerCount(System.Int32)" then
+            for i=#layers,value+1,-1 do layers[i]=nil end
+        else
+            obj[name:match("^set_([%w_]+)")] = value
+        end
+        return true
+    end
+    local support = Wyverian.new_support({
+        vector=vector, address=function(obj) return obj and obj.id end,
+        component=function(owner,name)
+            assert(owner == root)
+            return name == "via.motion.IkLeg2" and ik or constraints
+        end,
+        call=call, prepare_placement=function() return {metres=0.075, token=67000, suffix=suffix} end,
+        load=function()
+            return function(_, _, _, count, token, adaptive)
+                assert(count == 0 and token == (measured and 67000 or 48) and adaptive == (measured and 1 or 0))
+                layers[1] = layer(5,"reset.jcns",0)
+                layers[2] = layer(6,suffix,1)
+                return 0
+            end
+        end,
+    })
+    local status, lift, timing, placement = support(root,transform,ik,read,measured)
+    assert(status == "post_solve" and placement and timing == "before_late_update_with_targets")
+    assert(math.abs(lift - (measured and 0.075 or 0.048)*height) < 1e-7)
+    assert(placement.current(root), "new verified placement could not be read back")
+    transform.Scale.y = height + 0.001
+    assert(not placement.current(root), "stale scale was accepted")
+    assert(placement.restore(root) and ik.FootPositionCtrl == 0 and ik.LeftFootPos.y == 0)
+    return root, placement, layers
+end
+
+for _, setting in ipairs({{height=1},{height=3.8,measured=0.075}}) do
+    local root, placement, layers = support_fixture(setting.height,setting.measured)
+    assert(placement.release(root) and #layers == 0, "private support pair survived retirement")
+    root, placement, layers = support_fixture(setting.height,setting.measured)
+    layers[3] = {id=7}
+    assert(placement.release(root) and #layers == 3 and layers[3].id == 7)
+    assert(layers[1].Pause and layers[2].Pause, "an old pair below a foreign layer was left active")
+end
+print("PASS measured and legacy adult sole readback and ownership-limited support retirement")
+
+local Reload = assert(loadfile("src/runtime/NpcReloadRepair.lua"))()
+local family = {profile="RYUJIN_SML",ik_asset="Small.ikleg2"}
+local candidate, motion = {obj={}}, {get_JointsConstructed=true,get_SkeletonConstructCount=7}
+local plan_state = {signature="owned",resource_path="WMPSkeleton/Previous.fbxskel",motion=motion}
+local joints = {}
+for _, side in ipairs({"L_","R_"}) do
+    local parent
+    for _, bone in ipairs({"Thigh","Knee","Shin","Foot","Instep","Toe"}) do
+        local name = side .. bone
+        joints[name] = {get_Valid=true,get_Parent=parent,get_Name=name}
+        parent = joints[name]
+    end
+end
+joints.COG, joints.Ground_Angle = {get_Valid=true}, {get_Valid=true}
+local repair = Reload.new({
+    classify=function() return family end, owner_valid=function() return true end,
+    owns_previous_bone=function(_,_,entry) return entry.new_input end,
+    path=function(data) return data.FbxPath end, normalized=string.lower,
+    current_name=function() return "Previous" end,
+    select_neck=function() return nil,"previous_resource_does_not_match_new_donor" end,
+    transform=function(root) return root end, joint=function(_,name) return joints[name] end,
+    read=function(obj,name) return obj and obj[name] end,
+})
+local new_outfit={FbxPath="BoneSystem/NewOutfit.fbxskel",FixBone=true}
+assert(not repair(candidate,plan_state,{},new_outfit))
+for _, profile in ipairs({"RYUJIN_SML","RYUJIN_NML"}) do
+    family.profile=profile
+    local resumed=assert(repair(candidate,plan_state,{new_input=true},new_outfit))
+    assert(resumed.root_data.FixBone and resumed.repair_data.FixBone and not resumed.private_resource)
+    local substitute={FbxPath="WMPSkeleton/NewOutfit.fbxskel",FixBone=true}
+    local selected = Reload.choose(new_outfit,resumed,function(data, existing)
+        assert(data==new_outfit and existing)
+        return substitute
+    end)
+    assert(selected==substitute, "previous slot was reused in place of the new donor")
+end
+print("PASS small and adult live reload topology handoff to a different outfit")
+
+local Linked = assert(loadfile("src/runtime/NpcSmallLinkedRuntime.lua"))()
+local resets, metrics = 0, {}
+local linked = Linked.new(function() return function() return "applied" end, function() resets=resets+1 end end,
+    function(entry) return entry.current end, metrics)
+for _, setting in ipairs({{true,true,1},{true,false,1},{false,true,1}}) do
+    local entry = {current=true}
+    assert(linked.register(entry))
+    linked.update(false,0)
+    entry.current=setting[1]
+    entry.retire_small_linked(setting[2])
+    assert(resets==setting[3] and not linked.has_active())
+end
+print("PASS small Wyverian pose retirement resets only the live owner on explicit reload")

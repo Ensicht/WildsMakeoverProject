@@ -113,6 +113,12 @@ function Compatibility.preserve_native_head(hide_face, hide_hair)
     return hide_face ~= true or hide_hair ~= true
 end
 
+-- The Songstress's original head supplies recital animation even when the
+-- outfit shows its own face and hair. Preserve its animation source in that case.
+function Compatibility.preserve_native_expression_face(npc_id, head_hidden)
+    return npc_id == "NPC202_01_018" and head_hidden == true
+end
+
 function Compatibility:visibility(id)
     local record = self.records[id]
     return record ~= nil and record.hide_face == true, record ~= nil and record.hide_hair == true

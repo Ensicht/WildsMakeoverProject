@@ -61,10 +61,18 @@ function App:retry_skeleton()
     return self:apply_skeleton()
 end
 
-function App:complete_npc_reload(id, token, revision, submitted)
-    local request = {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit,
+local function npc_reload_request(id, token, revision)
+    return {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit,
         revision=revision, variant_only=token.variant_only}
-    local response, failure = self.skeleton:request(submitted and "npc_reload_status" or "npc_reload",request)
+end
+
+function App:cancel_npc_reload(id, token, revision)
+    return self.skeleton:request("npc_reload_cancel", npc_reload_request(id, token, revision))
+end
+
+function App:complete_npc_reload(id, token, revision, submitted)
+    local request = npc_reload_request(id, token, revision)
+    local response, failure = self.skeleton:request(submitted and "npc_reload_status" or "npc_reload", request)
     local reason = failure or response and response.reason
     if not response or response.ok ~= true then
         return (reason == "skeleton_busy" or reason == "busy") and "retry" or "failed",reason or "npc_backend_unavailable"

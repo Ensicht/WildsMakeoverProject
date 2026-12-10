@@ -147,18 +147,25 @@ do
     local panel = {common_roles=function() return roles end,outfit_rows=function() end,outfits={source=outfits},
         outfit_by_id={[outfit]=outfits[1],[other]=outfits[2]}}
     local clicked, shown, in_table, in_popup, opened = alma, {}, false, false, false
-    local column, same_line, width = nil, false, 860
+    local column, same_line, width, count = nil, false, 860, 0
+    local go_to_last_page, page_label = false, nil
     local imgui = {
-        text=function() end, same_line=function() same_line=true end, set_next_item_width=function() end,
+        text=function(value) if value:match("^Page ") then page_label=value end end,
+        same_line=function() same_line=true end, set_next_item_width=function() end,
         new_line=function() end, separator=function() end, begin_disabled=function() end,end_disabled=function() end,
         input_text=function() return false end, get_cursor_pos=function() return {x=0,y=0} end,
         set_cursor_pos=function() end,
         calc_text_size=function(value) return {x=#value*7,y=14} end,
-        table_setup_column=function() end,table_headers_row=function() end,table_next_row=function() end,
+        table_setup_column=function() end,table_headers_row=function() end,
+        table_next_row=function() if in_table then count=count+1 end end,
         table_set_column_index=function(index) column=index; same_line=false end,is_item_hovered=function() return false end,
         begin_table=function(key) in_table = key=="WMPSimpleRoles";return in_table end,
         end_table=function() in_table=false end,
         button=function(label)
+            if label==">##WMPNextSimpleRoles" and go_to_last_page then
+                go_to_last_page=false
+                return true
+            end
             local id=label:match("^配置差分##WMPSimpleAvm(.+)$")
             if id then
                 assert(in_table and column==4,"the variant button escaped the row's Actions column")
@@ -181,9 +188,11 @@ do
             return false
         end,
     }
-    local menu = {name="角色",id="编号",search="搜索"}
+    local menu = {page="Page",name="角色",id="编号",search="搜索"}
     local function draw()
+        count=0
         Basic.draw(imgui,panel,main,"zh",menu,width,14,function(_,ok,reason) assert(ok,reason) end)
+        assert(count==10,"the common NPC table must reserve ten rows")
     end
     draw()
     assert(shown[alma] and shown[nata],"visible NPC rows with assigned or worn variants must have a Configure variants action")
@@ -196,5 +205,12 @@ do
     clicked,shown=nil,{}
     draw()
     assert(not next(shown) and not opened,"the row action or its popup remained active for saved outfits")
+
+    local paged = {}
+    for i=1,11 do paged[i]={id=("NPC101_90_%03d"):format(i),name=("NPC %02d"):format(i)} end
+    roles,go_to_last_page=paged,true
+    draw()
+    draw()
+    assert(page_label=="Page 2/2","the test did not reach the final page")
 end
 print("PASS common NPC variant actions follow each row's available outfits and open the right preset editor")

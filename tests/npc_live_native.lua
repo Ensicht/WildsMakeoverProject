@@ -349,6 +349,48 @@ do
     equal(env.scope_depth,0,"entity error escaped without closing the scope")
 end
 
+-- An already-resolved controller might be replaced by a scene, a
+-- configuration commit, or native reconstruction during prebuild.
+for _, changed in ipairs({"owner","actor","input","scene","loading","job"}) do
+    local env=fixture()
+    local target=assert(env.native:reload_target(npc))
+    if changed=="owner" then
+        env.owner=object("app.mcNpcVisualController",{_Owner=env.root,_VisualSetting=env.source},
+            {["isBodyReady()"]=true,["get_IsEnd()"]=true})
+    elseif changed=="actor" then
+        env.owner.fields._Owner=object("via.GameObject",{}, {get_Valid=true})
+    elseif changed=="input" then
+        env.owner.fields._VisualSetting=object("app.user_data.NpcVisualSetting")
+    elseif changed=="scene" then
+        env.native:scene()
+    elseif changed=="loading" then
+        env.loading=true
+    end
+    local ok,reason=pcall(env.native.request_reload,env.native,target,nil,nil,nil,function() return changed~="job" end)
+    equal(ok,false,"obsolete request: "..changed)
+    equal(reason,changed=="loading" and "reload_scene_pending" or "reload_owner_changed")
+    equal(env.requests,0,"obsolete receiver got a native rebuild")
+end
+do
+    local env=fixture()
+    local queued=true
+    local ticket={}
+    env.driver.prepare=function()
+        queued=false
+        return ticket
+    end
+    env.driver.finish=function(_,tx,accepted)
+        equal(tx,ticket)
+        equal(accepted,false)
+        tx.finished=true
+    end
+    local ok,_,reason=env.driver:reload(npc,nil,function() return queued end)
+    equal(ok,false)
+    equal(reason,"reload_owner_changed")
+    equal(ticket.finished,true,"superseded prebuild was retained")
+    equal(env.requests,0)
+end
+
 -- A fresh resolution must match the accepted controller, actor and input.
 for _, changed in ipairs({"owner","actor","input"}) do
     local env = fixture()

@@ -491,7 +491,7 @@ function API.retire_event_faces()
     for key in pairs(API.event_face_entries) do API.retire_event_face(key) end
 end
 
-function API.retire_registered_entry(entry)
+function API.retire_registered_entry(entry, restore_current)
     if not entry then return end
     entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
     entry.adult_head_pending = nil
@@ -502,10 +502,10 @@ function API.retire_registered_entry(entry)
         entry.retire_adult_head = nil
         retire_head()
     end
-    if entry.retire_small_linked then entry.retire_small_linked() end
+    if entry.retire_small_linked then entry.retire_small_linked(restore_current) end
     local retire_support = entry.retire_adult_support
     entry.adult_support, entry.retire_adult_support = nil, nil
-    if retire_support then retire_support() end
+    if retire_support then retire_support(restore_current) end
     API.retire_expression_scope(entry)
 end
 
@@ -4298,16 +4298,41 @@ local nonhuman_family = (function()
         return helper.admitted(entry, visual)
     end
 
+    local function admission_context(character)
+        local context = read(character, "get_NpcContext")
+        if context then return context end
+        -- 部分常驻 NPC 的 Character 不直接暴露上下文。从现役控制器核对同一角色后读取。
+        local root = get_game_object_quiet(character)
+        local core = root and get_component(root, "app.NpcCharacterCore")
+        if not core or not same_runtime_object(read(core, "get_GameObject"), root) then return end
+        local access = read(core, "get_Access")
+        if not access or not same_runtime_object(read(access, "get_Character"), character) then return end
+        local controller = read(read(access, "get_NpcEntity"), "get_VisualController")
+        local _, owner = safe_field(controller, "_Owner")
+        local _, owner_access = safe_field(controller, "_Access")
+        local _, destroying = safe_field(controller, "_IsDestroy")
+        if destroying ~= false or not same_runtime_object(owner, root)
+            or not same_runtime_object(owner_access, access) then return end
+        local holder = read(access, "get_ContextHolder")
+        if read(holder, "get_Valid") ~= true or read(holder, "get_IsDestroyed") ~= false then return end
+        context = read(holder, "get_Npc")
+        local _, fixed = safe_field(context, "NpcID_Fixed")
+        return type(fixed) == "number" and context or nil
+    end
+
     function helper.admitted(entry, visual)
         if entry.wmp_admitted ~= nil then return entry.wmp_admitted end
         local allowed = admission.enabled ~= false
+        local context
         if allowed and next(admission.disabled_ids) then
             local id = entry.npc_id
             if not id then
                 local now = normal_runtime_clock()
                 if entry.wmp_id_retry and now < entry.wmp_id_retry then return false end
                 entry.wmp_id_retry = now + (tonumber(config.inspect_interval) or 1.0)
-                id = API.context_npc_id(entry.character)
+                context = admission_context(entry.character)
+                local _, fixed = safe_field(context, "NpcID_Fixed")
+                id = fixed and build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed]
                 if not id then return false end
                 entry.npc_id, entry.wmp_id_retry = id, nil
                 entry.wmp_context_npc_id = id
@@ -4320,23 +4345,37 @@ local nonhuman_family = (function()
             entry.wmp_admission_retry = now + (tonumber(config.inspect_interval) or 1.0)
             local values = constants()
             if not values then return false end
-            local species, skeleton
+            local species
             if visual then
-                species, skeleton = read(visual, "get_Species"), read(visual, "get_SkeletonType")
+                species = read(visual, "get_Species")
             else
-                local context = read(entry.character, "get_NpcContext")
-                if not context then return false end
-                local species_ok, skeleton_ok
-                species_ok, species = safe_field(context, "Species")
-                skeleton_ok, skeleton = safe_field(context, "SkeletonType")
-                if not species_ok or not skeleton_ok then return false end
+                context = context or admission_context(entry.character)
+                local found
+                found, species = safe_field(context, "Species")
+                if not found then return false end
+                if context and not entry.wmp_context_npc_id then
+                    local _, fixed = safe_field(context, "NpcID_Fixed")
+                    local id = fixed and build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed]
+                    if id then entry.wmp_context_npc_id, entry.npc_id = id, id end
+                end
             end
-            if species == nil or skeleton == nil then return false end
+            if species == nil then return false end
             if species == values.species then
                 allowed = admission.wyverian_enabled ~= false
-                if allowed and skeleton == values.small and admission.small_wyverian_enabled == false then
-                    local npc_id = entry.npc_id or read_npc_id(entry.character, get_game_object(entry.character))
-                    allowed = npc_id == "NPC201_00_035"
+                if allowed and admission.small_wyverian_enabled == false then
+                    local skeleton
+                    if visual then
+                        skeleton = read(visual, "get_SkeletonType")
+                    else
+                        local found
+                        found, skeleton = safe_field(context, "SkeletonType")
+                        if not found then return false end
+                    end
+                    if skeleton == nil then return false end
+                    if skeleton == values.small then
+                        local npc_id = entry.npc_id or read_npc_id(entry.character, get_game_object(entry.character))
+                        allowed = npc_id == "NPC201_00_035"
+                    end
                 end
             end
         end
@@ -4444,6 +4483,7 @@ local nonhuman_family = (function()
         classify = function(...) return helper.classify(...) end,
         path = resource_path_from_bone_data,
         normalized = function(path) return tostring(path or ""):gsub("\\", "/"):lower():gsub("^@", ""):gsub("%.%d+$", "") end,
+        owns_previous_bone = function(root, state, entry) return API.owns_previous_npc_bone(root, state, entry) end,
         current_name = function(path, profile)
             if profile == "RYUJIN_NML" then return helper.adult_sole_resource(path) end
             return heel.current_name(path) or resource.private_name(path, "WMP_Neck_r114_")
@@ -4879,7 +4919,7 @@ local nonhuman_ik = (function()
         -- placement phase at the existing ownership check, without reapplying offsets.
         local placement = entry.adult_support
         if placement and not placement.current(root) and placement.restore(root) then
-            entry.adult_support, entry.retire_adult_support = nil, nil
+            entry.adult_support = nil
         end
 
         local legs = entry.nonhuman_ik_pending or entry.nonhuman_ik
@@ -4951,12 +4991,12 @@ local nonhuman_ik = (function()
             if placement then
                 local owner = native_address(root)
                 entry.adult_support = placement
-                entry.retire_adult_support = function()
+                entry.retire_adult_support = function(release)
                     if scene_transition.active or entry.scene_generation ~= scene_generation
                         or not is_valid_managed_object(entry.character) then return end
                     local current = read(entry.character, "get_GameObject")
                     if is_valid_managed_object(current) and native_address(current) == owner then
-                        placement.restore(current)
+                        if release then placement.release(current) else placement.restore(current) end
                     end
                 end
             end
@@ -5421,10 +5461,10 @@ local nonhuman_forefoot = (function()
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local function owns_joints(restoring)
-                if read(motion, "get_JointsConstructed") ~= true
-                    or tonumber(read(motion, "get_SkeletonConstructCount")) ~= epoch then return false end
-                return not restoring or (address(get_component(root, "via.motion.Motion")) == motion_id
-                    and address(current_carrier()) == carrier_id)
+                if restoring and (address(get_component(root, "via.motion.Motion")) ~= motion_id
+                    or address(current_carrier()) ~= carrier_id) then return false end
+                return read(motion, "get_JointsConstructed") == true
+                    and tonumber(read(motion, "get_SkeletonConstructCount")) == epoch
             end
             if options.adult_sole then
                 load_adult_sole()
@@ -6579,7 +6619,7 @@ end
 -- 保留稳定版 Hook 和 UpdateMotion 路径；完成应用后命中 apply_once 快速路径。
 
 -- 原生更新只登记或刷新 last_seen，不在此 Hook 内执行资源替换。
-local function register_character(character, source, replace_entry)
+local function register_character(character, source, replace_entry, restore_current)
     if not character or scene_transition.active then
         return
     end
@@ -6600,7 +6640,7 @@ local function register_character(character, source, replace_entry)
         local ignored_type = type_ok and (type_name == "app.PorterCharacter" or type_name == "app.OtomoCharacter")
             and type_name or nil
         stats.seen = stats.seen + 1
-        API.retire_registered_entry(registered[key])
+        API.retire_registered_entry(registered[key], restore_current)
         registered[key] = {
             character = character,
             ignored_runtime_type = ignored_type,
@@ -6901,7 +6941,7 @@ end
 (function()
     local identity = avm_identity
     local requests, variants, originals, generation, scope = {}, {}, {}, scene_generation
-    local queues = {requests,variants}
+    local pending = {}
     local terminal = { ready = true, native_restored = true, native_unmodified = true,
         failed = true, superseded = true }
 
@@ -6959,7 +6999,9 @@ end
     end
 
     local function set(task, status, reason)
+        if terminal[task.status] then return end
         task.status, task.reason = status, reason
+        if terminal[status] then pending[task] = nil end
     end
 
     function API.npc_reload(request)
@@ -6974,10 +7016,12 @@ end
         local queue = request.variant_only and variants or requests
         local previous = queue[request.npc_id]
         if same(request, previous) then return receipt(previous) end
+        if previous then set(previous, "superseded", "request_superseded") end
         local task = { npc_id = request.npc_id, root = request.root, input = request.input,
             outfit = request.outfit, revision = request.revision, generation = scene_generation,
-            status = "queued", reason = "queued", variant_only = request.variant_only }
-        queue[task.npc_id] = task
+            status = "queued", reason = "queued", variant_only = request.variant_only,
+            deadline = normal_runtime_clock() + 15 }
+        queue[task.npc_id], pending[task] = task, true
         return receipt(task)
     end
 
@@ -6988,16 +7032,62 @@ end
         return receipt(task)
     end
 
-    function API.capture_npc_bone(root, motion, skeleton, entry)
+    function API.npc_reload_cancel(request)
+        if type(request) ~= "table" then return false, "invalid_npc_reload_request" end
+        local task = (request.variant_only and variants or requests)[request.npc_id]
+        if not same(request, task) then return receipt(request, "superseded", "request_superseded") end
+        if not terminal[task.status] then set(task, "superseded", "request_cancelled") end
+        return receipt(task)
+    end
+
+    local resolve
+
+    local function original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
+        local original = originals[key]
+        if not original or (original.motion == motion_id and original.skeleton == skeleton_id) then return original end
+        -- 同一 NPC 换了原生部件时，以当前控制器的新输入和已验证的骨架归属接续。
+        if not input or not original.input or input == original.input then
+            return nil, "bone_components_changed"
+        end
+        local actual = path(skeleton)
+        local baseline = original.path or original.backend and original.backend.path
+        if not same_path(actual, baseline) and not same_path(actual, original.owned_path) then
+            if not API.capture_original then return nil, "bone_resource_changed" end
+        end
+        if API.capture_original then
+            local source, reason = protected(function() return API.capture_original(root, motion, skeleton) end)
+            if not source then return nil, reason or "restore_baseline_unavailable" end
+            if baseline and not same_path(source.path, baseline) then return nil, "bone_resource_changed" end
+            original.backend, original.backend_reason = source, nil
+        elseif original.unavailable then
+            return nil, "restore_baseline_unavailable"
+        end
+        original.motion, original.skeleton = motion_id, skeleton_id
+        return original
+    end
+
+    function API.owns_previous_npc_bone(root, state, entry)
+        local original = originals[address(root)]
+        return entry.npc_bone_input ~= nil and original and original.input
+            and original.input ~= entry.npc_bone_input
+            and same_path(path(state.custom_skeleton), original.owned_path)
+    end
+
+    function API.capture_npc_bone(root, motion, skeleton, entry, input)
         local key, motion_id, skeleton_id = address(root), address(motion), address(skeleton)
         if not key or not motion_id or not skeleton_id then return nil, "bone_identity_unavailable" end
         if entry then entry.npc_bone_root = key end
-        local original = originals[key]
-        if original and (original.motion ~= motion_id or original.skeleton ~= skeleton_id) then
-            return nil, "bone_components_changed"
+        if not input and entry then
+            input = entry.npc_bone_input
+            if not input and not originals[key] and entry.npc_id then
+                local owner = resolve({npc_id=entry.npc_id,root=key})
+                input = owner and address(owner.input)
+            end
         end
+        local original, changed = original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
+        if changed then return nil, changed end
         if API.capture_original then
-            original = original or {motion=motion_id, skeleton=skeleton_id, unavailable=true}
+            original = original or {motion=motion_id, skeleton=skeleton_id, input=input, unavailable=true}
             if not original.backend then
                 original.backend, original.backend_reason = protected(function()
                     return API.capture_original(root, motion, skeleton)
@@ -7015,7 +7105,7 @@ end
         end
         -- UBS 的已选配置公布前上游可能已经挂骨；此处不能把作者资源当作原装。
         if API.outfit_profile then
-            originals[key] = { motion = motion_id, skeleton = skeleton_id, unavailable = true,
+            originals[key] = { motion = motion_id, skeleton = skeleton_id, input = input, unavailable = true,
                 stage_path = path(skeleton), stage_epoch = read(motion, "get_SkeletonConstructCount") }
             return true
         end
@@ -7028,7 +7118,7 @@ end
             if not holder then return nil, "native_bone_holder_pending" end
             holder:add_ref()
             if read(holder, "get_ResourcePath") ~= original_path then return nil, "native_bone_holder_mismatch" end
-            originals[key] = { motion = motion_id, skeleton = skeleton_id,
+            originals[key] = { motion = motion_id, skeleton = skeleton_id, input = input,
                 path = original_path, holder = holder, resource = resource,
                 joint_count = read(motion, "get_JointCount"),
                 stage_path = original_path, stage_epoch = read(motion, "get_SkeletonConstructCount") }
@@ -7073,7 +7163,7 @@ end
     end
 
     -- 每次从当前 NpcManager 取对象；请求只包含跨 VM 的标量身份。
-    local function resolve(task)
+    resolve = function(task)
         local manager = sdk.get_managed_singleton("app.NpcManager")
         if not manager then return nil, "npc_manager_pending" end
         local members = {}
@@ -7124,17 +7214,19 @@ end
         if not current or not same_runtime_object(current.character, character)
             or not same_runtime_object(current.root, root) then return end
         local object, name, body = equipped_chest(current)
-        if body ~= task.outfit or auto_by_body_id[body] then return end
+        if body ~= task.outfit or API.has_active_auto_bone_profile(auto_by_body_id[body]) then return end
         local _, gender = safe_field(current.input, "_Gender")
         local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
         if not family or gender ~= (family == "ch03" and 1 or 0) then return end
         local target = entry.stock_reload_target
         if not target or target.body_id ~= task.outfit then
-            target = {body_id = task.outfit, bone_system_body_id = task.outfit, stock_fallback = {
+            local fallback = {
                 FbxPath = gender == 1 and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
                 Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
                 HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
-            }}
+            }
+            target = {body_id = task.outfit, bone_system_body_id = task.outfit, stock_fallback = fallback}
+            if nonhuman_family.can_take_owned_wyverian(entry) then target.wyverian_fallback = fallback end
             entry.stock_reload_target = target
         end
         return target, {chest_object=object, chest_name=name, chest_body_id=body,
@@ -7201,7 +7293,7 @@ end
         local entry = registered[tostring(current.character)]
         if entry then
             if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
-            API.retire_registered_entry(entry)
+            API.retire_registered_entry(entry, true)
             registered[tostring(current.character)] = nil
         end
     end
@@ -7209,10 +7301,16 @@ end
     local function restore(task, current)
         local state, reason = probe_candidate_bone_state(current.root, "root")
         if not state then set(task, "restore_pending", reason); return end
-        local original = originals[task.root]
+        local input = address(current.input)
+        local original, changed = original_for_input(current.root, state.motion, state.custom_skeleton,
+            task.root, address(state.motion), address(state.custom_skeleton), input)
+        if changed then
+            set(task, changed:find("pending", 1, true) and "restore_pending" or "failed", changed)
+            return
+        end
         if API.restore_original then
             if not original or not original.backend then
-                API.capture_npc_bone(current.root, state.motion, state.custom_skeleton)
+                API.capture_npc_bone(current.root, state.motion, state.custom_skeleton, nil, input)
                 original = originals[task.root]
             end
             if not original or not original.backend then
@@ -7226,7 +7324,7 @@ end
             local status, detail, restored_path = API.restore_original(current.root, state.motion,
                 state.custom_skeleton, original.backend, task)
             if status == "ready" then
-                original.owned_path, task.path = nil, restored_path
+                original.owned_path, original.input, task.path = nil, input, restored_path
                 set(task, "native_restored", "native_restored")
             else
                 set(task, status == "pending" and "restore_pending" or "failed", detail)
@@ -7262,24 +7360,23 @@ end
             or original.joint_count and read(verified.motion, "get_JointCount") ~= original.joint_count then
             set(task, "restore_pending", "waiting_for_native_joint_construction"); return
         end
-        original.owned_path, task.path = nil, verified.resource_path
+        original.owned_path, original.input, task.path = nil, input, verified.resource_path
         set(task, "native_restored", "native_restored")
     end
 
     function API.update_npc_reloads(update)
         if generation ~= scene_generation then
             originals, generation = {}, scene_generation
-            for _, queue in ipairs(queues) do
-                for _, task in pairs(queue) do
-                    if not terminal[task.status] then set(task, "superseded", "scene_changed") end
-                end
+            for task in pairs(pending) do
+                if task.generation ~= generation then set(task, "superseded", "scene_changed") end
             end
         end
-        local pending = false
-        for _, queue in ipairs(queues) do
-            for _, task in pairs(queue) do if not terminal[task.status] then pending = true; break end end
+        if not next(pending) then return update() end
+        local now = normal_runtime_clock()
+        for task in pairs(pending) do
+            if now >= task.deadline then set(task, "failed", "npc_reload_expired") end
         end
-        if not pending then return update() end
+        if not next(pending) then return update() end
         local called, ran, reason = pcall(protected, function()
             local active = {}
             for _, task in pairs(requests) do
@@ -7300,13 +7397,16 @@ end
                             if previous and previous.session_unmatched_key then
                                 session_unmatched_cache[previous.session_unmatched_key] = nil
                             end
-                            register_character(current.character, "WMP.menu_reload", previous)
+                            register_character(current.character, "WMP.menu_reload", previous, true)
                             task.started = true
                         else
                             register_character(current.character, "WMP.menu_reload")
                         end
                         local entry = registered[tostring(current.character)]
-                        if entry then entry.wmp_context_npc_id = task.npc_id end
+                        if entry then
+                            entry.wmp_context_npc_id = task.npc_id
+                            entry.npc_bone_input = address(current.input)
+                        end
                         active[#active + 1] = { task = task, current = current, entry = entry }
                         set(task, "bone_pending", "waiting_for_bone_stage")
                     end
@@ -7327,12 +7427,15 @@ end
             end
             for _, row in ipairs(active) do
                 local task, entry = row.task, row.entry
-                if requests[task.npc_id] == task and entry and entry.stock_prepare_status == "failed" then
+                if requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.stock_prepare_status == "failed" then
                     set(task, "failed", entry.stock_prepare_reason)
-                elseif requests[task.npc_id] == task and entry and entry.stock_prepare_status == "pending" then
+                elseif requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.stock_prepare_status == "pending" then
                     set(task, "bone_pending", entry.stock_prepare_reason)
                 end
-                if requests[task.npc_id] == task and entry and entry.applied
+                if requests[task.npc_id] == task and not terminal[task.status] and entry and entry.applied
+                    and registered[tostring(entry.character)] == entry
                     and entry.body_id == task.outfit
                     and not (entry.nonhuman_ik_pending or entry.adult_head_pending
                         or entry.nonhuman_fingers_pending or entry.human_aux_pending
@@ -7345,7 +7448,7 @@ end
                         and original.skeleton == address(state.custom_skeleton)
                         and (not original.reconstructing or original.stage_epoch
                             and read(state.motion, "get_SkeletonConstructCount") ~= original.stage_epoch) then
-                        task.path = state.resource_path
+                        original.input, task.path = address(current.input), state.resource_path
                         set(task, "ready", "bone_ready")
                     end
                 end
@@ -7353,12 +7456,8 @@ end
             return true
         end)
         if not called or ran ~= true then
-            for _, queue in ipairs(queues) do
-                for _, task in pairs(queue) do
-                    if not terminal[task.status] then
-                        set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
-                    end
-                end
+            for task in pairs(pending) do
+                set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
             end
         end
     end
@@ -7538,6 +7637,7 @@ _G.WMPSkeleton = {
     install_identity = API.install_identity,
     npc_reload = API.npc_reload,
     npc_reload_status = API.npc_reload_status,
+    npc_reload_cancel = API.npc_reload_cancel,
     configure_admission = nonhuman_family.configure_admission,
     configure_performance = function(settings)
         if type(API.configure_expressions) ~= "function" then return false, "expression_api_unavailable" end

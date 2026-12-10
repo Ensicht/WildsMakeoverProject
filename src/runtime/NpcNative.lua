@@ -90,7 +90,8 @@ function Native:reload_target(id)
         return nil, "npc_not_loaded"
     end
     if owner:call("isBodyReady()") ~= true or owner:call("get_IsEnd()") ~= true then return nil, "npc_busy" end
-    return {entity=entity, owner=owner, source=source, actor=self.api.identity(root), access=access}
+    return {id=id, generation=self.generation, entity=entity, owner=owner, source=source,
+        actor=self.api.identity(root), access=access}
 end
 
 function Native:variant_target(id, outfits)
@@ -141,11 +142,20 @@ function Native:reload_source_uri(info)
     return uri
 end
 
-function Native:request_reload(target, replacement, owned_input, is_accepted)
+local function check_reload_scope(native, target, is_current)
+    local loading = native:loading()
+    if target.generation ~= native.generation or is_current and not is_current() then
+        error("reload_owner_changed", 0)
+    end
+    if loading then error("reload_scene_pending", 0) end
+end
+
+function Native:request_reload(target, replacement, owned_input, is_accepted, is_current)
     if type(self.with_global_frame) ~= "function" then error("native_global_frame_unavailable",0) end
     local character, controller, appearance, unapplicable, root, cleared, held
     local function rollback_appearance()
-        if cleared and self:same(target.owner:get_field("_Owner"),root)
+        if cleared and target.generation == self.generation and not self:loading()
+            and root:call("get_Valid") == true and self:same(target.owner:get_field("_Owner"),root)
             and self:same(character:call("get_CharaMakeController"),controller)
             and controller:get_field("_Appearance") == nil then
             controller:set_field("_Appearance",appearance)
@@ -157,14 +167,26 @@ function Native:request_reload(target, replacement, owned_input, is_accepted)
     end
     local function finish_appearance(accepted)
         if not held then return end
-        if not accepted then rollback_appearance() end
+        local restored, failure = true, nil
+        if not accepted then restored, failure = pcall(rollback_appearance) end
+        held = false
         assert(self.api.release(appearance)==true,"NPC appearance snapshot release failed")
-        held=false
+        if not restored then error(failure, 0) end
     end
     -- The entity reselects UsedVisualSetting, requests the controller rebuild,
     -- and reactivates its ordered mini-component in the native update container.
     local called, ok, reason = pcall(self.with_global_frame,function()
         local submitted, failure=pcall(function()
+            check_reload_scope(self, target, is_current)
+            -- A projection may load resources and pump callbacks. Resolve the
+            -- receiver again before writing to its controller or appearance.
+            local current, unavailable = self:reload_target(target.id)
+            if not current then error(unavailable, 0) end
+            if current.actor ~= target.actor or not self:same(current.entity, target.entity)
+                or not self:same(current.owner, target.owner) or not self:same(current.source, target.source) then
+                error("reload_owner_changed", 0)
+            end
+            check_reload_scope(self, target, is_current)
             if replacement and owned_input and self:same(owned_input,target.source)
                 and target.source:get_field("_CharacterEditAppearance") ~= nil
                 and replacement:get_field("_CharacterEditAppearance") == nil then
@@ -191,6 +213,7 @@ function Native:request_reload(target, replacement, owned_input, is_accepted)
                         and controller:get_field("IsUnapplicable")==true,"NPC appearance clear failed")
                 end
             end
+            check_reload_scope(self, target, is_current)
             target.entity:call("requestVisualRecreate(System.Boolean, System.Boolean)", true, false)
         end)
         finish_appearance(submitted and (not cleared or is_accepted()==true))
@@ -198,7 +221,6 @@ function Native:request_reload(target, replacement, owned_input, is_accepted)
         return true
     end)
     if not called or ok ~= true then
-        finish_appearance(false)
         error(not called and ok or reason or "native_global_frame_not_accepted",0)
     end
 end

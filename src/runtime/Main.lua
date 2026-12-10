@@ -14,7 +14,7 @@ local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 Main.__index = Main
-Main.VERSION = "1.2.4"
+Main.VERSION = "1.2.4-test7"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -196,6 +196,7 @@ function Main:install(entry_us)
             if self.visibility then self.visibility:close() end
             if self.compatibility then self.compatibility:close() end
             if self.expression_policy then self.expression_policy:close() end
+            if self.live_reload then self.live_reload:scene() end
             if self.driver then self.driver:scene(self.driver.generation + 1) end
         end, function()
             local value = self.store.value
@@ -312,6 +313,9 @@ function Main:install(entry_us)
                 and not runtime.driver.faulted and not native:loading() end,
             complete=function(id,token,revision,submitted)
                 return self:complete_npc_reload(id,token,revision,submitted)
+            end,
+            cancel=function(id,token,revision)
+                return self:cancel_npc_reload(id,token,revision)
             end,
             wake=self.driver.wake})
         self.driver.live_reload = self.live_reload

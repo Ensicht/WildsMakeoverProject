@@ -284,14 +284,13 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
         remaining_columns * .46 / space, actions / space}
     local inner = space + 50
 
-    local visible = math.max(1, last - first + 1)
-    -- 末页按实际行数建滚轮容器，并用表格绘制后的高度消除字体和主题的间距差异。
+    local row_height = math.ceil(font + 8)
+    -- 每页保留十行；窄布局只另外计算换行的差分操作。
     if roles.measured_width ~= available or roles.measured_font ~= font then
         roles.measured, roles.measured_width, roles.measured_font = {}, available, font
     end
     local extra_rows = inline and 0 or variant_count
-    local measure = visible * (Table.ROWS+1) + extra_rows
-    local height = roles.measured[measure] or math.ceil((visible + extra_rows + 1) * (font + 8) + 4)
+    local height = roles.measured[extra_rows] or (Table.ROWS + extra_rows + 1) * row_height + 4
     local wheel, step, x = Table.begin_wheel(imgui, "SimpleRoles", roles, roles.pages, available, height)
     if wheel ~= false then
         local start_y = imgui.get_cursor_pos().y
@@ -303,7 +302,7 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                 local author = scope.external
                 local external = author and (author.assigned[id] or author.disabled[id] or author.category_assignment
                     or (author.states and author.states[id]) or author.excluded[id])
-                imgui.table_next_row(0, 0)
+                imgui.table_next_row(0, row_height)
                 text_cell(imgui, 0, role.name)
                 text_cell(imgui, 1, id)
                 imgui.table_set_column_index(2)
@@ -345,13 +344,13 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                     if Table.button(imgui,t.variants .. "##WMPSimpleAvm" .. id,nil,true) then open_avm = role end
                 end
             end
-            if #roles.view == 0 then
-                imgui.table_next_row(0, 0)
-                text_cell(imgui, 0, menu.empty)
+            for index = last + 1, first + Table.ROWS - 1 do
+                imgui.table_next_row(0, row_height)
+                if index == first then text_cell(imgui, 0, menu.empty) end
             end
         end, inner, inner > available and height - 4 or nil)
         local measured = imgui.get_cursor_pos().y - start_y
-        if inner <= available and measured > 0 then roles.measured[measure] = math.ceil(measured) end
+        if inner <= available and measured > 0 then roles.measured[extra_rows] = math.ceil(measured) end
     end
     Table.end_wheel(imgui, wheel, height, x)
     if step then roles:turn_page(step) end

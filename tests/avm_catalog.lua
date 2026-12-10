@@ -145,3 +145,30 @@ for _,config in pairs(configs) do
     assert(config.presets.Default["2"].materials.ch03_060_0001_arm==true,"AVM visibility data changed")
 end
 print("PASS AVM material visibility inputs remain intact")
+
+-- The hidden Songstress donor is still the native recital animation source.
+local Compatibility=require("WildsMakeoverProject.NpcCompatibility")
+local singer="NPC202_01_018"
+local visible="ch03_035_0012"
+local hidden="ch03_034_0012"
+local visibility=Compatibility.new({})
+visibility.records[hidden]={hide_face=true,hide_hair=true}
+visibility.records[visible]={hide_face=false,hide_hair=true}
+local function singer_plan(npc, gender, outfit)
+    local settings=assert(Schema.normalize_rules(nil,Settings))
+    settings.face_matching={default_pool={"preset:17"},weights={},rules={
+        {target={kind="npc",id=npc}, action="assign",sources={"preset:17"}},
+    }}
+    settings.replacement=assert(Rules.edit(settings.replacement,"assign","npc","one",{npc},"list",{outfit}))
+    local states={{npc=npc,family="wyverian_normal",gender=gender,
+        asset="natives/STM/GameDesign/NPC/Character/Lobby/"..npc.."/Data/"..npc.."_VisualSetting.user.3"}}
+    local plan=Plan.compile(settings,Rules.compile(settings.replacement),early,visibility,states,123)
+    assert(plan.replaced==1 and plan.states[1].outfit==outfit,"the applied outfit must stay selected")
+    return plan.states[1]
+end
+
+assert(singer_plan(singer,1,hidden).female_face_pool==nil,"fully hidden singer must keep the native donor")
+assert(singer_plan(singer,1,visible).female_face_pool==true,"a visible singer face honors its personal pick")
+assert(singer_plan("NPC202_01_017",1,hidden).female_face_pool==true,"another actor still honors its face rules")
+assert(singer_plan(singer,0,hidden).hunter_face_required==true,"gender conversion is independent of the singer donor")
+print("PASS static Songstress preserves only the hidden same-gender facial animation source")

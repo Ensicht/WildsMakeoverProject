@@ -5,7 +5,7 @@ Reload.__index = Reload
 
 function Reload.new(options)
     return setmetatable({driver=options.driver, reader=options.reader, now=options.now,
-        ready=options.ready, complete=assert(options.complete,"NPC backend completion required"),
+        ready=options.ready, complete=assert(options.complete,"NPC backend completion required"), cancel=options.cancel,
         variant_outfits=options.variant_outfits, wake=options.wake, overrides={}, jobs={}, rows={}, observed={},
         variant_jobs={}, variant_rows={}, variant_inputs={}, revision=0, variant_revision=0}, Reload)
 end
@@ -13,6 +13,29 @@ end
 local function same_input(left, right)
     return left and right and left.owner == right.owner and left.actor == right.actor
         and left.input == right.input and left.outfit == right.outfit
+end
+
+local function cancel_backend(self, id, job)
+    if not job or not job.backend_started then return end
+    job.backend_started = nil
+    if self.cancel then
+        local backend_id = job.token.variant_only and id or Identity.rule_id(id)
+        pcall(self.cancel, backend_id, job.token, job.revision)
+    end
+end
+
+local function complete(self, id, job)
+    local variant = job.token.variant_only
+    local backend_id = variant and id or Identity.rule_id(id)
+    local status, detail = self.complete(backend_id, job.token, job.revision, job.backend_started == true)
+    if status == "pending" then job.backend_started = true end
+    -- If acceptance re-entered save or scene handling, the ticket can have
+    -- arrived after the old job was removed. Cancel that exact receipt too.
+    if (variant and self.variant_jobs or self.jobs)[id] ~= job then
+        cancel_backend(self, id, job)
+        return
+    end
+    return status, detail
 end
 
 function Reload:has_variants()
@@ -29,6 +52,7 @@ function Reload:queue_variant(id, outfits, loading)
     self.variant_jobs[id] = {outfits=bodies, revision=self.variant_revision, due=0, deadline=self.now()+15,
         loading=loading or previous and previous.loading}
     self.variant_rows[id] = {status="queued", revision=self.variant_revision}
+    cancel_backend(self, id, previous)
     if self.wake then self.wake() end
 end
 
@@ -70,8 +94,10 @@ function Reload:observe(entry)
     if same_input(self.observed[id], token) then return false end
     self.observed[id] = token
     self.revision = self.revision + 1
+    local previous = self.jobs[id]
     self.jobs[id] = {token=token, observed=true, revision=self.revision, due=0, deadline=self.now()+15}
     self.rows[id] = {status="accepted", revision=self.revision}
+    cancel_backend(self, id, previous)
     if self.wake then self.wake() end
     return true
 end
@@ -88,15 +114,22 @@ end
 
 function Reload:retire(entry)
     local info = entry and entry.info
-    local id = info and Identity.rule_id(info.npc_id)
-    local token = info and {owner=info.key, actor=info.actor_key, input=entry.root_key, outfit=entry.outfit}
+    if not info or not info.npc_id then return end
+    local actual, id = info.npc_id, Identity.rule_id(info.npc_id)
+    local token = {owner=info.key, actor=info.actor_key, input=entry.root_key, outfit=entry.outfit}
     if same_input(self.observed[id], token) then self.observed[id] = nil end
-    if info and same_input(self.variant_inputs[info.npc_id],token) then self.variant_inputs[info.npc_id] = nil end
-    local job = id and self.jobs[id]
-    if job and job.observed and same_input(job.token, token) then
-        self.jobs[id] = nil
-        self.rows[id] = {status="superseded", reason="native_input_retired", revision=job.revision}
+    if same_input(self.variant_inputs[actual], token) then self.variant_inputs[actual] = nil end
+    local function retire_job(queue, rows, key)
+        local job = queue[key]
+        if job and same_input(job.token, token) then
+            queue[key] = nil
+            rows[key] = {status="superseded", reason="native_input_retired", revision=job.revision}
+            cancel_backend(self, key, job)
+        end
     end
+    retire_job(self.jobs, self.rows, actual)
+    if id ~= actual then retire_job(self.jobs, self.rows, id) end
+    retire_job(self.variant_jobs, self.variant_rows, actual)
 end
 
 function Reload:owns(id)
@@ -123,8 +156,10 @@ function Reload:configure(change)
             state.outfit = state.outfit or Changes.affected(change.outfits,id)
             state.face = state.face or Changes.affected(change.faces,id)
             if Changes.affected(change.outfits,id) then targets[canonical] = true end
+            local previous = self.jobs[id]
             self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15}
             self.rows[id] = {status="queued", revision=self.revision}
+            cancel_backend(self, id, previous)
         end
     end
     if next(targets) then self.driver.service.policy:invalidate_npcs(targets) end
@@ -135,14 +170,17 @@ end
 function Reload:scene()
     -- Overrides survive a scene transition; native inputs must keep using the
     -- edited rules. Only requests for the departing instances are cancelled.
-    for id, job in pairs(self.jobs) do
+    local jobs, variant_jobs = self.jobs, self.variant_jobs
+    for id, job in pairs(jobs) do
         self.rows[id] = {status="scene_changed", revision=job.revision}
     end
-    self.jobs, self.observed = {}, {}
-    for id, job in pairs(self.variant_jobs) do
+    for id, job in pairs(variant_jobs) do
         self.variant_rows[id] = {status="scene_changed", revision=job.revision}
     end
+    self.jobs, self.observed, self.rebuilding = {}, {}, nil
     self.variant_jobs, self.variant_inputs = {}, {}
+    for id, job in pairs(jobs) do cancel_backend(self, id, job) end
+    for id, job in pairs(variant_jobs) do cancel_backend(self, id, job) end
 end
 
 local function step(self, id, job)
@@ -159,21 +197,21 @@ local function step(self, id, job)
         if ok then
             job.model_ready = true
             if job.token.unchanged and not job.token.needs_restore then return "applied","native_unmodified" end
-            local status, detail = self.complete(Identity.rule_id(id),job.token,job.revision,job.backend_started == true)
+            local status, detail = complete(self, id, job)
             if self.jobs[id] ~= job then return end
             if status == "ready" then return "applied" end
             if status == "failed" then return "failed",detail end
             if status ~= "pending" and status ~= "retry" then return "failed","invalid_backend_completion" end
-            if status == "pending" then job.backend_started = true end
             job.reason,job.due=detail,now+0.1
             self.rows[id] = {status="finishing", reason=detail, revision=job.revision, model_ready=true}
             return
         end
     else
-        ok, token, reason = self.driver:reload(id, job.prepared)
+        ok, token, reason = self.driver:reload(id, job.prepared, function() return self.jobs[id] == job end)
         if self.jobs[id] ~= job then return end
         if ok then
             job.token,job.due=token,now+0.05
+            if not token.unchanged and not token.passive then self.rebuilding = {id=id, job=job} end
             self.rows[id] = {status="accepted", revision=job.revision}
             return
         end
@@ -185,6 +223,12 @@ local function step(self, id, job)
     end
     if reason == "reload_owner_changed" then return "deferred",reason end
     if reason and not reason:find("pending",1,true) and reason ~= "npc_busy" then return "failed",reason end
+end
+
+local function retry_variant(self, id, job)
+    cancel_backend(self, id, job)
+    self.variant_revision = self.variant_revision + 1
+    job.revision, job.token = self.variant_revision, nil
 end
 
 local function step_variant(self, id, job)
@@ -203,44 +247,58 @@ local function step_variant(self, id, job)
         job.token = token
     end
     local ok, reason = self.driver.native:reload_status(id,job.token)
+    if self.variant_jobs[id] ~= job then return end
     if not ok then
         if reason == "npc_not_loaded" and not job.loading then return "not_loaded" end
-        if reason == "reload_owner_changed" then job.token, job.started = nil, nil end
+        if reason == "reload_owner_changed" then retry_variant(self, id, job) end
         job.reason, job.due = reason, now+0.1
         return
     end
     if self.variant_jobs[id] ~= job then return end
-    local status, detail = self.complete(id,job.token,job.revision,job.started == true)
+    local status, detail = complete(self, id, job)
     if self.variant_jobs[id] ~= job then return end
     if status == "ready" then return "applied" end
-    if detail == "scene_changed" then
-        self.variant_revision = self.variant_revision + 1
-        job.revision = self.variant_revision
-    end
     if detail == "request_superseded" or detail == "npc_owner_or_input_changed" or detail == "scene_changed" then
-        job.token, job.started = nil, nil
+        retry_variant(self, id, job)
     elseif status == "failed" then return "failed", detail end
-    if status == "pending" then job.started = true end
     job.reason, job.due = detail, now+0.1
     self.variant_rows[id] = {status="finishing", revision=job.revision, reason=detail, outfit=job.token and job.token.outfit}
 end
 
+local function advance(self, id, job)
+    local called, status, reason = pcall(step,self,id,job)
+    if not called then status,reason="failed",tostring(status) end
+    -- A newer menu commit can supersede a request inside an SDK call.
+    local current = self.jobs[id] == job
+    if current and status then
+        self.rows[id] = {status=status, reason=reason, revision=job.revision, model_ready=job.model_ready,
+            unchanged=job.token and job.token.unchanged or nil}
+        self.jobs[id] = nil
+        if status ~= "applied" then cancel_backend(self, id, job) end
+    end
+    return current, status
+end
+
 function Reload:work()
     local now, checked = self.now(), 0
+    local rebuilding = self.rebuilding
+    if rebuilding then
+        local id, job = rebuilding.id, rebuilding.job
+        if self.jobs[id] == job and now >= job.due and not advance(self, id, job) then
+            return next(self.jobs) ~= nil or next(self.variant_jobs) ~= nil
+        end
+        if self.rebuilding == rebuilding and (self.jobs[id] ~= job or job.model_ready) then
+            self.rebuilding = nil
+        end
+    end
     for id, job in pairs(self.jobs) do
-        if now >= job.due then
-            local called, status, reason = pcall(step,self,id,job)
-            if not called then status,reason="failed",tostring(status) end
-            -- A newer menu commit can supersede a request inside an SDK call.
-            local current = self.jobs[id] == job
-            if current and status then
-                self.rows[id] = {status=status, reason=reason, revision=job.revision, model_ready=job.model_ready,
-                    unchanged=job.token and job.token.unchanged or nil}
-                self.jobs[id] = nil
-            end
+        if now >= job.due and (not rebuilding or rebuilding.job ~= job)
+            and (job.token or not self.rebuilding) then
+            if job.due == 0 and not job.token then job.deadline = math.max(job.deadline, now + 15) end
+            local current, status = advance(self, id, job)
             checked = checked + 1
-            -- Empty scene entries and verified native inputs should not put a
-            -- visible NPC behind hundreds of frames. Submit one real rebuild.
+            -- Skip unloaded targets without waiting another frame. Wait for
+            -- the accepted native model before submitting another rebuild.
             if not current or checked >= 8 or not (status == "not_loaded"
                 or job.token and job.token.unchanged and not job.token.needs_restore) then break end
         end
@@ -254,6 +312,7 @@ function Reload:work()
             if self.variant_jobs[id] == job and status then
                 self.variant_rows[id] = {status=status, revision=job.revision, reason=reason, outfit=job.token and job.token.outfit}
                 self.variant_jobs[id] = nil
+                if status ~= "applied" then cancel_backend(self, id, job) end
             end
             break
         end

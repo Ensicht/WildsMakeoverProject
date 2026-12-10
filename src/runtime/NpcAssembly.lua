@@ -193,6 +193,13 @@ local function verified_rows(plan, coverage)
     return accepted, counts
 end
 
+local function owned_visual_key(row)
+    local prefix = "gamedesign/npc/character/wmpstatic/private/" .. row.npc:lower() .. "/"
+    local suffix = row.face_generation and ("_" .. row.face_generation) or ""
+    local stem = row.equipment:match("^" .. prefix .. "(%x+)" .. suffix .. "_equip%.user$")
+    if stem and #stem == 16 then return prefix .. stem .. "_visualsetting.user" end
+end
+
 -- The plan already uses an actor-owned alias for a shared VisualSetting. Other
 -- native parent routes redirect an official VisualSetting to a new private URI.
 local function published_instance_key(row, record, key, materials, verified)
@@ -202,10 +209,7 @@ local function published_instance_key(row, record, key, materials, verified)
         return key
     end
     local alias = resource_key(record.instance_visual)
-    local prefix = "gamedesign/npc/character/wmpstatic/private/" .. row.npc:lower() .. "/"
-    local suffix = row.face_generation and ("_" .. row.face_generation) or ""
-    local stem = row.equipment:match("^" .. prefix .. "(%x+)" .. suffix .. "_equip%.user$")
-    if not stem or #stem ~= 16 or alias ~= prefix .. stem .. "_visualsetting.user"
+    if not alias or alias ~= owned_visual_key(row)
         or math.type(record.fixed_id) ~= "integer" or verified[alias] then return nil end
     if key == alias then
         local source = resource_key(row.source_visual)
@@ -216,6 +220,20 @@ local function published_instance_key(row, record, key, materials, verified)
     end
     row.relay_fixed_id, row.instance_visual = record.fixed_id, record.instance_visual
     return alias
+end
+
+local function published_setup_key(row, record, key, instance_key, materials, verified)
+    local setup = resource_key(record.setup_visual)
+    local source = resource_key(row.source_visual or row.asset)
+    if not setup or not source or verified[setup] or (materials[setup] and materials[setup] ~= row) then return nil end
+    local alias = row.equipment:gsub("_equip%.user$", "_input.user")
+    if setup == alias and alias ~= row.equipment then return setup, source end
+    if setup ~= instance_key then return nil end
+    if row.relay_fixed_id then return setup, source end
+    -- 普通共享 VisualSetting 已是角色私有路径，发布器无需另造 _input 或提供中继身份。
+    if record.route == nil and row.source_visual and source ~= key and key == owned_visual_key(row) then
+        return setup, source, true
+    end
 end
 
 local function sealed_publication(self, bytes, coverage, materials)
@@ -298,20 +316,23 @@ local function sealed_publication(self, bytes, coverage, materials)
                 end
             end
             local instance_key = published_instance_key(row, record, key, materials, verified)
-            if instance_key then
+            local setup_key, setup_source, setup_native_id
+            local binding_reason = not instance_key and "publication_parent_relay_changed" or nil
+            if instance_key and record.setup_visual ~= nil then
+                setup_key, setup_source, setup_native_id = published_setup_key(row, record, key,
+                    instance_key, materials, verified)
+                if not setup_key or setup_inputs[row.npc .. ":" .. setup_source] then
+                    binding_reason = "private_setup_visual_changed"
+                end
+            end
+            if not binding_reason then
                 verified[instance_key], count = row, count + 1
                 if face_state then
                     faces_pending = faces_pending + 1
                     if instance_key ~= key then face_index[key], face_index[instance_key] = nil, face_state end
                 end
-                if record.setup_visual then
-                    local setup_key = resource_key(record.setup_visual)
-                    local alias = row.equipment:gsub("_equip%.user$", "_input.user")
-                    assert(setup_key and (setup_key == instance_key and row.relay_fixed_id
-                        or setup_key == alias and alias ~= row.equipment)
-                        and (not verified[setup_key] or verified[setup_key] == row), "private_setup_visual_changed")
-                    row.setup_visual = setup_key
-                    row.setup_source = resource_key(row.source_visual or row.asset)
+                if setup_key then
+                    row.setup_visual, row.setup_source, row.setup_native_id = setup_key, setup_source, setup_native_id
                     row.setup_warmup = record.public_entrance_closed ~= nil or record.route == "owned_shared_catalog_relay"
                     setup_inputs[row.npc .. ":" .. row.setup_source] = row
                     verified[setup_key], face_index[setup_key] = row, face_state
@@ -322,9 +343,8 @@ local function sealed_publication(self, bytes, coverage, materials)
             else
                 -- Native files are already leased. Keep their journal for cleanup
                 -- and reject only the registration whose actor path did not match.
-                local reason = "publication_parent_relay_changed"
-                binding_rejections[#binding_rejections+1] = {asset=row.asset, npc=row.npc, reason=reason}
-                if face_state then face_state.status, face_state.reason = "binding_unavailable", reason end
+                binding_rejections[#binding_rejections+1] = {asset=row.asset, npc=row.npc, reason=binding_reason}
+                if face_state then face_state.status, face_state.reason = "binding_unavailable", binding_reason end
             end
         else
             assert(record.status == "blocked" and type(record.reason) == "string" and record.reason ~= "",
@@ -984,7 +1004,7 @@ function Assembly:observe(driver, info)
         observed = observe_input(self, driver, info, row, info.source, key)
         if observed and observed.entry then return observed end
     end
-    if setup then
+    if setup and (not setup.setup_native_id or info.state_native_id ~= false) then
         local input, reason = self:setup_input(setup)
         if input then return observe_input(self, driver, info, setup, input, setup.setup_visual) end
         self.readback = self.readback or {}

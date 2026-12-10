@@ -167,7 +167,9 @@ local function fixture(options)
         end,
         typeof = function(name) return name end,
         get_native_singleton = function() end,
-        get_managed_singleton = function(name) if name == "app.NpcManager" then return manager end end,
+        get_managed_singleton = function(name)
+            if name == "app.NpcManager" and not options.manager_missing then return manager end
+        end,
         hook = function(method, pre) hooks[method] = pre end,
         to_managed_object = function(value) return value end,
         is_managed_object = function(value) return value ~= nil end,
@@ -310,6 +312,35 @@ local function fixture(options)
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
         tick = tick, request = request, status = status, object = object }
+end
+
+-- Cancelling a retired frontend ticket must not affect the replacement.
+-- A missing frontend also cannot leave the private host doing work forever.
+for _, options in ipairs({{stock=true}, {stock=true,ubs=true,ubs_restore=true}}) do
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local old=f.request(f.nata,'ch03_008_0012',1)
+    local current=f.request(f.nata,'ch03_008_0012',2)
+    assert(f.service.npc_reload(old))
+    assert(f.service.npc_reload(current))
+    local ok,why=f.service.npc_reload_cancel(old)
+    assert(ok and why=='request_superseded' and f.status(current).status=='queued')
+    ok,why=f.service.npc_reload_cancel(current)
+    assert(ok and why=='request_cancelled')
+    f.tick(false)
+    assert(f.calls.stages==0 and f.status(current).status=='superseded')
+    assert(f.service.npc_reload(current))
+    f.tick(false)
+    assert(f.calls.stages==0 and f.status(current).status=='superseded',
+        "repeating an expired receipt queued it again")
+    local expiring=f.request(f.nata,'ch03_008_0012',3)
+    options.manager_missing=true
+    assert(f.service.npc_reload(expiring))
+    f.tick(false)
+    assert(f.status(expiring).status=='bone_pending')
+    for _=1,80 do f.tick(false) end
+    assert(f.calls.stages==0 and f.status(expiring).reason=='npc_reload_expired')
 end
 
 -- An equipped vanilla set has no BS index row. It must replace the last mod
@@ -535,6 +566,41 @@ local changed = component.request(component.alma, nil, 2)
 assert(component.service.npc_reload(changed)); component.tick()
 assert(component.status(changed).status == "failed"
     and component.status(changed).reason == "bone_components_changed" and component.calls.restore == 0)
+
+-- The game can retain a root and publish new native bone components for its new visual input.
+-- Both the old WMP holder and the original holder can be observed at that point.
+for _, options in ipairs({{}, {ubs=true, ubs_restore=true}}) do
+    for _, returns_native in ipairs({false, true}) do
+        local rebuilt = fixture(options)
+        local actor = rebuilt.alma
+        actor.chest.fields.name = "ch03_034_0012"
+        local equip = rebuilt.request(actor, actor.chest.fields.name, 1)
+        assert(rebuilt.service.npc_reload(equip)); rebuilt.tick()
+        assert(rebuilt.status(equip).status == "ready")
+        actor.motion.address = actor.motion.address + 1
+        actor.skeleton.address = actor.skeleton.address + 1
+        actor.controller.fields._VisualSetting = rebuilt.object()
+        if returns_native then
+            actor.skeleton.fields.holder = rebuilt.object({path=actor.original_path}, {
+                get_ResourcePath=function(self) return self.fields.path end,
+            })
+            actor.motion.fields.count = 236
+        end
+        actor.chest.fields.name = "native_chest"
+        local restore = rebuilt.request(actor, nil, 2)
+        assert(rebuilt.service.npc_reload(restore)); rebuilt.tick(); rebuilt.tick()
+        local receipt = rebuilt.status(restore)
+        assert(receipt.status == "native_restored", receipt.reason)
+        assert(actor.skeleton.fields.holder.fields.path == actor.original_path)
+        if options.ubs_restore then
+            assert(rebuilt.calls.captures == 2, "UBS must re-capture the current components")
+        elseif returns_native then
+            assert(rebuilt.calls.restore == 0, "the renderer already restored the current skeleton")
+        else
+            assert(rebuilt.calls.restore == 1, "the retained WMP holder was not restored")
+        end
+    end
+end
 
 local different_character = fixture()
 different_character.alma.chest.fields.name = "ch03_034_0012"

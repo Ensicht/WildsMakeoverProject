@@ -351,10 +351,10 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
     local face = options.face_native
     local service = face and face.appearance_source
     local matching = service and service.face_sources and service.face_sources.matching
-    -- Keep the original FaceInfo and CharacterEdit references when the rule
-    -- preserves a female NPC's face. The outfit follows its usual route.
+    -- Preserve the original FaceInfo and CharacterEdit references for an
+    -- original-face rule or a hidden native recital animation source.
     if not force_hunter_face and root._Gender == 1 and profile.gender == 1
-        and service and service.female_face_pool
+        and not options.preserve_native_expression_face and service and service.female_face_pool
         and (not matching or matching:customizes_female("npc", options.face_target_id)) then
         local ok, appearance, kind, detail = pcall(face.face_appearance, face, options.face_target_id, true,
             root._CharacterEditAppearance, false, options.live_reload)

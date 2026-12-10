@@ -72,7 +72,7 @@ function Client:request(operation, settings, startup_paths)
             ok, detail = host.admission(settings)
         elseif operation == "performance" then
             ok, detail = host.performance(settings)
-        elseif operation == "npc_reload" or operation == "npc_reload_status" then
+        elseif operation == "npc_reload" or operation == "npc_reload_status" or operation == "npc_reload_cancel" then
             ok, detail, npc_reload = host[operation](settings)
         elseif operation == "report" then
             ok, detail, report = host.report()
