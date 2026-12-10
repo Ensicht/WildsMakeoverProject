@@ -21,7 +21,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test1 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test2 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 的构建入口在 `projects/WMPDependencyCompatibility/artifacts/sks-1.24-upstream/AdaptSKS124.py`，其中封存的 1.1.0 是兼容补丁重编的基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -39,7 +39,7 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 下载原版 [SKS 1.26.0 发布页](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 的安装 ZIP 交给构建器核对，不需要安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
 
 ~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch
+python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
 

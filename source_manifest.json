@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "6c41886649bfb5f13fa81c3187b9d02c4dc960cc5d2bf1e23355f216ea81f110",
+      "sha256": "823501bf6d328b1714bc9489f036c44d7005ffb75609c28cb25e6fd7ce4e6d7d",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -339,7 +339,7 @@
       "source": "src/runtime/Compatibility/Sks.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/StatusView.lua": {
-      "sha256": "3fad7aa020eaea014e9317152a412b927150cb0bb7b06640d64ef990df380aef",
+      "sha256": "ba64d701f89404bbac287d5bd4523f43c9b01b3e23366e8a752c9cbf7de02738",
       "source": "src/runtime/Compatibility/StatusView.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/WMPLifetimeGuardStatus.dll": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "0dfe5390976b0efbbae0e3a57f2603452037916aa34ecd470cd07def6ee09b18",
+      "sha256": "a4c6d43c327ec0d9abecf94fb91404c9cf9f302b629bf86b5ba27ee12dc2df0a",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -735,7 +735,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "1f04c3fb609f03e90a93e9ab80ac785fb821791f76ef1ecc36939ce340f31598",
+      "sha256": "6e4bb84cf1da07fe63727d1950254bd8d947e4f6e3fbca67b33e76f0e8fb0ca1",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -944,5 +944,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.1-test8"
+  "version": "1.3.1-test9"
 }

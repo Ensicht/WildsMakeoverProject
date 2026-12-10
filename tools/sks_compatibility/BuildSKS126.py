@@ -5,13 +5,14 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test1"
+VERSION = "1.1.1-test2"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
@@ -100,10 +101,19 @@ end""",
     )
 
 
+def streaming_cleanup(legacy, source: str) -> str:
+    key = "WMPDependencyCompatibility.SksCleanup"
+    prefix = '["' + key + '"]='
+    entry, = re.findall(re.escape(prefix) + r'"(?:[^"\\]|\\\d{3})*"', source)
+    module = (HERE / "SksCleanup.lua").read_bytes()
+    return legacy.once(source, entry, prefix + legacy.build_sks.lua(module))
+
+
 def candidate(legacy, baseline: bytes) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
     source = native_admission(legacy, baseline.decode("ascii"))
+    source = streaming_cleanup(legacy, source)
     face_hold = (HERE / "SksNativeFaceHoldPatch.lua").read_text(encoding="ascii")
     boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
     source = legacy.once(source, boundary, "\n" + face_hold + boundary)
@@ -132,8 +142,23 @@ def candidate(legacy, baseline: bytes) -> bytes:
     return code
 
 
+def replay_streaming_cleanup(legacy, versions):
+    guard = "ShapeKeySystem_Core/Guard.lua"
+    inputs = {
+        "cleanup": (HERE / "SksCleanup.lua").read_bytes(),
+        "old_guard": versions["1.24.0"][guard],
+        "new_guard": versions["1.26.0"][guard],
+    }
+    fields = ", ".join(f"{name}={legacy.build_sks.lua(data)}" for name, data in inputs.items())
+    result = subprocess.run(["lua", "-E", str(HERE / "TestStreamingCleanup.lua")],
+                            input=f"return {{{fields}}}".encode("ascii"), capture_output=True)
+    if result.returncode:
+        raise ValueError(result.stderr.decode("utf-8", errors="replace"))
+
+
 def replay(legacy, baseline, code, upstream, required):
     versions = {"1.24.0": legacy.official_sources(), "1.26.0": official_sources(upstream)}
+    replay_streaming_cleanup(legacy, versions)
     results = {}
     for version, sources in versions.items():
         before = legacy.decisions(baseline, sources, f"SKS {version}")
@@ -152,6 +177,20 @@ def replay(legacy, baseline, code, upstream, required):
             ]
             if regressions:
                 raise ValueError(f"SKS 1.24 mechanisms regressed: {', '.join(sorted(regressions))}")
+    guard = "ShapeKeySystem_Core/Guard.lua"
+    inputs = {
+        "cleanup": (HERE / "SksCleanup.lua").read_bytes(),
+        "old_guard": versions["1.24.0"][guard],
+        "new_guard": versions["1.26.0"][guard],
+    }
+    proof = subprocess.run(
+        ["lua", "-E", str(HERE / "TestStreamingCleanup.lua")],
+        input=("return " + legacy.build_sks.lua(inputs)).encode("ascii"),
+        capture_output=True,
+    )
+    if proof.returncode:
+        raise ValueError(proof.stderr.decode("utf-8", errors="replace"))
+    results["1.26.0"]["cleanup_replay"] = proof.stdout.decode("ascii").strip()
     new_states = results["1.26.0"]["candidate"]
     missing = [name for name in required if new_states.get(name, {}).get("state") != "matched"]
     if missing:
@@ -168,7 +207,7 @@ for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
 end
-for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch"}) do
+for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup"}) do
     local key = "WMPDependencyCompatibility." .. name
     delivered[key] = assert(raw[":WMPSKSCompatibility/" .. key], key)
 end
