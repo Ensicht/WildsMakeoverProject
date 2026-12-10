@@ -63,3 +63,24 @@ equal(reason, asset, "ready retry preserves the original visual identity")
 equal(creates, 1, "ready retries do not reload USER resources")
 equal(holds, 1, "ready retries do not accumulate wrapper references")
 print("PASS asynchronous NPC baseline root is retained and reused until ready")
+
+local species, skeleton = 2, 5
+local reader = {species={HUMAN=0, RYUJIN=2}, skeletons={RYUJIN_NML=4, RYUJIN_SML=5}}
+reader.family = require("WildsMakeoverProject.NpcReader").family
+function root:call(name)
+    if name == "get_Species" then return species end
+    if name == "get_SkeletonType" then return skeleton end
+    error(name)
+end
+local model = root.fields._ModelData
+root.fields._Gender, root.fields._ModelData = -1, nil
+equal(assembly:live_source(asset, "wyverian_small", reader), nil, "small Wyverian with no model is still loading")
+root.fields._ModelData = model
+equal(assembly:live_source(asset, "human", reader), nil, "human actor may not use the unset gender baseline")
+skeleton = 4
+equal(assembly:live_source(asset, "wyverian_small", reader), nil, "actor classification must match the loaded baseline")
+skeleton = 5
+equal(assembly:live_source(asset, "wyverian_small", reader), root, "complete native small Wyverian may have unset gender")
+equal(root.fields._Gender, -1, "original native gender stays unchanged")
+equal(creates, 1, "small Wyverian reuses the loaded baseline")
+print("PASS unset gender accepted only for a complete matching small Wyverian baseline")

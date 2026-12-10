@@ -198,3 +198,44 @@ for _, setting in ipairs({{true,true,1},{true,false,1},{false,true,1}}) do
     assert(resets==setting[3] and not linked.has_active())
 end
 print("PASS small Wyverian pose retirement resets only the live owner on explicit reload")
+
+local Heel = assert(loadfile("src/runtime/NpcSmallHeelResource.lua"))()
+for _, is_adult in ipairs({false,true}) do
+    local names = {"WMP_StockHumanFemale","Mizuki_MK_MODS","RealOutfit"}
+    local files, writes = {}, 0
+    for i, name in ipairs(names) do files[Resource.source_path(name)] = source(i/100,true) end
+    local select, retain = Heel.new({
+        read=function(path) return files[path] end,
+        write_new=function(path,bytes)
+            assert(files[path]==nil,"should reuse existing resource bytes")
+            files[path],writes=bytes,writes+1
+            return true
+        end,
+    }, Resource, is_adult, nil, not is_adult)
+    local previous = "Art/Native/Npc.fbxskel"
+    for _, index in ipairs({1,2,3,2,1}) do
+        local donor = {FbxPath=names[index],FixBone=true,HideFace=index==2}
+        local chosen, outcome = retain(donor,previous)
+        assert(chosen==donor and chosen.FixBone, tostring(outcome) .. ": previous donor was carried over")
+        local derived = select(chosen,donor.FbxPath,previous)
+        assert(derived~=donor and derived.FixBone and derived.HideFace==donor.HideFace)
+        local path = Resource.game_path(derived.FbxPath,true)
+        local _, source_key = Heel.current_name(path,is_adult)
+        assert(source_key==Resource.key(files[Resource.source_path(donor.FbxPath)]),
+            "derived skeleton must encode the actual selected donor's FNV key")
+        local before = writes
+        local same, reason = retain(donor,path)
+        assert(reason=="private_resource_retained" and same.FbxPath==derived.FbxPath and same.FixBone==false)
+        assert(writes==before,"same-donor retention should not derive a new resource")
+        previous=path
+    end
+    local donor={FbxPath=names[1],FixBone=true}
+    local derived = assert(Heel.current_name(previous,is_adult))
+    files[Resource.source_path(derived)] = "corrupt"
+    -- Use a fresh reader to model newly opened corrupted files before certification.
+    local _, verify=Heel.new({read=function(path) return files[path] end},Resource,is_adult)
+    local fresh, reason=verify(donor,previous)
+    assert(fresh==donor and fresh.FixBone and reason=="private_resource_unconfirmed",
+        "unconfirmed derived bytes may not override the current donor")
+end
+print("PASS stock, authored and realistic donors rotate independently for both Wyverian sizes")

@@ -381,7 +381,7 @@ function Driver:prepare(event, owner, incoming, accessor)
                 asset, reason = self.native:reload_source_uri(info)
                 if not asset then return nil,reason end
             end
-            local original, uri = assembly:live_source(asset)
+            local original, uri = assembly:live_source(asset, info.family, self.native.reader)
             if not original then return nil, uri end
             source, info.source_uri = original, uri
             info.source_gender = source:get_field("_Gender")

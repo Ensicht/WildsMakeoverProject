@@ -29,6 +29,8 @@ function Object:call(name)
     if name == "get_Path" then return self.path end
     if name == "get_Appearance" then return self.fields._Appearance end
     if name == "get_PhysiqueStyle" then return 2 end
+    if name == "get_Species" then return self.species end
+    if name == "get_SkeletonType" then return self.skeleton end
     error("unexpected call " .. name)
 end
 function Object:get_size() return self.length end
@@ -478,6 +480,10 @@ local function live_fixture(assembly, npc, original, options)
     face_service.snapshot_face_source = function(_, donor) return object(donor.name, donor.fields) end
     face_service.face_on_female = function(_, _, donor) return object(donor.name, donor.fields) end
     local inspect = d.native.inspect
+    if options.family == "wyverian_small" then
+        d.native.reader.species, d.native.reader.skeletons = {HUMAN=0, RYUJIN=2}, {RYUJIN_NML=4, RYUJIN_SML=5}
+        d.native.reader.family = require("WildsMakeoverProject.NpcReader").family
+    end
     d.native.inspect = function(self, event, target, incoming, ...)
         if target == holder then
             local info = inspect(self, event, who, incoming, ...)
@@ -485,6 +491,7 @@ local function live_fixture(assembly, npc, original, options)
             return info
         end
         local info = inspect(self, event, target, incoming, ...)
+        info.family = options.family or info.family
         if options.scene_npc then info.context, info.accept_field = true, "_VisualSetting" end
         return info
     end
@@ -867,6 +874,39 @@ do
     end
 end
 print("PASS private baseline assignment/cancellation cycles, old-contract rejection and Lua cache reset")
+
+do
+    local npc = "NPC221_01_056"
+    local source_uri = prefix .. "Lobby/" .. npc .. "/Data/" .. npc .. "_VisualSetting.user.3"
+    local native, baseline = visual(npc,-1,20,0), visual(npc,-1,20,0)
+    native.uri, native.species, native.skeleton = source_uri, 2, 5
+    baseline.uri = "GameDesign/NPC/Character/WMPBaseline/1084-134412531163653599/VisualSetting_9710.user"
+    baseline.species, baseline.skeleton = 2, 5
+    local assembly = assemble({{npc,source_uri}})
+    local cycle = live_fixture(assembly,npc,native,{
+        baseline_source=baseline,baseline_path=baseline.uri,family="wyverian_small",
+    })
+    cycle.who.current = native
+    local select = cycle.service.select
+    local selected = true
+    cycle.service.select = function(service)
+        if not selected then return nil,"random_disabled",7 end
+        return select(service)
+    end
+    for _, value in ipairs({true,false,true,false}) do
+        selected = value
+        local row = request_live(cycle,{outfits={[npc]=true}})
+        equal(row.status,"accepted",row.reason or "small Wyverian controller accepted the new input")
+        cycle.advance(); cycle.reload:work()
+        equal(cycle.reload.rows[npc].status,"applied","small Wyverian hot reload completes")
+        equal(cycle.who.current:get_field("_Gender"),selected and 1 or -1,"current input preserves intended gender")
+        equal(chest_id(cycle.who.current),selected and 99 or 20,"current input preserves intended outfit")
+        if not selected then equal(cycle.who.current,baseline,"random off restores the original small Wyverian USER") end
+    end
+    equal(baseline:get_field("_Gender"),-1,"original source is never assigned the replacement gender")
+    equal(cycle.requests(),4,"every accepted small Wyverian change submits exactly once")
+end
+print("PASS small Wyverian native unset gender survives repeated female outfit / random-off reloads")
 
 -- A new main VM has no projection ownership, while the actor may still hold
 -- the previous VM's URI-less output. Resolve its actual ParamHolder form.

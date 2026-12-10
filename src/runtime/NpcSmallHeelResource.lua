@@ -451,7 +451,8 @@ function Module.new(io_api, resource, adult, adult_leg_bind, native_small, adult
             end)
             retained[memo] = ok and valid == true
         end
-        return copy(data,name,true), retained[memo] and "private_resource_retained" or "private_resource_unconfirmed"
+        if not retained[memo] then return data, "private_resource_unconfirmed" end
+        return copy(data,name,true), "private_resource_retained"
     end
     return select, retain
 end

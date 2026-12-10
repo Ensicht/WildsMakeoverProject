@@ -404,7 +404,7 @@ end
 
 -- Menu overrides use original data from a distinct resource path. The frozen
 -- publication and its already-held inputs remain immutable.
-function Assembly:live_source(asset)
+function Assembly:live_source(asset, family, reader)
     if not self.api or type(self.api.baseline) ~= "function" then return nil, "baseline_api_unavailable" end
     local key = resource_key(asset)
     if not key then return nil, "baseline_unknown_asset" end
@@ -420,8 +420,15 @@ function Assembly:live_source(asset)
         source:add_ref()
         self.live_sources[path] = source
     end
-    if not source:get_field("_ModelData") or (source:get_field("_Gender") ~= 0 and source:get_field("_Gender") ~= 1) then
-        return nil, "baseline_pending"
+    if not source:get_field("_ModelData") then return nil, "baseline_pending" end
+    local gender = source:get_field("_Gender")
+    if gender ~= 0 and gender ~= 1 then
+        -- 小型龙人的原版外观表可以不指定性别，恢复时保留游戏提供的原值。
+        if gender ~= -1 or family ~= "wyverian_small" or not reader then return nil, "baseline_pending" end
+        local ok, source_family = pcall(function()
+            return reader:family(source:call("get_Species"), source:call("get_SkeletonType"))
+        end)
+        if not ok or source_family ~= family then return nil, "baseline_pending" end
     end
     return source, original
 end

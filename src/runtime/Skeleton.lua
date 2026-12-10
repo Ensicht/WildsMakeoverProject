@@ -2388,16 +2388,16 @@ local function resolve_target(character, root_obj, entry, options)
             ubs_profile = ubs_profile, npc_id = npc_id, chest_state = chest_state, cache_changed = changed}
     end
 
-    -- Only a verified menu request can supply a stock target. Ordinary scene
-    -- discovery still leaves unconfigured NPCs alone.
+    -- 热换装的胸甲由当前装配器验证，可直接匹配作者配置或原装骨架。
     if not npc_is_auto_blocked(npc_id) then
-        local target, current_chest = API.ordinary_reload_target(character, root_obj, entry, npc_id)
+        local target, current_chest, source = API.ordinary_reload_target(character, root_obj, entry, npc_id)
         if target then
             clear_fallback_cache(entry)
             local changed = update_resolution_cache(entry, npc_id, current_chest)
             entry.resolved_target = target
+            if source == "auto_by_body_id" then performance.auto_hits = performance.auto_hits + 1 end
             return {target = target, body_id = target.body_id, npc_id = npc_id,
-                chest_state = current_chest, cache_changed = changed, match_source = "wmp_stock_reload"}
+                chest_state = current_chest, cache_changed = changed, match_source = source}
         end
     end
 
@@ -7214,10 +7214,21 @@ end
         if not current or not same_runtime_object(current.character, character)
             or not same_runtime_object(current.root, root) then return end
         local object, name, body = equipped_chest(current)
-        if body ~= task.outfit or API.has_active_auto_bone_profile(auto_by_body_id[body]) then return end
+        -- 部分改模保留装备编号，但把实际胸甲对象的前缀改为 mh。
+        -- 当前装配器已核对私有输入，仅此入口允许编号一致的别名。
+        if object and not body then
+            local alias = name:match("^mh(0[23]_%d%d%d_%d%d%d2)$")
+            if alias then body = "ch" .. alias end
+        end
+        if body ~= task.outfit then return end
         local _, gender = safe_field(current.input, "_Gender")
         local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
         if not family or gender ~= (family == "ch03" and 1 or 0) then return end
+        local chest = {chest_object=object, chest_name=name, chest_body_id=body,
+            source="wmp_owned_armor_creator", cache_route="direct"}
+        local authored = auto_by_body_id[body]
+        -- getParts 可能仍取不到新胸甲。已验证的组件不需要再经过未命中缓存。
+        if API.has_active_auto_bone_profile(authored) then return authored, chest, "auto_by_body_id" end
         local target = entry.stock_reload_target
         if not target or target.body_id ~= task.outfit then
             local fallback = {
@@ -7229,8 +7240,7 @@ end
             if nonhuman_family.can_take_owned_wyverian(entry) then target.wyverian_fallback = fallback end
             entry.stock_reload_target = target
         end
-        return target, {chest_object=object, chest_name=name, chest_body_id=body,
-            source="wmp_owned_armor_creator", cache_route="direct"}
+        return target, chest, "wmp_stock_reload"
     end
 
     local function ready_armor(current,body_id)

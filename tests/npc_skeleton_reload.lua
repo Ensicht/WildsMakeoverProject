@@ -380,15 +380,44 @@ for _, options in ipairs({{stock=true,chest_via_creator=true},
     assert(f.status(req).status=='ready', f.status(req).reason)
     assert(f.status(req).path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel')
 end
-local author=fixture({stock=true,chest_via_creator=true,chest_tree=true})
-author.nata.chest.fields.name='ch03_035_0012'
-author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
-local author_request=author.request(author.nata,'ch03_035_0012',1)
-assert(author.service.npc_reload(author_request));author.tick()
-assert(author.status(author_request).status=='ready'
-    and author.status(author_request).path=='BoneSystem/Test.fbxskel',
-    'live-creator stock matching stole an authored outfit from normal fallback discovery')
-assert(author.service.performance.auto_fallback_hits>0)
+-- A replacement chest can retain its equipment number under an mh model name.
+-- It still needs the ready creator bound to the exact current visual input.
+for _, test in ipairs({{name="mh03_054_0002", ready=true}, {name="mh03_055_0002"}, {name="mh03_054_0002", stale=true}}) do
+    local f=fixture({stock=true,chest_via_creator=true})
+    f.nata.chest.fields.name=test.name
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local request=f.request(f.nata,'ch03_054_0002',1)
+    if test.stale then f.nata.chest_creator.fields._VisualSetting=f.object({_Gender=1}) end
+    assert(f.service.npc_reload(request)); f.tick()
+    local result=f.status(request)
+    if test.ready then
+        assert(result.status=='ready' and result.path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel',result.reason)
+    else
+        assert(result.status~='ready' and f.calls.stages==0)
+    end
+end
+
+-- An active author profile needs no legacy getParts or transform scan
+-- after the exact current HunterEquipCreator has proved the outfit.
+do
+    local author=fixture({stock=true,chest_via_creator=true})
+    for _=1,20 do author.tick() end
+    assert(author.service.performance.session_unmatched_cached>0)
+    author.nata.chest.fields.name='ch03_035_0012'
+    author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
+    local request=author.request(author.nata,'ch03_035_0012',1)
+    assert(author.service.npc_reload(request)); author.tick()
+    local receipt=author.status(request)
+    assert(receipt.status=='ready' and receipt.path=='BoneSystem/Test.fbxskel', receipt.reason)
+    assert(author.service.performance.auto_hits>0 and author.service.performance.auto_fallback_hits==0)
+end
+do
+    local author=fixture({stock=true,chest_via_creator=true,chest_tree=true})
+    author.nata.chest.fields.name='ch03_035_0012'
+    local resolved=author.service.resolve_target(author.nata.character,author.nata.root,{})
+    assert(resolved and resolved.body_id=='ch03_035_0012' and author.service.performance.auto_fallback_hits>0,
+        'natural discovery lost its existing transform fallback')
+end
 for _, stale in ipairs({'input','ready','object'}) do
     local f=fixture({stock=true,chest_via_creator=true})
     f.nata.chest.fields.name='ch03_008_0012'
