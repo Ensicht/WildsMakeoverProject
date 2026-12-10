@@ -141,25 +141,32 @@ do
     local env = fixture()
     local chest, outfit = env.creators[1], "ch03_035_0012"
     chest.fields._Object.methods.get_Valid = true
-    chest.fields._Object.methods.get_Name = outfit
+    chest.fields._Object.methods.get_Name = "custom_author_breastplate"
     assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "armor_pending")
     chest.fields._VisualSetting = env.source
+    local slot = object("app.user_data.ArmorPartData",{_IsInstantiate=true,_ArmorID=35,_ArmorSubID=1})
+    local slots = object("app.user_data.ArmorPartData[]",{[1]=slot})
+    slots.length = 2
+    env.source.fields._Gender = 1
+    local equip = object("app.user_data.NpcHunterEquipData",{
+        _ArmorData=object("app.user_data.ArmorData",{_ArmorParts=slots}),
+    })
+    env.source.fields._HunterEquipData = equip
     local accepted, token = env.native:variant_target(npc,{[outfit]=true})
     assert(accepted and token.variant_only and token.outfit==outfit and token.input==env.source.id)
     env.creators[0].fields._Object = nil
     assert(env.native:reload_status(npc,token),"a native hidden helmet blocked material refresh")
     assert(select(3,env.native:variant_target(npc,{ch03_057_0012=true})) == "variant_outfit_not_worn")
+    assert(#chest.fields._Object.calls > 0)
+    for _, call in ipairs(chest.fields._Object.calls) do
+        assert(call[1] ~= "get_Name", "variant selection inferred outfit identity from the prefab root")
+    end
+    env.source.fields._HunterEquipData = nil
     chest.fields._Object = nil
     chest.methods["get_IsReady()"] = false
     assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "variant_outfit_not_worn",
         "ready native clothes without an instantiated armor chest appeared to be loading")
-    local slot = object("app.user_data.ArmorPartData",{_IsInstantiate=true,_ArmorID=35,_ArmorSubID=1})
-    local slots = object("app.user_data.ArmorPartData[]",{[1]=slot})
-    slots.length = 2
-    env.source.fields._Gender = 1
-    env.source.fields._HunterEquipData = object("app.user_data.NpcHunterEquipData",{
-        _ArmorData=object("app.user_data.ArmorData",{_ArmorParts=slots}),
-    })
+    env.source.fields._HunterEquipData = equip
     assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "armor_pending",
         "the selected chest was classified as unworn while its creator was pending")
     assert(env.requests == 0,"variant selection submitted a native model rebuild")

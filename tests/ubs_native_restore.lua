@@ -70,10 +70,11 @@ local function fixture(options)
     function region:get_field(name) assert(name=="_SequentialPoseBlendLayer"); return layer end
     local chest, face, parts = object(), object(), object()
     chest.name="mh03_054_0002"
+    parts.chest=chest
     function chest:call(name) assert(name=="get_Name"); return self.name end
     function parts:call(method,slot)
         assert(method=="getPartsObject")
-        if slot==3471977595 then return chest end
+        if slot==3471977595 then return self.chest end
         if slot==935285574 then return face end
     end
     local actor={go=root,cs=skeleton,rr=not options.no_rig and rig or nil,region=region,root=parts,
@@ -149,7 +150,7 @@ local function fixture(options)
     motion.count=228
     return {api=api,actor=actor,root=root,motion=motion,skeleton=skeleton,rig=rig,region=region,layer=layer,
         protected=protected,tick=function() protected(function() tick(actor) end) end,
-        sets=function() return sets end,object=object,drop=function() rows={} end,env=env,chest=chest}
+        sets=function() return sets end,object=object,drop=function() rows={} end,env=env,chest=chest,parts=parts}
 end
 
 local function capture(f, first_mount)
@@ -335,9 +336,10 @@ local function mount_stock()
     f.protected(function()
         assert(f.api.apply_outfit(f.skeleton,{FbxPath=derived},paths.bone,true))
     end)
-    f.api.record_wyverian_skeleton(entry,f.chest.name,paths.bone,derived,stock_body)
+    f.api.record_wyverian_skeleton(entry,f.chest.name,paths.bone,derived,stock_body,f.chest)
     f.actor.test_stock, f.actor.applied, f.actor.face_addr = true, nil, 1
 end
+f.chest.name="ch03_RRBunny_0002"
 mount_stock()
 local before=f.sets()
 f.tick()
@@ -347,10 +349,11 @@ mount_stock(); f.actor.test_author_path=paths.female
 f.tick()
 assert(f.skeleton.holder.path==paths.female and f.actor.native_steps==2,"a real author profile must keep its own setter")
 f.actor.test_author_path=nil
-mount_stock(); f.chest.name="mh03_055_0002"
+mount_stock(); f.parts.chest=f.object()
+f.parts.chest.name=f.chest.name
 f.tick()
 assert(f.skeleton.holder.path==paths.bone,"another native chest must not inherit the WMP stock override")
-f.chest.name, owned="mh03_054_0002",false
+f.parts.chest, owned=f.chest,false
 mount_stock()
 f.tick()
 assert(f.skeleton.holder.path==paths.bone,"a released WMP owner must return control to UBS")

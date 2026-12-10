@@ -1,3 +1,4 @@
+package.preload["WildsMakeoverProject.ArmorProfile"]=assert(loadfile("src/runtime/ArmorProfile.lua"))
 local Native=assert(loadfile("src/runtime/NpcNative.lua"))()
 local Sources=assert(loadfile("src/runtime/Remote/FaceSources.lua"))()
 local sequence=0

@@ -6179,7 +6179,8 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                 if final_ok and neck_profile and cache_entry and API.record_wyverian_skeleton then
                     local stock_body = (target.wyverian_fallback or target.stock_fallback) and target.body_id or nil
                     API.record_wyverian_skeleton(cache_entry, resolution.chest_state.chest_name,
-                        original_path, resource_path_from_bone_data(helper_data), stock_body)
+                        original_path, resource_path_from_bone_data(helper_data), stock_body,
+                        resolution.chest_state.chest_object)
                 end
                 if final_ok and neck_profile == "RYUJIN_NML" then
                     -- A retained root skips the repeat bone write and still needs its head controller.
@@ -6973,6 +6974,7 @@ end
 -- 菜单重建保留人物根；只唤醒对应注册项，并保留首次挂骨前的独立资源用于取消。
 (function()
     local identity = avm_identity
+    local Armor = assert(loadfile("reframework/autorun/WildsMakeoverProject/ArmorProfile.lua"))()
     local requests, variants, originals, generation, scope = {}, {}, {}, scene_generation
     local pending = {}
     local terminal = { ready = true, native_restored = true, native_unmodified = true,
@@ -7279,22 +7281,22 @@ end
         local _, object = safe_field(creator, "_Object")
         if not same_runtime_object(visual, current.input) or not is_valid_managed_object(object)
             or read(object, "get_Valid") ~= true then return end
-        local name = get_game_object_name(object)
-        return object, name, body_id_from_object_name(name), creators
+        return object, creators
+    end
+
+    local function current_input_body(input)
+        local ok, body, instantiated = pcall(Armor.source_body_id, input, true)
+        if ok and body and instantiated == body then return body end
     end
 
     local function reload_chest(current, outfit)
-        local object, name, body = equipped_chest(current)
-        -- 部分改模保留装备编号，但把实际胸甲对象的前缀改为 mh。
-        -- 当前装配器已核对私有输入，仅此入口允许编号一致的别名。
-        if object and not body then
-            local alias = name:match("^mh(0[23]_%d%d%d_%d%d%d2)$")
-            if alias then body = "ch" .. alias end
-        end
+        local object = equipped_chest(current)
+        if not object then return end
+        -- 创建器归属已核对。套装身份取同一输入的胸甲编号，保留实际对象名供诊断。
+        local body = current_input_body(current.input)
         if body ~= outfit then return end
-        local _, gender = safe_field(current.input, "_Gender")
-        local family = outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
-        if not family or gender ~= (family == "ch03" and 1 or 0) then return end
+        local name = get_game_object_name(object)
+        local gender = body:sub(3, 4) == "03" and 1 or 0
         return {chest_object=object, chest_name=name, chest_body_id=body,
             source="wmp_owned_armor_creator", cache_route="direct"}, gender
     end
@@ -7351,9 +7353,9 @@ end
         if read(current.controller,"isBodyReady()") ~= true or read(current.controller,"get_IsEnd()") ~= true then
             return nil,"avm_model_pending"
         end
-        local object, name, body, creators = equipped_chest(current)
+        local object, creators = equipped_chest(current)
         if not object then return nil,"avm_chest_pending" end
-        if body ~= body_id then return nil,"request_superseded" end
+        if current_input_body(current.input) ~= body_id then return nil,"request_superseded" end
         local parts, has_mesh = {}, false
         for slot = 0, math.min(creators:get_size()-1,5) do
             local creator = creators:get_element(slot)

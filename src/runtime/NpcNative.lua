@@ -1,3 +1,5 @@
+local Armor = require("WildsMakeoverProject.ArmorProfile")
+
 local Native = {}
 Native.__index = Native
 local event_proof
@@ -108,8 +110,8 @@ function Native:variant_target(id, outfits)
     end
     if chest:call("get_IsReady()") ~= true
         or not self:same(chest:get_field("_VisualSetting"),target.source) then return false, nil, "armor_pending" end
-    local body = tostring(object:call("get_Name")):match("(ch0[23]_%d%d%d_%d%d%d%d)")
-    if not body or not outfits[body] then return false, nil, "variant_outfit_not_worn" end
+    local body, instantiated = self:source_body_id(target.source, true)
+    if not body or instantiated ~= body or not outfits[body] then return false, nil, "variant_outfit_not_worn" end
     return true, {owner=self:key(target.owner), actor=target.actor, input=self.api.identity(target.source),
         outfit=body, variant_only=true}
 end
@@ -396,26 +398,7 @@ function Native:context(holder)
 end
 
 function Native:source_body_id(source, read_original)
-    local equip = source and source:get_field("_HunterEquipData")
-    if source and not equip then return nil, false end
-    local armor = equip and equip:get_field("_ArmorData")
-    local parts = armor and armor:get_field("_ArmorParts")
-    local chest = parts and parts:get_size() > 1 and parts:get_element(1)
-    if not chest then return nil end
-    local instantiated
-    if read_original then instantiated = chest:get_field("_IsInstantiate") end
-    local id, sub = chest:get_field("_ArmorID"), chest:get_field("_ArmorSubID")
-    if id == -1 and sub == -1 then return nil, false end
-    local gender = source:get_field("_Gender")
-    if type(id) ~= "number" or type(sub) ~= "number" or id < 0 or id > 999 or sub < 0 or sub > 999
-        or (gender ~= 0 and gender ~= 1) then
-        if instantiated == false then return nil, false end
-        return nil
-    end
-    local body = string.format("%s_%03d_%03d2", gender == 1 and "ch03" or "ch02", id, sub)
-    if instantiated == true then return body, body end
-    if instantiated == false then return body, false end
-    return body
+    return Armor.source_body_id(source, read_original)
 end
 
 function Native:inspect(event, owner, incoming, accessor, strict_identity)

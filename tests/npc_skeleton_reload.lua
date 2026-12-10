@@ -324,8 +324,20 @@ local function fixture(options)
         end
         callbacks.UpdateMotion()
     end
+    local function declare_chest(input, outfit, instantiate)
+        local family, id, sub = outfit:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
+        if input.fields._Gender == nil then input.fields._Gender = family == "ch03" and 1 or 0 end
+        local data = object({_IsInstantiate = instantiate, _ArmorID = tonumber(id), _ArmorSubID = tonumber(sub)})
+        local parts = {get_size=function() return 6 end,
+            get_element=function(_, slot) if slot == 1 then return data end end}
+        input.fields._HunterEquipData=object({_ArmorData=object({_ArmorParts=parts})})
+    end
     local function request(value, outfit, revision, npc_id)
-        if value.chest_creator then value.chest_creator.fields._VisualSetting=value.controller.fields._VisualSetting end
+        local input = value.controller.fields._VisualSetting
+        if value.chest_creator then
+            value.chest_creator.fields._VisualSetting=input
+            if outfit and not input.fields._HunterEquipData then declare_chest(input, outfit, true) end
+        end
         return { npc_id = npc_id or value.id, root = string.format("%x", value.root.address),
             input = string.format("%x", value.controller.fields._VisualSetting.address),
             outfit = outfit, revision = revision }
@@ -336,7 +348,7 @@ local function fixture(options)
         return value
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
-        tick = tick, request = request, status = status, object = object }
+        tick = tick, request = request, status = status, object = object, declare_chest = declare_chest }
 end
 
 -- Cancelling a retired frontend ticket must not affect the replacement.
@@ -405,20 +417,37 @@ for _, options in ipairs({{stock=true,chest_via_creator=true},
     assert(f.status(req).status=='ready', f.status(req).reason)
     assert(f.status(req).path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel')
 end
--- A replacement chest can retain its equipment number under an mh model name.
--- It still needs the ready creator bound to the exact current visual input.
-for _, test in ipairs({{name="mh03_054_0002", ready=true}, {name="mh03_055_0002"}, {name="mh03_054_0002", stale=true}}) do
-    local f=fixture({stock=true,chest_via_creator=true})
-    f.nata.chest.fields.name=test.name
-    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
-    local request=f.request(f.nata,'ch03_054_0002',1)
-    if test.stale then f.nata.chest_creator.fields._VisualSetting=f.object({_Gender=1}) end
-    assert(f.service.npc_reload(request)); f.tick()
-    local result=f.status(request)
-    if test.ready then
-        assert(result.status=='ready' and result.path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel',result.reason)
-    else
-        assert(result.status~='ready' and f.calls.stages==0)
+-- The numeric slot is authoritative even if an author changed the prefab root.
+-- A stale creator or an input which has a different slot, sex or enable flag is rejected.
+for _, use_ubs in ipairs({false, true}) do
+    for _, test in ipairs({
+        {name="mh03_054_0002", outfit="ch03_054_0002"},
+        {name="ch03_069_00x2", outfit="ch03_069_0012"},
+        {name="ch03_RRBunny_0002", outfit="ch03_001_0012"},
+        {name="ch03_RRClerk_0002", outfit="ch03_002_0012"},
+        {name="male_outfit_root", outfit="ch02_054_0002"},
+        {name="ch03_054_0002", outfit="ch03_054_0002", declared="ch03_055_0002", rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", declared="ch03_054_0012", rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", gender=0, rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", disabled=true, rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", stale=true, rejected=true},
+    }) do
+        local f=fixture({stock=true,chest_via_creator=true,ubs=use_ubs,ubs_restore=use_ubs})
+        f.nata.chest.fields.name=test.name
+        local input = f.object({_Gender=test.gender})
+        f.nata.controller.fields._VisualSetting=input
+        f.declare_chest(input, test.declared or test.outfit, not test.disabled)
+        local request=f.request(f.nata,test.outfit,1)
+        if test.stale then f.nata.chest_creator.fields._VisualSetting=f.object({_Gender=1}) end
+        assert(f.service.npc_reload(request)); f.tick()
+        local result=f.status(request)
+        if test.rejected then
+            assert(result.status~='ready' and f.calls.stages==0, test.name)
+        else
+            local prefix = test.outfit:sub(1, 4) == "ch03" and "Female" or "Male"
+            assert(result.status=='ready' and result.path=='WMPSkeleton/WMP_StockHuman'..prefix..'.fbxskel',
+                test.name..": "..tostring(result.reason))
+        end
     end
 end
 
@@ -446,7 +475,7 @@ do
     local author=fixture({stock=true,chest_via_creator=true})
     for _=1,20 do author.tick() end
     assert(author.service.performance.session_unmatched_cached>0)
-    author.nata.chest.fields.name='ch03_035_0012'
+    author.nata.chest.fields.name='custom_author_breastplate'
     author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
     local request=author.request(author.nata,'ch03_035_0012',1)
     assert(author.service.npc_reload(request)); author.tick()
@@ -806,7 +835,7 @@ for _, use_ubs in ipairs({false,true}) do
     local choices = {[alma]={[body]={Color="White",[""]="Alternate"}},[nata]={[body]={Color="Black"}}}
     local settings = {outfit_source="avm",replacement={avm_presets=choices}}
     local f = fixture({stock=true,ubs=use_ubs,stale_chest=true,avm={config=config,settings=settings}})
-    f.alma.chest.fields.name, f.nata.chest.fields.name = body, body
+    f.alma.chest.fields.name, f.nata.chest.fields.name = "custom_author_breastplate", body
     local function refresh(actor, revision, id)
         local req = f.request(actor,body,revision,id)
         req.variant_only = true

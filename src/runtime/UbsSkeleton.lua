@@ -101,9 +101,8 @@ function Module.new(env)
             return false
         end
         local chest = actor.root:call("getPartsObject", 3471977595)
-        local name = chest and chest:call("get_Name")
-        local worn = type(name) == "string" and name:match("[cm](h0[23]_%d%d%d_%d%d%d2)")
-        if not worn or "c" .. worn ~= binding.stock_body then return false end
+        -- 仅保留本次按装备槽确认的胸甲及其私有骨架。外观作者可以改对象名。
+        if not binding.stock_chest or not chest or chest:get_address() ~= binding.stock_chest then return false end
         local known = resources[normalized(binding.desired)]
         return known and known.holder and resolve_resource_layout() and current_resource(component) == known.address
     end
@@ -152,13 +151,14 @@ function Module.new(env)
         if owned then return actor, binding end
     end
 
-    function result.record_wyverian_skeleton(entry, body, original, desired, stock_body)
+    function result.record_wyverian_skeleton(entry, body, original, desired, stock_body, chest)
         -- 记录随现有角色登记释放。已提交的 WMP 私有骨架可在同一套装的作者更新中保留。
         local is_private = type(desired) == "string" and normalized(desired):match("^wmpskeleton/wmp_")
         local is_author = type(original) == "string"
             and (normalized(original):match("^bonesystem/") or normalized(original):match("^unibonesystem/"))
+        local stock_chest = stock_body and chest and chest:get_address()
         entry.ubs_private_skeleton = is_private and (is_author or stock_body) and type(body) == "string"
-            and {body=body, original=original, desired=desired, stock_body=stock_body} or nil
+            and {body=body, original=original, desired=desired, stock_body=stock_body, stock_chest=stock_chest} or nil
     end
 
     local function keep_private_skeleton(actor, binding)
