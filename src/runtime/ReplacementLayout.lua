@@ -173,7 +173,7 @@ local function character_toolbar(imgui, Table, p, main, t, u, font, available, r
         if p.source == "lookup" and ticket and found and found.serial == ticket.serial then
             local status = found.pending and t.pending or found.status == "not_found" and t.not_found
                 or found.status == "error" and (found.reason or t.not_found)
-            if status then Text.feedback(imgui, clip(imgui,status,available), "##WMPHunterLookupFeedback") end
+            if status then Text.feedback(imgui, clip(imgui,status,available)) end
         end
     else
         p.id_active = false
@@ -431,12 +431,14 @@ local function draw_rule_filters(imgui, Table, p, main, language, t, labels, key
     if not p.filters_open then return end
 
     local row, updated = flow(imgui,available), false
+    local frame = Vector2f.new(math.max(3, math.floor(font * 0.20)), math.max(2, math.ceil(font * 0.15)))
+    imgui.push_style_var(11,frame)
     for index, group in ipairs(p.filter_groups or rule_filter_groups) do
         local group_name = group[1]
         local label = (index == 1 and "" or " | ") .. t.filters[group_name] .. (language == "en" and ":" or "：")
         local label_width = measured(imgui,label)+1
         row(label_width)
-        Text.bold(imgui,label,"##WMPRuleCategory_" .. group_name,label_width,font)
+        Text.bold(imgui,label,nil,frame.y)
         for i = 2, #group do
             local option, name = group[i], t.filters[group[i]]
             row(measured(imgui,name) + font + 12)
@@ -444,6 +446,7 @@ local function draw_rule_filters(imgui, Table, p, main, language, t, labels, key
             if changed then p:set_filter(group_name,option,enabled); updated = true end
         end
     end
+    imgui.pop_style_var(1)
     if updated then p:rule_rows(main,t) end
 end
 

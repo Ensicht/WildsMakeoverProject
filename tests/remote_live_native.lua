@@ -180,4 +180,124 @@ assert(select(2,api:request_reload(control,another,clone)) == "native_reload_out
 api.explicit_reload_method = nil
 method.is_static = function() return true end
 assert(select(2,api:request_reload(control,another,clone)) == "reload_contract_unavailable" and calls == 5)
+-- The stock loadout has no helmet. Zero alone does not establish an empty slot.
+method.is_static = function() return false end
+api.explicit_reload_method = nil
+native_throws = false
+local no_helm = create(31,native_face,0)
+local helm = no_helm.fields.ArmorSetID_WholeBody.fields._Helm
+helm.fields._ID = 0
+local retreat = assert(api:request_reload(control, assert(api:reload_context(control,"hunter-a")), no_helm))
+loader.fields._NowLoading = false
+hunter.fields[key] = no_helm
+local bare_actor = actor(31,native_face,hunter,0)
+local original_parts = bare_actor.methods.getParts
+bare_actor.methods.getParts = function(self, index)
+    if index ~= 0 then return original_parts(self, index) end
+end
+info.fields[actor_key] = bare_actor
+
+local function reflect(object, entries)
+    object.get_type_definition = function()
+        return {get_method=function(_, name)
+            local method = entries[name]
+            if method then return {call=function(_, instance) return method(instance) end} end
+        end}
+    end
+    return object
+end
+
+local empty_prefab = reflect(object("via.Prefab", nil, {get_IsEmpty=function() return true end}),
+    {get_ResourcePath=function() return "" end})
+local missing_prefab = reflect(object("via.Prefab", nil, {
+    get_IsEmpty=function() return false end, get_Exist=function() return false end,
+}), {get_ResourcePath=function() return "App/Armor/Head.pfb" end})
+local helm_prefab
+local package = reflect(object("ArmorPackage"), {get_Helm=function() return helm_prefab end})
+local count, contains = 200, false
+local packages = object("ArmorPackages", nil, {
+    get_Count=function() return count end,
+    ContainsKey=function(_, pair)
+        assert(pair.fields._ID == 0 and pair.fields._SubID == 0)
+        return contains
+    end,
+    get_Item=function() return package end,
+})
+local catalog_list = object("ArmorList", nil, {get_ArmorPackages=function() return packages end})
+local catalog = object("PlayerCatalog", {_MaleArmorList=catalog_list})
+local manager = object("app.PlayerManager", nil, {get_Catalog=function() return catalog end})
+api.sdk.get_managed_singleton = function(name)
+    if name == "app.PlayerManager" then return manager end
+end
+function api:make_value(name)
+    assert(name == "app.ARMOR_SET_ID")
+    local pair = object(name)
+    pair.set_field = function(self, field, value) self.fields[field] = value end
+    return pair
+end
+
+local status, evidence = api:read_reload(control,"hunter-a",retreat)
+assert(status == "ready" and evidence.empty_parts._Helm and evidence.parts._Helm == nil)
+assert(evidence.parts._Body == "ch02_031_0002" and evidence.face == "matched" and evidence.rendered_physique_style == 1)
+count = 0
+status, evidence = api:read_reload(control,"hunter-a",retreat)
+assert(status == "unverified" and evidence.reason == "render_readback_unavailable" and not evidence.empty_parts)
+count, contains = 200, nil
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "unknown catalog result confirmed a zero")
+contains = true
+assert(api:read_reload(control,"hunter-a",retreat) == "ready", "an explicit nil helmet in the package was rejected")
+helm_prefab = empty_prefab
+assert(api:read_reload(control,"hunter-a",retreat) == "ready", "an explicit empty helmet prefab was rejected")
+helm_prefab = missing_prefab
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "a missing helmet file was treated as an empty slot")
+missing_prefab.methods.get_IsEmpty = function() return true end
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "a present resource path was treated as an empty slot")
+missing_prefab.methods.get_IsEmpty = nil
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "an unsupported prefab was treated as an empty slot")
+package = reflect(object("ArmorPackage"), {get_Body=function() return empty_prefab end})
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "a missing helmet getter was treated as an empty slot")
+contains = false
+bare_actor.fields._IsFirstEquipBuildEnd = false
+assert(api:read_reload(control,"hunter-a",retreat) == "pending", "empty slot bypassed native build readiness")
+bare_actor.fields._IsFirstEquipBuildEnd = true
+
+local bare_parts = bare_actor.methods.getParts
+bare_actor.methods.getParts = original_parts
+assert(api:read_reload(control,"hunter-a",retreat) == "pending", "stale helmet accepted against the empty target")
+bare_actor.methods.getParts = function(self, index)
+    if index ~= 0 then return original_parts(self,index) end
+    return object("via.GameObject", nil, {get_Name=function() return "CustomHelm" end})
+end
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "unknown helmet object accepted as empty")
+bare_actor.methods.getParts = bare_parts
+
+-- Correct gear identity still matters, even when a normal helmet is hidden.
+helm.fields._ID, retreat.slots._Helm.id = 31, 31
+assert(api:read_reload(control,"hunter-a",retreat) == "unverified", "missing nonzero helmet accepted")
+local hidden_helm = original_parts(bare_actor,0)
+hidden_helm.methods.get_Draw = function() return false end
+bare_actor.methods.getParts = function(self, index)
+    if index == 0 then return hidden_helm end
+    return original_parts(self,index)
+end
+status, evidence = api:read_reload(control,"hunter-a",retreat)
+assert(status == "ready" and evidence.parts._Helm == "ch02_031_0003" and not evidence.empty_parts)
+
+-- A female replica uses the female package catalog regardless of the local fixture's sex.
+local female_no_helm = create(54,edited_face,1)
+female_no_helm.fields.ArmorSetID_WholeBody.fields._Helm.fields._ID = 0
+local female_retreat = assert(api:request_reload(control, assert(api:reload_context(control,"hunter-a")), female_no_helm))
+loader.fields._NowLoading = false
+hunter.fields[key] = female_no_helm
+local female_actor = actor(54,edited_face,hunter,1)
+local female_parts = female_actor.methods.getParts
+female_actor.methods.getParts = function(self, index)
+    if index ~= 0 then return female_parts(self,index) end
+end
+info.fields[actor_key] = female_actor
+assert(api:read_reload(control,"hunter-a",female_retreat) == "unverified", "female replica used the male catalog")
+catalog.fields._MaleArmorList, catalog.fields._FemaleArmorList = nil, catalog_list
+status, evidence = api:read_reload(control,"hunter-a",female_retreat)
+assert(status == "ready" and evidence.empty_parts._Helm and evidence.rendered_physique_style == 2)
+
 print("remote live native reload adapter passed")

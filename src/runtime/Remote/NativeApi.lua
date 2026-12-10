@@ -678,8 +678,36 @@ end
 
 local reload_slot_names = { "_Helm", "_Body", "_Arm", "_Waist", "_Leg", "_Slinger" }
 local reload_part_codes = { 3, 2, 1, 5, 4, 6 }
-local function reload_parts(character, slots)
-    local parts, known = {}, true
+-- 仅在显式换装的读回中确认真正的空位。零号装配包也可能含有其他部件。
+local function empty_native_slot(api, gender, slot)
+    local ok, empty = pcall(function()
+        local field = gender == "female" and "_FemaleArmorList" or "_MaleArmorList"
+        local packages, count = registered_packages(native_catalog(api), field)
+        if not count or count <= 0 then return false end
+
+        local pair = api:make_value("app.ARMOR_SET_ID")
+        pair:set_field("_ID", 0)
+        pair:set_field("_SubID", 0)
+        local contains = packages:call("ContainsKey", pair)
+        if contains == false then return true end
+        if contains ~= true then return false end
+
+        local package = packages:call("get_Item", pair)
+        local getter = package and package:get_type_definition():get_method("get_" .. slot:sub(2))
+        if not getter then return false end
+        local prefab = getter:call(package)
+        if prefab == nil then return true end
+        if prefab:call("get_IsEmpty") ~= true then return false end
+        local path_getter = prefab:get_type_definition():get_method("get_ResourcePath")
+        if not path_getter then return false end
+        local path = path_getter:call(prefab)
+        return path == nil or path == ""
+    end)
+    return ok and empty == true
+end
+
+local function reload_parts(api, character, slots, gender)
+    local parts, known, empty_parts = {}, true, nil
     for index, slot in ipairs(reload_slot_names) do
         local armor = slots[slot]
         local part = character:call("getParts", index-1)
@@ -693,12 +721,15 @@ local function reload_parts(character, slots)
             if tonumber(id) ~= armor.id or tonumber(sub) ~= armor.sub_id or tonumber(code) ~= reload_part_codes[index] then
                 return false, parts
             end
+        elseif part == nil and armor.id == 0 and armor.sub_id == 0 and empty_native_slot(api, gender, slot) then
+            empty_parts = empty_parts or {}
+            empty_parts[slot] = true
         elseif part or armor.id >= 0 then
             -- Unknown/custom names are evidence gaps and do not imply wrong equipment.
             known = nil
         end
     end
-    return known, parts
+    return known, parts, empty_parts
 end
 
 -- Scalar evidence only. The stock reload may replace the root and character
@@ -719,7 +750,7 @@ function NativeApi:read_reload(control, hunter_id, submitted)
     if ticket.source.gender ~= submitted.gender or not self.slots.same(ticket.source.slots, submitted.slots) then
         return "pending", {reason="current_input_unmatched"}
     end
-    local part_match, parts = reload_parts(character, submitted.slots)
+    local part_match, parts, empty_parts = reload_parts(self, character, submitted.slots, submitted.gender)
     local rendered = self:rendered_appearance(character)
     local style = rendered and rendered:call("get_PhysiqueStyle")
     local expected_style = submitted.gender == "female" and 2 or 1
@@ -736,7 +767,7 @@ function NativeApi:read_reload(control, hunter_id, submitted)
         or address(owner.info:get_field("<Character>k__BackingField")) ~= address(character)
         or address(character:call("get_GameObject")) ~= address(root)
         or not self:manual_ready(control) then return "pending", {reason="readback_changed"} end
-    local evidence = { parts=parts, rendered_physique_style=style, face=face,
+    local evidence = { parts=parts, empty_parts=empty_parts, rendered_physique_style=style, face=face,
         character_changed=address(character) ~= submitted.character_key, root_changed=address(root) ~= submitted.root_key }
     if part_match == false or style and style ~= expected_style or face == "pending" then
         evidence.reason = "render_pending"

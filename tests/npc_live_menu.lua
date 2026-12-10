@@ -24,26 +24,25 @@ Vector2f={new=function(x,y) return {x=x,y=y} end}
 local orange, white = 0xff46a2ff, 0xffffffff
 local function fixture(Menu, language, receipt)
     local printed, tips, last, hover, reports, styles = {}, {}, nil, nil, 0, {}
-    local color, id
-    local list={add_text=function(_,position,paint,value)
-        if position.x == 0 then
-            styles[value]={color=paint, id=id, passes=1}
-            printed[#printed+1],last=value,value
-        else
-            assert(position.x == 1 and (paint & 0xffffff) == (styles[value].color & 0xffffff))
-            styles[value].passes=styles[value].passes+1
-        end
-    end}
+    local color, overlay
     local imgui={same_line=function() end,tree_pop=function() end,
         calc_text_size=function(value) return {x=#value,y=16} end,
-        get_cursor_screen_pos=function() return {x=0,y=0} end,
-        get_window_draw_list=function() return list end,
-        invisible_button=function(key) id=key end,
+        get_cursor_pos=function() return {x=14,y=20} end,
+        set_cursor_pos=function(position)
+            assert(position.x == 15 and position.y == 20)
+            overlay = true
+        end,
         push_style_color=function(index,paint) assert(index==0); color=paint end,
         pop_style_color=function(count) assert(count==1); color=nil end,
         text=function(value)
-            printed[#printed+1],last=value,value
-            styles[value]={color=color, passes=1}
+            if overlay then
+                assert(last==value and color == ((styles[value].color & 0xffffff) | 0xc0000000))
+                styles[value].passes=styles[value].passes+1
+                overlay=false
+            else
+                printed[#printed+1],last=value,value
+                styles[value]={color=color, passes=1}
+            end
         end,
         is_item_hovered=function() return last == hover end,
         set_tooltip=function(value) tips[#tips+1]=value end,
@@ -218,7 +217,7 @@ do
         local _,_,_,styles=draw()
         local shown
         for _,item in pairs(styles) do
-            if item.id=="##WMPFeedback" then
+            if item.passes==2 then
                 assert(item.color==orange and item.passes==2)
                 shown=true
             end
@@ -228,6 +227,38 @@ do
     now=3
     draw()
     assert(not menu.message,"temporary feedback must clear after three seconds")
+end
+
+do
+    local Text=require("WildsMakeoverProject.UI.Text")
+    local x, row_y, previous_y, baseline, previous_baseline = 42, 20, 20, 6, 6
+    local lines, next_height = {}, 24
+    local ui = {
+        get_cursor_pos=function() return {x=x,y=row_y} end,
+        set_cursor_pos=function(pos) x,row_y=pos.x,pos.y end,
+        same_line=function() x,row_y,baseline=72,previous_y,previous_baseline end,
+        text=function(value)
+            lines[#lines+1]={x=x,y=row_y+baseline,value=value}
+            previous_y,previous_baseline,row_y,baseline=row_y,baseline,row_y+next_height,0
+        end,
+    }
+    ui.text("status next to a framed control")
+    Text.feedback(ui,"saved",true)
+    assert(#lines==3 and lines[1].y==26 and lines[2].y==26 and lines[3].y==26,
+        "bold text must inherit the current ImGui baseline on both passes")
+    assert(lines[3].x==lines[2].x+1 and row_y==44,"bold text must keep the row height")
+    Text.bold(ui,"heading")
+    assert(lines[4].y==44 and lines[5].y==44 and row_y==68,"plain rows must not receive a fixed vertical offset")
+    ui.item_size=function(origin, far, padding)
+        assert(origin.x==far.x and origin.y==far.y and padding==5)
+        previous_y,previous_baseline=row_y,padding
+    end
+    Text.bold(ui,"filter heading before checkbox",nil,5)
+    assert(lines[6].y==73 and lines[7].y==73 and row_y==92,
+        "a filter heading should align even when the framed control comes after it")
+    ui.set_cursor_pos=nil
+    Text.bold(ui,"portable text")
+    assert(#lines==8 and lines[8].y==92,"unsupported text layout must render normally")
 end
 
 do

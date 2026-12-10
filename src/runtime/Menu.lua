@@ -202,7 +202,7 @@ function Menu:feedback(imgui, t, inline)
     end
     local message = t[self.message] or self.message
     if not inline and self.error then message = message .. " · " .. one_line(self.error) end
-    Text.feedback(imgui, message, "##WMPFeedback", inline)
+    Text.feedback(imgui, message, inline)
     if inline and self.error and can_show_tooltip(imgui) then imgui.set_tooltip(one_line(self.error)) end
 end
 
@@ -897,7 +897,7 @@ function Menu:settings(imgui, main, t, language)
             and not (main.assembly and main.assembly.saved_outfits_deferred) then
             feedback = t.source_waiting
         end
-        if feedback then Text.wrap(imgui, feedback, Text.feedback_color, true, nil, "##WMPOutfitSourceFeedback") end
+        if feedback then Text.wrap(imgui, feedback, Text.feedback_color, true, nil, true) end
     end
     if self.replacement then
         self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end,

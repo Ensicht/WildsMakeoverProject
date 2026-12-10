@@ -200,8 +200,7 @@ local function draw_table(imgui,config,view,actions,t,group,rows)
     if imgui.end_disabled then imgui.end_disabled() end
     local transfer=menu.transfers[group]
     if transfer then
-        Text.feedback(imgui, transfer.ok and t.batch_saved or t.batch_failed .. ": " .. tostring(transfer.reason or "unknown"),
-            "##WMPPoolMoveFeedback_" .. group)
+        Text.feedback(imgui, transfer.ok and t.batch_saved or t.batch_failed .. ": " .. tostring(transfer.reason or "unknown"))
     end
 end
 
@@ -244,12 +243,12 @@ local function draw_group(imgui,config,view,actions,t,group)
         if menu.invalid[group] then
             local error_text = menu.invalid[group]=="total" and t.bad_total
                 or (menu.invalid[group]=="save" and t.save_failed or t.bad_chance)
-            Text.feedback(imgui, error_text, "##WMPPoolChanceError_" .. group)
+            Text.feedback(imgui, error_text)
         end
         if menu.drafts[group] or menu.invalid[group] then
-            Text.feedback(imgui, string.format(t.not_saved,config[key]), "##WMPPoolChanceFeedback_" .. group)
+            Text.feedback(imgui, string.format(t.not_saved,config[key]))
         elseif menu.saved[group] then
-            Text.feedback(imgui, string.format(t.saved,menu.saved[group]), "##WMPPoolChanceFeedback_" .. group)
+            Text.feedback(imgui, string.format(t.saved,menu.saved[group]))
         end
         if not config[option.key] and (view.rule_counts[group] or 0)>0 then wrap(imgui,t.paused) end
     end
