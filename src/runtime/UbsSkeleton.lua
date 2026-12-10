@@ -25,7 +25,7 @@ function Module.matches(path, expected)
 end
 
 function Module.new(env)
-    local resources = {}
+    local resources, authored_derivatives = {}, {}
     local holder_type, resource_cell
 
     local function resolve_resource_layout()
@@ -91,11 +91,38 @@ function Module.new(env)
         return holder:call("get_ResourcePath")
     end
 
+    local function keep_stock_skeleton(actor, component)
+        local api = env.WildsMakeoverProject
+        if not result.owns_wyverian_rig or not api or not api.owns_npc_outfit
+            or not actor.go or not actor.root or not actor.cs or not component
+            or actor.cs:get_address() ~= component:get_address() then return false end
+        local owned, binding = result.owns_wyverian_rig(actor.go, actor.name)
+        if not owned or not binding or not binding.stock_body or not api.owns_npc_outfit(actor.go, binding.stock_body) then
+            return false
+        end
+        local chest = actor.root:call("getPartsObject", 3471977595)
+        -- 仅保留本次按装备槽确认的胸甲及其私有骨架。外观作者可以改对象名。
+        if not binding.stock_chest or not chest or chest:get_address() ~= binding.stock_chest then return false end
+        local known = resources[normalized(binding.desired)]
+        return known and known.holder and resolve_resource_layout() and current_resource(component) == known.address
+    end
+
     local selected = SelectedOutfit.new(env, function(...)
         if result.outfit_profile_changed then result.outfit_profile_changed(...) end
-    end)
+    end, keep_stock_skeleton)
     result.outfit_profile = selected.get
     result.outfit_profile_observed = selected.available
+    result.refresh_outfit = selected.refresh
+    result.outfit_refresh_ready = selected.refresh_ready
+
+    function result.native_outfit_readback(root, chest, skeleton)
+        local expected = selected.native_outfit_source(root, chest, skeleton)
+        if not expected then return end
+        local derived = resolve_resource_layout() and authored_derivatives[current_resource(skeleton)]
+        if derived and Module.matches(derived.source, expected) then return derived.path, true end
+        local actual = result.skeleton_path(skeleton)
+        if Module.matches(actual, expected) then return actual, false end
+    end
 
     local checked, sees_cbs
     local rig_paths, paused_rigs = {}, {}
@@ -124,13 +151,14 @@ function Module.new(env)
         if owned then return actor, binding end
     end
 
-    function result.record_wyverian_skeleton(entry, body, original, desired)
-        -- 记录随现有角色登记释放。只有已提交的、从作者骨架派生的私有路径需要保留。
+    function result.record_wyverian_skeleton(entry, body, original, desired, stock_body, chest)
+        -- 记录随现有角色登记释放。已提交的 WMP 私有骨架可在同一套装的作者更新中保留。
         local is_private = type(desired) == "string" and normalized(desired):match("^wmpskeleton/wmp_")
         local is_author = type(original) == "string"
             and (normalized(original):match("^bonesystem/") or normalized(original):match("^unibonesystem/"))
-        entry.ubs_private_skeleton = is_private and is_author and type(body) == "string"
-            and {body = body, original = original, desired = desired} or nil
+        local stock_chest = stock_body and chest and chest:get_address()
+        entry.ubs_private_skeleton = is_private and (is_author or stock_body) and type(body) == "string"
+            and {body=body, original=original, desired=desired, stock_body=stock_body, stock_chest=stock_chest} or nil
     end
 
     local function keep_private_skeleton(actor, binding)
@@ -174,7 +202,7 @@ function Module.new(env)
         if not result.owns_wyverian_rig or not env.re.on_application_entry then return end
         local ok, actor, binding = pcall(owned_skeleton_actor)
         if ok and actor then
-            if binding then pcall(keep_private_skeleton, actor, binding) end
+            if binding and not binding.stock_body then pcall(keep_private_skeleton, actor, binding) end
             -- Keep UBS's generic rig setter off this controller for the
             -- current update. Its skeleton, hiding and expression work continues.
             local rig = rawget(actor, "rr")
@@ -361,6 +389,8 @@ function Module.new(env)
             return false, "wmp_skeleton_readback_mismatch"
         end
         skeleton:call("applyCustomJoint")
+        -- 派生资源只有从实际已挂载的作者资源提交成功后才记录来源。
+        if not fallback then authored_derivatives[resource.address] = {path=resource.path, source=original} end
         stats.repaired = stats.repaired + 1
         return true, "wmp_special_skeleton_applied"
     end
@@ -379,24 +409,80 @@ function Module.new(env)
         return {object=object, holder=holder, path=path}
     end
 
+    local function native_empty_rig(rig)
+        local ok, empty = pcall(function()
+            return rig:call("get_RetargetRigAsset") == nil and rig:call("get_SkeletonAsset") == nil
+                and rig:call("get_IkCalcType") == 0 and rig:call("get_LegJointCount") == 0
+        end)
+        return ok and empty
+    end
+
+    local function original_skeleton_matches(skeleton, source)
+        local holder = skeleton:call("get_SkeletonResourceHandle")
+        if not holder then return false end
+        if resolve_resource_layout() then
+            local expected = holder_resource(source.bone.holder)
+            if expected and holder_resource(holder) == expected then return true end
+        end
+        return Module.matches(holder:call("get_ResourcePath"), source.path)
+    end
+
+    local function original_rig_matches(rig, source)
+        if not rig then return true end
+        if source.rig_empty then return native_empty_rig(rig) end
+        local holder = source.rig and rig:call("get_RetargetRigAsset")
+        return holder and Module.matches(holder:call("get_ResourcePath"), source.rig.path)
+    end
+
     -- 整套装备骨架由 UBS 安装；此处只核对已挂骨架，或接手 WMP 的私有派生资源。
     function result.initialize_skeleton(services)
-        function result.capture_original(root, motion, skeleton)
+        function result.capture_original(root, motion, skeleton, first_mount)
             local actor = selected.original(root)
-            if not actor or not original_path(actor.own_skel)
-                or not tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d")
-                or actor.cs:get_address() ~= skeleton:get_address() then
+            local component = services.get_component(root, "via.motion.RetargetRig")
+            local rig_id = component and component:get_address()
+            local bone_path, rig_path, region, pose_rate
+            if actor and original_path(actor.own_skel)
+                and tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d")
+                and actor.cs and actor.cs:get_address() == skeleton:get_address() then
+                local actor_rig = actor.rr or paused_rigs[actor]
+                if rig_id ~= (actor_rig and actor_rig:get_address()) then return nil, "native_rig_component_pending" end
+                bone_path, rig_path, region = actor.own_skel, actor.own_rig, actor.region
+                pose_rate = actor.pose and actor.pose[2]
+            elseif first_mount then
+                local live_motion = services.get_component(root, "via.motion.Motion")
+                local live_bone = services.get_component(root, "via.motion.CustomSkeleton")
+                if not tostring(root:call("get_Name")):match("^NPC%d%d%d_%d%d_%d%d%d")
+                    or not live_motion or live_motion:get_address() ~= motion:get_address()
+                    or not live_bone or live_bone:get_address() ~= skeleton:get_address() then
+                    return nil, "restore_baseline_unavailable"
+                end
+                -- 场景重建后的首次挂骨可能先于 UBS 登记。只此时读取同根的原版骨架。
+                bone_path = result.skeleton_path(live_bone)
+                if not normalized(bone_path):gsub("^natives/stm/", ""):match("^art/model/character/.+%.fbxskel$") then
+                    return nil, "restore_baseline_unavailable"
+                end
+                local holder = component and component:call("get_RetargetRigAsset")
+                rig_path = holder and holder:call("get_ResourcePath")
+                if holder and not normalized(rig_path):gsub("^natives/stm/", ""):match("^motion/.+%.retargetrig%.?%d*$") then
+                    return nil, "restore_rig_baseline_unavailable"
+                end
+                region = services.get_component(root, "app.CharacterEditRegion")
+            else
                 return nil, "restore_baseline_unavailable"
             end
-            if actor.rr and not original_path(actor.own_rig) then return nil, "restore_rig_baseline_unavailable" end
-            local resource = original_resource("Skeleton", actor.own_skel)
+            -- 原版 NPC 可以有 RetargetRig 组件但不分配资源。
+            local empty = component and not rig_path and native_empty_rig(component)
+            if component and not empty and not original_path(rig_path) then
+                return nil, "restore_rig_baseline_unavailable"
+            end
+            local resource = original_resource("Skeleton", bone_path)
             if not resource then return nil, "native_bone_resource_pending" end
-            local rig = actor.rr and original_resource("RetargetRig", actor.own_rig)
-            if actor.rr and not rig then return nil, "native_rig_resource_pending" end
-            local layer = actor.region and actor.region:get_field("_SequentialPoseBlendLayer")
+            local rig = component and not empty and original_resource("RetargetRig", rig_path) or nil
+            if component and not rig and not empty then return nil, "native_rig_resource_pending" end
+            local layer = region and region:get_field("_SequentialPoseBlendLayer")
             return {root=root:get_address(), motion=motion:get_address(), skeleton=skeleton:get_address(),
-                rig_id=actor.rr and actor.rr:get_address(), bone=resource, path=resource.path, rig=rig,
-                pose_rate=actor.pose and actor.pose[2] or layer and layer:call("get_BlendRate")}
+                rig_id=rig_id, bone=resource, path=resource.path, rig=rig, rig_empty=empty or nil,
+                pose_rate=pose_rate or layer and layer:call("get_BlendRate")}
         end
 
         function result.prepare_stock(root, motion, skeleton, source, entry, body)
@@ -406,11 +492,14 @@ function Module.new(env)
             if (rig and rig:get_address() or nil) ~= source.rig_id then
                 return "failed", "native_rig_components_changed"
             end
-            if rig and not source.rig then return "failed", "restore_rig_baseline_unavailable" end
+            if rig and not source.rig and not source.rig_empty then return "failed", "restore_rig_baseline_unavailable" end
+            if source.rig_empty and not original_rig_matches(rig, source) then
+                return "failed", "native_rig_readback_mismatch"
+            end
             local region = services.get_component(root, "app.CharacterEditRegion")
             local layer = region and region:get_field("_SequentialPoseBlendLayer")
             if not entry.stock_prepared then
-                if rig then
+                if rig and source.rig then
                     source.rig.holder:add_ref()
                     rig:call("set_RetargetRigAsset", source.rig.holder)
                 end
@@ -419,10 +508,7 @@ function Module.new(env)
                 if not cleared then return "failed", reason end
                 entry.stock_prepared = true
             end
-            local holder = rig and rig:call("get_RetargetRigAsset")
-            if rig and (not holder or not Module.matches(holder:call("get_ResourcePath"), source.rig.path)) then
-                return "failed", "native_rig_readback_mismatch"
-            end
+            if not original_rig_matches(rig, source) then return "failed", "native_rig_readback_mismatch" end
             if layer and source.pose_rate ~= nil and layer:call("get_BlendRate") ~= source.pose_rate then
                 return "failed", "native_pose_readback_mismatch"
             end
@@ -430,40 +516,43 @@ function Module.new(env)
             return "ready", "native_motion_ready"
         end
 
-        function result.restore_original(root, motion, skeleton, source, task)
+        function result.restore_original(root, motion, skeleton, source, task, original_input_current)
             if root:get_address() ~= source.root or motion:get_address() ~= source.motion
                 or skeleton:get_address() ~= source.skeleton then return "failed", "bone_components_changed" end
             local rig = services.get_component(root, "via.motion.RetargetRig")
             if (rig and rig:get_address()) ~= source.rig_id then return "failed", "rig_component_changed" end
+            if rig and not source.rig and not source.rig_empty then return "failed", "restore_rig_baseline_unavailable" end
+            if source.rig_empty and not original_rig_matches(rig, source) then
+                return "failed", "native_rig_readback_mismatch"
+            end
             if not task.backend_restore_epoch then
                 local epoch = motion:call("get_SkeletonConstructCount")
                 if type(epoch) ~= "number" then return "failed", "native_bone_epoch_unavailable" end
-                if not Module.matches(result.skeleton_path(skeleton), source.path) then
+                if not original_skeleton_matches(skeleton, source) then
                     source.bone.holder:add_ref()
                     skeleton:call("set_SkeletonResourceHandle", source.bone.holder)
                 end
-                if rig then
+                if rig and source.rig then
                     source.rig.holder:add_ref()
                     rig:call("set_RetargetRigAsset", source.rig.holder)
                 end
                 local region = services.get_component(root, "app.CharacterEditRegion")
                 local layer = region and region:get_field("_SequentialPoseBlendLayer")
                 if layer and source.pose_rate ~= nil then layer:call("set_BlendRate", source.pose_rate) end
-                local cleared, reason = selected.restored(root, source)
+                local cleared, reason = selected.restored(root, source, nil, original_input_current)
                 if not cleared then return "failed", reason end
                 task.backend_restore_epoch = epoch
                 skeleton:call("applyCustomJoint")
                 return "pending", "waiting_for_native_joint_construction"
             end
-            if not Module.matches(result.skeleton_path(skeleton), source.path) then return "failed", "native_bone_readback_mismatch" end
-            local holder = rig and rig:call("get_RetargetRigAsset")
-            if rig and (not holder or not Module.matches(holder:call("get_ResourcePath"), source.rig.path)) then
-                return "failed", "native_rig_readback_mismatch"
-            end
-            if motion:call("get_JointsConstructed") ~= true
-                or motion:call("get_SkeletonConstructCount") == task.backend_restore_epoch then
+            local epoch = motion:call("get_SkeletonConstructCount")
+            if type(epoch) ~= "number" or epoch == task.backend_restore_epoch
+                or motion:call("get_JointsConstructed") ~= true then
                 return "pending", "waiting_for_native_joint_construction"
             end
+            -- 读取原生挂载结果前等待新一代关节就绪，避免把重建中的旧骨架当作失败。
+            if not original_skeleton_matches(skeleton, source) then return "failed", "native_bone_readback_mismatch" end
+            if not original_rig_matches(rig, source) then return "failed", "native_rig_readback_mismatch" end
             local region = services.get_component(root, "app.CharacterEditRegion")
             local layer = region and region:get_field("_SequentialPoseBlendLayer")
             if layer and source.pose_rate ~= nil and layer:call("get_BlendRate") ~= source.pose_rate then

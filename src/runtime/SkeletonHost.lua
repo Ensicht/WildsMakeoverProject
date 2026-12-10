@@ -317,6 +317,7 @@ function SkeletonHost.new(private, storage, rebuild_protocol, disabled_npcs)
 
     function host.npc_reload(request) return npc_reload("npc_reload", request) end
     function host.npc_reload_status(request) return npc_reload("npc_reload_status", request) end
+    function host.npc_reload_cancel(request) return npc_reload("npc_reload_cancel", request) end
 
     function host.compatibility(settings)
         local apply = rawget(private, "WMPConfigureCompatibility")

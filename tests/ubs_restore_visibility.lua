@@ -109,4 +109,86 @@ replaced.actor.name="Player"
 assert(wrapped(replaced.actor)==3,"unmanaged player hiding changed")
 replaced.observer.close()
 assert(watchdog(replaced)~=wrapped,"watchdog adapter survived close")
-print("PASS UBS late hide inverse on current head/hair, retired mesh exclusion and write readback")
+do
+    local root, other_root, old, current = object(),object(),object(),object()
+    local loaded=current
+    function current:call(method) assert(method=="get_Name"); return "ch03_035_0012" end
+    function old:call(method) assert(method=="get_Name"); return "ch03_057_0012" end
+    local region={call=function(_,method,hash)
+        assert(method=="getPartsObject" and hash==3471977595)
+        return loaded
+    end}
+    local npc={go=root,root=region,nid=1,ngen=1,applied="old-config",worn="old",
+        outfit="old",cs=object(),bind={},tasks={},doStart_pending=true,feet_j={},feet_vec={},dirty=false}
+    local other={go=other_root,root=region,nid=2,ngen=1,applied="keep",worn="keep",outfit="keep"}
+    local rows={[root.id]={id=1,generation=1},[other_root.id]={id=2,generation=1}}
+    local native={config_names=function() end,part_bones=function() end}
+    local observer=Selected.new({debug=debug},function() end)
+    native.scan=function() observer.scan(rows,native) end
+    local author=assert(load([[
+        local function set_feet(a, value) a.feet=value end
+        local function clear_bind(a) a.bind=nil end
+        local function worn_key(a) return a.outfit end
+        local function update_actor(a)
+            if a.applied and a.worn then return end
+            clear_bind(a); set_feet(a,nil)
+            a.worn=worn_key(a); a.applied="config:" .. a.worn; a.dirty=false
+            a.src={kind="cbs",skel="BoneSystem/" .. a.worn .. ".fbxskel"}
+        end
+        return function(a) native.scan(); update_actor(a) end
+    ]],"@UnifiedBonesystem.lua","t",setmetatable({native=native},{__index=_G})))()
+    author(npc); author(other)
+    assert(observer.refresh(root,current)=="unchanged" and npc.applied=="old-config")
+    npc.outfit="new"
+    author(npc)
+    assert(npc.applied=="old-config","author fixture was not settled")
+    assert(observer.refresh(root,old)=="pending" and npc.applied=="old-config",
+        "stale source component reset the author")
+    assert(observer.refresh(root,current)=="queued")
+    assert(npc.dirty and not npc.applied and not npc.bind and not npc.tasks
+        and not npc.doStart_pending and not npc.feet_j and not npc.feet_vec)
+    assert(other.applied=="keep","refresh affected another actor")
+    assert(not observer.refresh_ready(root,current))
+    author(npc)
+    assert(observer.refresh_ready(root,current) and not observer.refresh_ready(root,old))
+    assert(npc.applied=="config:new" and observer.refresh(root,current)=="unchanged")
+    assert(observer.native_outfit_source(root,current,npc.cs)=="BoneSystem/new.fbxskel")
+    assert(not observer.native_outfit_source(root,old,npc.cs),"stale chest was treated as author's live source")
+    assert(not observer.native_outfit_source(root,current,object()),"unrelated skeleton was accepted")
+    npc.outfit="another"
+    assert(not observer.native_outfit_source(root,current,npc.cs),"stale author's configuration was accepted")
+    npc.outfit="new"
+
+    local correct_input, checks=true,0
+    local function is_original()
+        checks=checks+1
+        return correct_input
+    end
+    local function defer_rebuild()
+        npc.applied,npc.dirty=nil,true
+        author(npc)
+    end
+    assert(observer.restored(root,{path="Art/Native.fbxskel"},nil,is_original))
+    author(npc)
+    assert(checks==0,"settled native actor checked the game input on an ordinary author update")
+    defer_rebuild()
+    assert(checks==1 and npc.applied=="wmp-native","author selected the retired outfit from the old chest")
+    correct_input=false
+    defer_rebuild()
+    assert(npc.applied=="config:new","guard outlived its verified original controller input")
+
+    correct_input=true
+    assert(observer.restored(root,{path="Art/Native.fbxskel"},nil,is_original))
+    loaded=old; npc.outfit="another"
+    defer_rebuild()
+    assert(npc.applied=="config:another","guard suppressed a different genuine outfit")
+    assert(other.applied=="keep")
+
+    loaded=current; npc.outfit="new"
+    assert(observer.restored(root,{path="Art/Native.fbxskel"},nil,is_original))
+    assert(observer.refresh(root,current)=="queued","explicit re-enable of the same outfit was suppressed")
+    author(npc)
+    assert(npc.applied=="config:new")
+end
+
+print("PASS UBS late hide inverse, verified actor refresh, and retired outfit restore protection")

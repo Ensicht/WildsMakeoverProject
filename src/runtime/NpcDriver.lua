@@ -311,6 +311,7 @@ function Driver:prepare(event, owner, incoming, accessor)
     if explicit and not explicit.consumed and event == "reselect" and info.life_key == explicit.info.life_key then return nil end
     if explicit and not explicit.consumed and event == "recreate" and info.key == explicit.info.key
         and info.life_key == explicit.info.life_key and info.actor_key == explicit.info.actor_key then
+        if explicit.generation ~= generation or explicit.is_current and not explicit.is_current() then return nil end
         if explicit.rebound and not self.native:same(info.source, explicit.info.source)
             and not self.native:same(info.source, explicit.replacement) then return nil end
         info.source_uri, info.source_gender = explicit.info.source_uri, explicit.info.source_gender
@@ -379,7 +380,7 @@ function Driver:prepare(event, owner, incoming, accessor)
                 asset, reason = self.native:reload_source_uri(info)
                 if not asset then return nil,reason end
             end
-            local original, uri = assembly:live_source(asset)
+            local original, uri = assembly:live_source(asset, info.family, self.native.reader)
             if not original then return nil, uri end
             source, info.source_uri = original, uri
             info.source_gender = source:get_field("_Gender")
@@ -484,6 +485,7 @@ function Driver:prepare(event, owner, incoming, accessor)
             size_plan = size_plan, human_size = self.native.size,
             face_native = self.native.appearance_source and self.native or nil,
             face_target_id = Identity.rule_id(info.npc_id),
+            native_head_hidden = entry.hide_native_face and entry.hide_native_hair,
             live_reload = live or nil,
             small_wyverian = info.family == "wyverian_small" })
     if not built then
@@ -726,9 +728,15 @@ end
 
 -- Construct before asking the game to destroy any model. The normal input hook
 -- consumes this transaction when the entity schedules its visual controller.
-function Driver:reload(id, prepared)
+function Driver:reload(id, prepared, still_queued)
+    if self.explicit_reload then return false, nil, "npc_busy" end
+    local generation = self.generation
+    local function is_current()
+        return self.generation == generation and (not still_queued or still_queued())
+    end
     local target, reason = self.native:reload_target(id)
     if not target then return false, nil, reason end
+    if not is_current() then return false, nil, "reload_owner_changed" end
     if prepared and (self.api.identity(target.owner) ~= prepared.owner or target.actor ~= prepared.actor
         or self.api.identity(target.source) ~= prepared.input or self.live_reload:owns(id)) then
         return false, nil, "reload_owner_changed"
@@ -738,6 +746,10 @@ function Driver:reload(id, prepared)
     -- Appearance factories return native temporaries before Lua can retain
     -- them. Keep deferred releases suspended through the complete prebuild.
     local tx, why, unchanged = frame(function() return self:prepare("recreate",target.owner,target.source) end)
+    if not is_current() then
+        if tx then self:finish(tx, false) end
+        return false, nil, "reload_owner_changed"
+    end
     if not tx and why == "native_unmodified" then
         return true, {owner=unchanged.key, actor=unchanged.actor_key,
             input=self.api.identity(unchanged.source), unchanged=true,
@@ -745,16 +757,21 @@ function Driver:reload(id, prepared)
     end
     if not tx then return false, nil, why or "reload_input_unavailable" end
     if prepared and not tx.rebound then
-        if not tx.entry then return false, nil, "reload_owner_changed" end
+        if not tx.entry then
+            self:finish(tx, false)
+            return false, nil, "reload_owner_changed"
+        end
         self:finish(tx, true)
         if not tx.accepted then return false, nil, "reload_owner_changed" end
         return true, {owner=tx.info.key, actor=tx.info.actor_key, input=self.api.identity(tx.replacement),
-            outfit=tx.entry.outfit}
+            outfit=tx.entry.outfit, passive=true}
     end
+    tx.is_current = is_current
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
-        tx.previous and tx.previous.replacement,function() return tx.accepted == true end)
-    self.explicit_reload = nil
+        tx.previous and tx.previous.replacement,function() return tx.accepted == true end,is_current)
+    if self.explicit_reload == tx then self.explicit_reload = nil end
+    tx.is_current = nil
     if not tx.finished then self:finish(tx,false) end
     if not called or tx.accepted ~= true then
         return false, nil, not called and tostring(failure) or "reload_not_accepted"

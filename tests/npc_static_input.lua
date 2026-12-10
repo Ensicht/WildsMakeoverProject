@@ -29,6 +29,8 @@ function Object:call(name)
     if name == "get_Path" then return self.path end
     if name == "get_Appearance" then return self.fields._Appearance end
     if name == "get_PhysiqueStyle" then return 2 end
+    if name == "get_Species" then return self.species end
+    if name == "get_SkeletonType" then return self.skeleton end
     error("unexpected call " .. name)
 end
 function Object:get_size() return self.length end
@@ -85,10 +87,12 @@ local alma_source = prefix .. "Main/" .. alma .. "/Data/" .. alma .. "_00_Visual
 local alma_path = prefix .. "WMPStatic/Private/" .. alma .. "/1768eaa571de2580_VisualSetting.user.3"
 local slots = {{35,1},{35,1},{35,1},{35,1},{35,1}}
 local function key(path) return path:lower():gsub("^natives/stm/", ""):gsub("%.3$", "") end
-local function publication(npc, path, source, reason, with_face)
+local function publication(npc, path, source, reason, with_face, options)
+    options = options or {}
     local generation = with_face and string.rep("f",32)
     local equipment = prefix .. "WMPStatic/Private/" .. npc .. "/1768eaa571de2580"
         .. (with_face and ("_" .. generation) or "") .. "_Equip.user.3"
+    if options.stem then equipment = equipment:gsub("1768eaa571de2580", options.stem) end
     local plan = {asset=path, source_visual=source, npc=npc, canonical=npc,
         outfit="ch03_035_0012", gender=1, slots=slots, hunter_face_required=with_face or nil}
     local material = {asset=path, source_visual=source, npc=npc, canonical=npc,
@@ -96,18 +100,21 @@ local function publication(npc, path, source, reason, with_face)
         equipment_sha256="gear",visual_sha256="visual"}
     local record = {asset=path,private_equipment=equipment,visual_sha256="visual",equipment_sha256="gear",
         status=reason and "blocked" or "leased",reason=reason}
-    if source then
+    if source and not options.generic_shared then
         record.route,record.instance_visual,record.fixed_id,record.source_visual="owned_shared_catalog_relay",path,1,source
+    elseif options.composite then
+        record.route,record.instance_visual,record.fixed_id="owned_composite_parent_relay",options.composite,1
     end
     if reason and reason:find("lookup_already_observed",1,true) then
         record.status, record.reason, record.public_entrance_closed = "leased", nil, reason
     end
     if record.status == "leased" then
-        record.setup_visual = source and path or equipment:gsub("_Equip%.", "_input.")
+        record.setup_visual = options.setup_visual or options.composite or (source and path)
+            or equipment:gsub("_Equip%.", "_input.")
     end
     if with_face then
         material.face_generation, material.private_face = generation, equipment:gsub("Equip", "Face")
-        material.face_route, material.face_fixed_id, material.native_core = "process_private_face", 4, 1
+        material.face_route, material.face_fixed_id, material.native_core = "process_private_face", options.fixed_id or 4, 1
         record.face_generation, record.private_face = material.face_generation, material.private_face
         record.public_lookup_observation, record.face_publication = "query_observed", "private_verified_before_redirect"
         record.face_source, record.face_sha256 = "preset:17", string.rep("a",64)
@@ -120,7 +127,7 @@ local function assemble(specs, retained)
     local published = {schema="wmp.static-publication.v1",states={},published=0,plan_sha256="plan"}
     local resources, loads = {}, {}
     for _, spec in ipairs(specs) do
-        local choice, material, record = publication(table.unpack(spec))
+        local choice, material, record = publication(table.unpack(spec,1,6))
         plan.states[#plan.states+1],coverage.states[#coverage.states+1] = choice, material
         published.states[#published.states+1] = record
         coverage.materialized = coverage.materialized + 1
@@ -265,6 +272,59 @@ accept(ud,owner(alma),alma_original)
 equal(unobserved:report().verified_instances,1,"leased input reaches native setup")
 equal(unobserved:report().rebound_instances,1,"original input proves missed relay without access logging")
 print("PASS unobserved early lookup with leased private relay")
+
+-- The generic shared publisher emits the already actor-private VisualSetting
+-- as its setup resource. Unlike a catalog or composite relay, it has no fixed_id.
+-- These are the actor and asset stem present in PID 37520's leased payload.
+local shared_actor = "NPC111_50_023"
+local shared_stem = "5c51abf62cfa799d"
+local shared_source = prefix .. "Main/NPC101_00_002/Data/NPC101_00_002_VisualSetting.user.3"
+local shared_path = prefix .. "WMPStatic/Private/" .. shared_actor .. "/" .. shared_stem .. "_VisualSetting.user.3"
+local shared_options = {generic_shared=true, stem=shared_stem, fixed_id=-23}
+local shared_orig = visual(shared_actor,1,9,0)
+shared_orig.uri = shared_source
+local shared = assemble({{shared_actor,shared_path,shared_source,nil,true,shared_options},
+    {nata,nata_path,nil,nil,true}})
+local shared_driver, shared_service = driver(shared)
+shared_driver.native.reader.fixed_ids[shared_actor] = shared_options.fixed_id
+local shared_inspect = shared_driver.native.inspect
+shared_driver.native.inspect = function(self, event, who, incoming)
+    local info = shared_inspect(self,event,who,incoming)
+    info.state_native_id = who.native_id
+    return info
+end
+local unverified = owner(shared_actor)
+unverified.native_id = false
+equal(shared_driver:prepare("setup",unverified,shared_orig),nil,"shared public URI cannot identify the receiving actor")
+equal(accept(shared_driver,owner(shared_actor),shared_orig).entry.face_template,"preset:17",
+    "generic shared setup keeps the generated face")
+equal(shared:report().rebound_instances,1,"generic shared visual reaches native setup")
+equal(shared_driver.stats.built,0,"generic shared fixed outfit has no dynamic projection")
+equal(shared_service.draws,nil,"generic shared outfit uses the frozen choice")
+equal(shared:report().binding_rejections,nil,"generic shared receipt is valid")
+print("PASS leased generic shared visual may serve as setup without catalog relay metadata")
+
+local composite_asset = prefix .. "Main/" .. alma .. "/Data/" .. alma .. "_01_VisualSetting.user.3"
+local composite = assemble({{alma,composite_asset,nil,nil,false,{composite=alma_path}}})
+local composite_driver = driver(composite)
+local composite_orig = visual(alma,1,9,0)
+composite_orig.uri = composite_asset
+equal(accept(composite_driver,owner(alma),composite_orig).entry.face_template,nil,
+    "composite relay keeps the native face when no replacement is planned")
+equal(composite_driver.stats.built,0,"composite setup keeps the baked input")
+print("PASS composite relay using its leased visual preserves the native face")
+
+local invalid_shared = {generic_shared=true, stem=shared_stem, setup_visual=alma_path}
+local partial = assemble({{shared_actor,shared_path,shared_source,nil,false,invalid_shared},
+    {nata,nata_path,nil,nil,true}})
+local partial_driver, partial_service = driver(partial)
+equal(partial:report().binding_rejections[1].reason,"private_setup_visual_changed","wrong actor's setup path is rejected")
+equal(partial:report().publication.published,2,"native publication is retained for cleanup")
+equal(partial_driver:prepare("setup",owner(shared_actor),shared_orig),nil,"invalid state has no fallback")
+equal(accept(partial_driver,owner(nata),original).entry.static_input,true,"valid row survives the invalid setup")
+equal(partial_driver.stats.built,0,"partial binding uses no dynamic projection")
+equal(partial_service.draws,nil,"partial binding does not reroll affected roles")
+print("PASS invalid setup receipt is row-local and keeps other baked outfits")
 
 local conflict=assemble({{alma,alma_path,alma_source,"loose_file_conflict"}})
 local cd=driver(conflict)
@@ -420,6 +480,10 @@ local function live_fixture(assembly, npc, original, options)
     face_service.snapshot_face_source = function(_, donor) return object(donor.name, donor.fields) end
     face_service.face_on_female = function(_, _, donor) return object(donor.name, donor.fields) end
     local inspect = d.native.inspect
+    if options.family == "wyverian_small" then
+        d.native.reader.species, d.native.reader.skeletons = {HUMAN=0, RYUJIN=2}, {RYUJIN_NML=4, RYUJIN_SML=5}
+        d.native.reader.family = require("WildsMakeoverProject.NpcReader").family
+    end
     d.native.inspect = function(self, event, target, incoming, ...)
         if target == holder then
             local info = inspect(self, event, who, incoming, ...)
@@ -427,6 +491,7 @@ local function live_fixture(assembly, npc, original, options)
             return info
         end
         local info = inspect(self, event, target, incoming, ...)
+        info.family = options.family or info.family
         if options.scene_npc then info.context, info.accept_field = true, "_VisualSetting" end
         return info
     end
@@ -810,6 +875,39 @@ do
 end
 print("PASS private baseline assignment/cancellation cycles, old-contract rejection and Lua cache reset")
 
+do
+    local npc = "NPC221_01_056"
+    local source_uri = prefix .. "Lobby/" .. npc .. "/Data/" .. npc .. "_VisualSetting.user.3"
+    local native, baseline = visual(npc,-1,20,0), visual(npc,-1,20,0)
+    native.uri, native.species, native.skeleton = source_uri, 2, 5
+    baseline.uri = "GameDesign/NPC/Character/WMPBaseline/1084-134412531163653599/VisualSetting_9710.user"
+    baseline.species, baseline.skeleton = 2, 5
+    local assembly = assemble({{npc,source_uri}})
+    local cycle = live_fixture(assembly,npc,native,{
+        baseline_source=baseline,baseline_path=baseline.uri,family="wyverian_small",
+    })
+    cycle.who.current = native
+    local select = cycle.service.select
+    local selected = true
+    cycle.service.select = function(service)
+        if not selected then return nil,"random_disabled",7 end
+        return select(service)
+    end
+    for _, value in ipairs({true,false,true,false}) do
+        selected = value
+        local row = request_live(cycle,{outfits={[npc]=true}})
+        equal(row.status,"accepted",row.reason or "small Wyverian controller accepted the new input")
+        cycle.advance(); cycle.reload:work()
+        equal(cycle.reload.rows[npc].status,"applied","small Wyverian hot reload completes")
+        equal(cycle.who.current:get_field("_Gender"),selected and 1 or -1,"current input preserves intended gender")
+        equal(chest_id(cycle.who.current),selected and 99 or 20,"current input preserves intended outfit")
+        if not selected then equal(cycle.who.current,baseline,"random off restores the original small Wyverian USER") end
+    end
+    equal(baseline:get_field("_Gender"),-1,"original source is never assigned the replacement gender")
+    equal(cycle.requests(),4,"every accepted small Wyverian change submits exactly once")
+end
+print("PASS small Wyverian native unset gender survives repeated female outfit / random-off reloads")
+
 -- A new main VM has no projection ownership, while the actor may still hold
 -- the previous VM's URI-less output. Resolve its actual ParamHolder form.
 do
@@ -961,3 +1059,43 @@ end
 assert(second_ticket:release())
 equal(shared_prefab.refs,0,"both shared prefab leases are released")
 print("PASS concurrent projections retain a shared read-only face Prefab with private appearance inputs")
+
+local function verify_expression_projection(npc, gender, face_path, hide_face, hide_hair, keep_native)
+    local d=driver({mode="dynamic"})
+    d.outfit_policy={visibility=function() return hide_face,hide_hair end}
+    local source=visual(npc,gender,5,0)
+    local original_head=source.fields._ModelData.fields._FaceInfo
+    original_head.fields._Prefab.path=face_path and "GameDesign/NPC/_Prefab/Model/HumanFace/"..face_path..".pfb"
+    local appearance=object("app.user_data.CharacterEditAppearance",{
+        _Appearance=object("app.characteredit.protagonist.cXXAppearance")})
+    source.fields._CharacterEditAppearance=appearance
+    local selected=object("app.user_data.CharacterEditAppearance",{
+        _Appearance=object("app.characteredit.protagonist.cXXAppearance")})
+    local choices=0
+    d.native.face_appearance=function()
+        choices=choices+1
+        return selected,"preset:17"
+    end
+    d.native.replacement_hunter_face=function(self)
+        choices=choices+1
+        local prefab,path=self:hunter_face_prefab()
+        return selected,"preset:17",prefab,path
+    end
+    local tx=accept(d,owner(npc),source)
+    local result=tx.replacement.fields
+    equal(chest_id(tx.replacement),99,"the outfit must still change")
+    equal(result._ModelData.fields._FaceInfo==original_head,keep_native,"preserve native face prefab by action capability")
+    equal(result._CharacterEditAppearance==appearance,keep_native,"preserve both references of an active native source")
+    equal(choices,keep_native and 0 or 1,"only an eligible face selection is read")
+end
+
+local one, two = "NPC202_01_018", "NPC202_01_017"
+verify_expression_projection(one,1,"ch00_515_0000",true,true,true)
+verify_expression_projection(two,1,"ch00_515_0000",true,true,true)
+verify_expression_projection(one,1,"ch00_900_0001",true,true,false)
+verify_expression_projection(two,1,"ch00_500_0006",true,true,true)
+verify_expression_projection(one,1,"ch00_515_0000",false,true,false)
+verify_expression_projection(two,1,"ch00_500_0006",true,false,false)
+verify_expression_projection(two,1,nil,true,true,false)
+verify_expression_projection(one,0,"ch00_515_0000",true,true,false)
+print("PASS hot reload preserves hidden native facial actions by actual source prefab and ordinary face choices")

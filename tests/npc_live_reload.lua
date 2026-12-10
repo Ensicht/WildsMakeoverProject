@@ -466,4 +466,46 @@ do
     assert(#env.requests==0)
 end
 
+-- The mass toggle must wait for the previous native model, even during
+-- the .05 s delay before its first readiness check.
+do
+    local env,reload=fixture({nata,alma})
+    env.check=function() return false,"model_pending" end
+    reload:configure({outfits=true}); reload:work()
+    env.time=.02; assert(reload:work() and #env.requests==1)
+    env.time=.06; assert(reload:work() and #env.requests==1)
+    env.check=function() return true end
+    env.time=.17; assert(reload:work() and #env.requests==2)
+    assert(env.requests[1]~=env.requests[2])
+end
+
+-- A private ticket may be acknowledged during the very call that drops the
+-- old scene. Cancellation must still use that exact token and revision.
+for _, case in ipairs({"superseded","scene","expiry","reentrant_scene","reentrant_save"}) do
+    local env,reload=fixture({alma})
+    local cancelled={}
+    local exact={owner="a",actor="b",input="c",outfit="ch03_035_0012"}
+    env.request=function() return true,exact end
+    reload.cancel=function(id, token, revision)
+        assert(id==alma and token==exact and revision==1)
+        cancelled[#cancelled+1]=revision
+    end
+    env.complete=function()
+        if case=="reentrant_scene" then reload:scene() end
+        if case=="reentrant_save" then reload:configure({outfits=true}) end
+        return "pending","bone_pending"
+    end
+    reload:configure({outfits=true}); reload:work()
+    env.time=.1; reload:work()
+    if case=="superseded" then reload:configure({outfits=true}) end
+    if case=="scene" then reload:scene() end
+    if case=="expiry" then env.time=16; reload:work() end
+    assert(#cancelled==1,"private ticket survived "..case)
+    if case=="superseded" or case=="reentrant_save" then
+        assert(reload.jobs[alma].revision==2 and reload.rows[alma].status=="queued")
+    else
+        assert(not next(reload.jobs))
+    end
+end
+
 print("NPC live reload scheduling and backend completion passed")

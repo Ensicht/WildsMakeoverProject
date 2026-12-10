@@ -83,3 +83,246 @@ for _, name in ipairs({'004', '035', '004'}) do
     current = Resource.game_path(chosen.FbxPath, true)
 end
 print('PASS adult leg reload: bidirectional sources, verified retention, memo reuse, reach and unmodified inputs')
+
+local Wyverian = assert(loadfile("src/runtime/NpcWyverianLegs.lua"))()
+local function support_fixture(height, measured)
+    local layers = {}
+    local root, transform, ik, constraints = {id=1}, {id=2}, {id=3}, {id=4}
+    local function vector(x,y,z) return {x=x,y=y,z=z} end
+    local zero = vector(0,0,0)
+    transform.Scale, ik.GameObject, ik.EnableGroundAdjust = vector(height,height,height), root, true
+    ik.FootPositionCtrl, ik.LeftFootPos, ik.RightFootPos = 0, zero, zero
+    local suffix = measured and "place000075.jcns" or "place48.jcns"
+    local function layer(id, name, timing)
+        return {id=id, JointConstraintsAsset={ResourcePath="BoneSystemForNPC/Constraints/WMPAdultSupport"..name},
+            Pause=false, BlendRate=1, EnabledOverrideUpdateTiming=true, OverrideUpdateTiming=timing}
+    end
+    local function read(obj, name, index)
+        if not obj then return end
+        if name == "getLayerCount" then return #layers end
+        if name == "getLayer(System.Int32)" then return layers[index+1] end
+        return obj[name:match("^get_(.+)$")]
+    end
+    local function call(obj, name, value)
+        if name == "setLayerCount(System.Int32)" then
+            for i=#layers,value+1,-1 do layers[i]=nil end
+        else
+            obj[name:match("^set_([%w_]+)")] = value
+        end
+        return true
+    end
+    local support = Wyverian.new_support({
+        vector=vector, address=function(obj) return obj and obj.id end,
+        component=function(owner,name)
+            assert(owner == root)
+            return name == "via.motion.IkLeg2" and ik or constraints
+        end,
+        call=call, prepare_placement=function() return {metres=0.075, token=67000, suffix=suffix} end,
+        load=function()
+            return function(_, _, _, count, token, adaptive)
+                assert(count == 0 and token == (measured and 67000 or 48) and adaptive == (measured and 1 or 0))
+                layers[1] = layer(5,"reset.jcns",0)
+                layers[2] = layer(6,suffix,1)
+                return 0
+            end
+        end,
+    })
+    local status, lift, timing, placement = support(root,transform,ik,read,measured)
+    assert(status == "post_solve" and placement and timing == "before_late_update_with_targets")
+    assert(math.abs(lift - (measured and 0.075 or 0.048)*height) < 1e-7)
+    assert(placement.current(root), "new verified placement could not be read back")
+    transform.Scale.y = height + 0.001
+    assert(not placement.current(root), "stale scale was accepted")
+    assert(placement.restore(root) and ik.FootPositionCtrl == 0 and ik.LeftFootPos.y == 0)
+    return root, placement, layers
+end
+
+for _, setting in ipairs({{height=1},{height=3.8,measured=0.075}}) do
+    local root, placement, layers = support_fixture(setting.height,setting.measured)
+    assert(placement.release(root) and #layers == 0, "private support pair survived retirement")
+    root, placement, layers = support_fixture(setting.height,setting.measured)
+    layers[3] = {id=7}
+    assert(placement.release(root) and #layers == 3 and layers[3].id == 7)
+    assert(layers[1].Pause and layers[2].Pause, "an old pair below a foreign layer was left active")
+end
+print("PASS measured and legacy adult sole readback and ownership-limited support retirement")
+
+local Reload = assert(loadfile("src/runtime/NpcReloadRepair.lua"))()
+local family = {profile="RYUJIN_SML",ik_asset="Small.ikleg2"}
+local candidate, motion = {obj={}}, {get_JointsConstructed=true,get_SkeletonConstructCount=7}
+local plan_state = {signature="owned",resource_path="WMPSkeleton/Previous.fbxskel",motion=motion}
+local joints = {}
+for _, side in ipairs({"L_","R_"}) do
+    local parent
+    for _, bone in ipairs({"Thigh","Knee","Shin","Foot","Instep","Toe"}) do
+        local name = side .. bone
+        joints[name] = {get_Valid=true,get_Parent=parent,get_Name=name}
+        parent = joints[name]
+    end
+end
+joints.COG, joints.Ground_Angle = {get_Valid=true}, {get_Valid=true}
+local repair = Reload.new({
+    classify=function() return family end, owner_valid=function() return true end,
+    owns_previous_bone=function(_,_,entry) return entry.new_input end,
+    path=function(data) return data.FbxPath end, normalized=string.lower,
+    current_name=function() return "Previous" end,
+    select_neck=function() return nil,"previous_resource_does_not_match_new_donor" end,
+    transform=function(root) return root end, joint=function(_,name) return joints[name] end,
+    read=function(obj,name) return obj and obj[name] end,
+})
+local new_outfit={FbxPath="BoneSystem/NewOutfit.fbxskel",FixBone=true}
+assert(not repair(candidate,plan_state,{},new_outfit))
+for _, profile in ipairs({"RYUJIN_SML","RYUJIN_NML"}) do
+    family.profile=profile
+    local resumed=assert(repair(candidate,plan_state,{new_input=true},new_outfit))
+    assert(resumed.root_data.FixBone and resumed.repair_data.FixBone and not resumed.private_resource)
+    local substitute={FbxPath="WMPSkeleton/NewOutfit.fbxskel",FixBone=true}
+    local selected = Reload.choose(new_outfit,resumed,function(data, existing)
+        assert(data==new_outfit and existing)
+        return substitute
+    end)
+    assert(selected==substitute, "previous slot was reused in place of the new donor")
+end
+print("PASS small and adult live reload topology handoff to a different outfit")
+
+do
+    family.profile = "RYUJIN_SML"
+    local resumed = assert(repair(candidate, plan_state, {new_input=true}, new_outfit))
+    local same_root = {FbxPath="WMPSkeleton/Previous.fbxskel",FixBone=false}
+    local new_parts = {FbxPath=same_root.FbxPath,FixBone=true}
+    local root, helpers = Reload.choose(new_outfit,resumed,function() return same_root,new_parts end)
+    assert(root == same_root and root.FixBone == false and helpers == new_parts and helpers.FixBone,
+        "sharing an already-mounted skeleton must not cancel the new equipment's render mappings")
+end
+
+local Linked = assert(loadfile("src/runtime/NpcSmallLinkedRuntime.lua"))()
+local resets, metrics = 0, {}
+local linked = Linked.new(function() return function() return "applied" end, function() resets=resets+1 end end,
+    function(entry) return entry.current end, metrics)
+for _, setting in ipairs({{true,true,1},{true,false,1},{false,true,1}}) do
+    local entry = {current=true}
+    assert(linked.register(entry))
+    linked.update(false,0)
+    entry.current=setting[1]
+    entry.retire_small_linked(setting[2])
+    assert(resets==setting[3] and not linked.has_active())
+end
+print("PASS small Wyverian pose retirement resets only the live owner on explicit reload")
+
+local Heel = assert(loadfile("src/runtime/NpcSmallHeelResource.lua"))()
+for _, is_adult in ipairs({false,true}) do
+    local names = {"WMP_StockHumanFemale","Mizuki_MK_MODS","RealOutfit"}
+    local files, writes = {}, 0
+    for i, name in ipairs(names) do files[Resource.source_path(name)] = source(i/100,true) end
+    local select, retain = Heel.new({
+        read=function(path) return files[path] end,
+        write_new=function(path,bytes)
+            assert(files[path]==nil,"should reuse existing resource bytes")
+            files[path],writes=bytes,writes+1
+            return true
+        end,
+    }, Resource, is_adult, nil, not is_adult)
+    local previous = "Art/Native/Npc.fbxskel"
+    for _, index in ipairs({1,2,3,2,1}) do
+        local donor = {FbxPath=names[index],FixBone=true,HideFace=index==2}
+        local chosen, outcome = retain(donor,previous)
+        assert(chosen==donor and chosen.FixBone, tostring(outcome) .. ": previous donor was carried over")
+        local derived = select(chosen,donor.FbxPath,previous)
+        assert(derived~=donor and derived.FixBone and derived.HideFace==donor.HideFace)
+        local path = Resource.game_path(derived.FbxPath,true)
+        local _, source_key = Heel.current_name(path,is_adult)
+        assert(source_key==Resource.key(files[Resource.source_path(donor.FbxPath)]),
+            "derived skeleton must encode the actual selected donor's FNV key")
+        local before = writes
+        local same, reason = retain(donor,path)
+        assert(reason=="private_resource_retained" and same.FbxPath==derived.FbxPath and same.FixBone==false)
+        assert(writes==before,"same-donor retention should not derive a new resource")
+        previous=path
+    end
+    local donor={FbxPath=names[1],FixBone=true}
+    local derived = assert(Heel.current_name(previous,is_adult))
+    files[Resource.source_path(derived)] = "corrupt"
+    -- Use a fresh reader to model newly opened corrupted files before certification.
+    local _, verify=Heel.new({read=function(path) return files[path] end},Resource,is_adult)
+    local fresh, reason=verify(donor,previous)
+    assert(fresh==donor and fresh.FixBone and reason=="private_resource_unconfirmed",
+        "unconfirmed derived bytes may not override the current donor")
+end
+print("PASS stock, authored and realistic donors rotate independently for both Wyverian sizes")
+
+do
+    local hip={name="Hip"}
+    local left={name="L_Thigh",position={x=.1,y=-.12,z=0},parent=hip}
+    local right={name="R_Thigh",position={x=-.1,y=-.12,z=0},parent=hip}
+    local rows={left,right,{name="L_Foot_HJ_00"},{name="R_Foot_HJ_00"}}
+    local function read(object, method, at)
+        if not object then return end
+        if method=="get_Joints" then return rows end
+        if method=="get_Length" then return #rows end
+        if method=="get_Item" then return rows[at+1] end
+        if method=="get_Name" then return object.name end
+        if method=="get_Parent" then return object.parent end
+        if method=="get_BaseLocalPosition" then return object.position end
+    end
+    local native=assert(Heel.capture_native_basis({},read))
+    assert(native.sockets.L.x==.1 and native.sockets.R.x==-.1)
+    assert(native.names.L_Foot_HJ_00 and not native.names.L_Instep)
+    local files = {[Resource.source_path("source")]=base,[Resource.source_path("other")]=source(.01,true)}
+    local resolve=Heel.new({
+        read=function(path) return files[path] end,
+        write_new=function(path,data) files[path]=data; return true end,
+    },Resource,false,nil,true)
+    local function lookup(name) return native.names[name] == true end
+    local key="Art/Native/Small.fbxskel"
+    local data={FbxPath="source",FixBone=true}
+    local without=resolve(data,data.FbxPath,key)
+    local with=resolve(data,data.FbxPath,key,lookup)
+    local reversed=resolve(data,data.FbxPath,key,lookup)
+    assert(without.FbxPath:match("^WMP_SmallHeel9_") and with.FbxPath:match("^WMP_SmallHeel1[12]_"),
+        "an earlier fallback masked the newly verified native foot helpers")
+    assert(reversed.FbxPath==with.FbxPath)
+    local alternate=resolve({FbxPath="other",FixBone=true},"other",key,lookup)
+    assert(alternate.FbxPath~=with.FbxPath and alternate.FbxPath:match("^WMP_SmallHeel1[12]_"))
+end
+print("PASS small Wyverian native topology and sockets survive donor changes and supersede a topology-free cache")
+
+
+do
+    local root, rig = {id=1}, {id=2}
+    local direct, release_result, releases = true, 0, 0
+    local env = {
+        address=function(obj) return obj and obj.id end,
+        component=function(obj,kind) assert(obj==root and kind=="via.motion.RetargetRig"); return rig end,
+        with_backend_rig=function(_,use) return use(17) end,
+        load=function(export)
+            if export=="wmp_resource_wyverian_legs" then
+                return function(_,owner,component,sex,prior)
+                    assert(owner==1 and component==2 and sex==1)
+                    return (prior==17 or direct) and 0 or 40
+                end
+            end
+            assert(export=="wmp_resource_wyverian_legs_release")
+            return function(_,owner,component,sex,prior)
+                assert(owner==1 and component==2 and sex==1 and prior==0)
+                releases=releases+1
+                return release_result
+            end
+        end,
+    }
+    local apply, release = Wyverian.new(env), Wyverian.new_release(env)
+    local status, identity, native_empty = apply(root,1,"author")
+    assert(status=="applied" and identity==2 and native_empty)
+    direct=false
+    status, identity, native_empty = apply(root,1,"author")
+    assert(status=="applied" and identity==2 and not native_empty,
+        "authored rig handoff must not grant an empty original rig receipt")
+    assert(release(root,3,1)=="ready" and releases==0,"a new component cannot inherit the previous release")
+    release_result=2
+    assert(release(root,2,1)=="pending" and releases==1)
+    release_result=40
+    status, identity = release(root,2,1)
+    assert(status=="failed" and identity=="native_rig_resource_changed" and releases==2)
+    release_result=0
+    assert(release(root,2,1)=="ready" and releases==3)
+end
+print("PASS only successful native-empty retarget applies may author a verified release receipt")

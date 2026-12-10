@@ -42,19 +42,37 @@ function Module.new(env)
         if not native then return "native_unavailable" end
         local root_id = env.address(root)
         local result = native(0x42534638, root_id, address, sex, 0, 0, 0)
+        -- A successful direct apply proves that both original native assets were empty.
+        local native_empty = result == 0
         if result == 40 and env.with_backend_rig and source_skeleton then
             local handoff = env.with_backend_rig(source_skeleton, function(resource)
                 return native(0x42534638, root_id, address, sex, resource, 0, 0)
             end)
             if handoff ~= nil then result = handoff end
         end
-        if result == 0 then return "applied", address end
+        if result == 0 then return "applied", address, native_empty end
         if result == 2 then return "scene_busy" end
         if result == 40 then
             if existing_profile(rig, sex, env.read) then return "existing_profile", address end
             return "occupied_profile"
         end
         return "native_" .. tostring(result)
+    end
+end
+
+function Module.new_release(env)
+    local native
+    return function(root, expected, sex)
+        local rig = env.component(root, "via.motion.RetargetRig")
+        local address = env.address(rig)
+        if not address then return "pending", "native_rig_component_pending" end
+        if address ~= expected then return "ready" end
+        if native == nil then native = env.load("wmp_resource_wyverian_legs_release") or false end
+        if not native then return "failed", "native_rig_release_unavailable" end
+        local result = native(0x42534638, env.address(root), address, sex, 0, 0, 0)
+        if result == 0 then return "ready" end
+        if result == 2 then return "pending", "native_rig_release_pending" end
+        return "failed", result == 40 and "native_rig_resource_changed" or "native_rig_release_" .. tostring(result)
     end
 end
 
@@ -109,7 +127,8 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
     if not vector then return end
     local root_id, ik_id = env.address(root), env.address(ik)
     local constraints_id, layer_id = env.address(constraints), env.address(place)
-    if not (root_id and ik_id and constraints_id and layer_id) then return end
+    local reset_id = env.address(read(constraints, "getLayer(System.Int32)", first))
+    if not (root_id and ik_id and constraints_id and layer_id and reset_id) then return end
     if env.address(read(ik, "get_GameObject")) ~= root_id then return end
     local lift = placement_metres(mm) * height
     local mode, left, right = "FootPositionCtrl", "LeftFootPos", "RightFootPos"
@@ -164,14 +183,32 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
         return not same_ik(current_root) or restore_targets()
     end
 
+    local function release(current_root)
+        local current = owned_layer(current_root)
+        if not current or not restore(current_root) then return false end
+        local reset = read(constraints, "getLayer(System.Int32)", first)
+        if env.address(reset) ~= reset_id or not owned_layer(current_root) then return false end
+        -- 只有仍处于末尾的两个 WMP 私有层可一起移除，不能丢弃后来加上的层。
+        if read(constraints, "getLayerCount") == first + 2 then
+            env.call(constraints, "setLayerCount(System.Int32)", first)
+            if read(constraints, "getLayerCount") == first then return true end
+            current = owned_layer(current_root)
+            reset = read(constraints, "getLayer(System.Int32)", first)
+            if not current or env.address(reset) ~= reset_id then return false end
+        end
+        env.call(current, "set_Pause", true)
+        env.call(reset, "set_Pause", true)
+        return read(current, "get_Pause") == true and read(reset, "get_Pause") == true
+    end
+
     local binding = {
-        restore = restore,
+        restore = restore, release = release,
         current = function(current_root)
             local current = owned_layer(current_root)
-            local actual_height = actor_height(transform, read)
+            local actual_height = actor_height(transform, read, type(mm) == "table")
             return current and read(current, timing) == before_late
                 and same_ik(current_root) and controls(2, lift)
-                and actual_height and math.abs(mm * actual_height / 1000 - lift) < 1e-5
+                and actual_height and math.abs(placement_metres(mm) * actual_height - lift) < 1e-5
         end,
     }
 

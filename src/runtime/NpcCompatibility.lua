@@ -113,6 +113,22 @@ function Compatibility.preserve_native_head(hide_face, hide_hair)
     return hide_face ~= true or hide_hair ~= true
 end
 
+-- 官包脸部预制体的主动作库中，含通用猎人脸未提供的专用表情动作。
+-- 这里只记录资源能力。任何使用该资源的场景和角色复用同一规则。
+local native_facial_actions = {
+    ch00_500_0000 = true, ch00_500_0001 = true, ch00_500_0002 = true, ch00_500_0003 = true,
+    ch00_500_0004 = true, ch00_500_0005 = true, ch00_500_0006 = true, ch00_500_0007 = true,
+    ch00_515_0000 = true,
+}
+
+function Compatibility.preserve_native_expression_face(prefab_path, head_hidden)
+    if head_hidden ~= true or type(prefab_path) ~= "string" then return false end
+    local uri = prefab_path:lower():gsub("\\", "/"):gsub("^@", ""):gsub("^natives/stm/", "")
+        :gsub("%.pfb%.%d+$", ".pfb")
+    local face = uri:match("^gamedesign/npc/_prefab/model/humanface/(ch00_%d%d%d_%d%d%d%d)%.pfb$")
+    return native_facial_actions[face] == true
+end
+
 function Compatibility:visibility(id)
     local record = self.records[id]
     return record ~= nil and record.hide_face == true, record ~= nil and record.hide_hair == true

@@ -35,4 +35,28 @@ function Armor.static_slots(profile)
     return slots, gender
 end
 
+-- 读取当前 VisualSetting 的实际胸甲槽。创建器对象名可以由外观作者自定义。
+function Armor.source_body_id(source, read_original)
+    local equip = source and source:get_field("_HunterEquipData")
+    if source and not equip then return nil, false end
+    local armor = equip and equip:get_field("_ArmorData")
+    local parts = armor and armor:get_field("_ArmorParts")
+    local chest = parts and parts:get_size() > 1 and parts:get_element(1)
+    if not chest then return nil end
+    local instantiated
+    if read_original then instantiated = chest:get_field("_IsInstantiate") end
+    local id, sub = chest:get_field("_ArmorID"), chest:get_field("_ArmorSubID")
+    if id == -1 and sub == -1 then return nil, false end
+    local gender = source:get_field("_Gender")
+    if type(id) ~= "number" or type(sub) ~= "number" or id < 0 or id > 999 or sub < 0 or sub > 999
+        or (gender ~= 0 and gender ~= 1) then
+        if instantiated == false then return nil, false end
+        return nil
+    end
+    local body = string.format("%s_%03d_%03d2", gender == 1 and "ch03" or "ch02", id, sub)
+    if instantiated == true then return body, body end
+    if instantiated == false then return body, false end
+    return body
+end
+
 return Armor

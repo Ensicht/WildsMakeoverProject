@@ -62,8 +62,11 @@ function Module.new(env)
         if type(current) ~= "string" or current == "" or type(target) ~= "string" or target == "" then
             return nil, "target_path_mismatch"
         end
-        local selected = data
-        if current ~= target then
+        local selected, replacing_owned = data, false
+        if current ~= target and env.owns_previous_bone
+            and env.owns_previous_bone(candidate.obj, state, entry) == true then
+            replacing_owned = true
+        elseif current ~= target then
             local name = env.current_name(state.resource_path, family.profile)
             if type(name) ~= "string" or name == "" then return nil, "target_path_mismatch" end
             local reason
@@ -93,9 +96,9 @@ function Module.new(env)
         if not construction_count(after) or after ~= before then return nil, "construction_changed" end
 
         local root_data, repair_data = copy(selected), copy(selected)
-        root_data.FixBone, repair_data.FixBone = false, data.FixBone
+        root_data.FixBone, repair_data.FixBone = replacing_owned, data.FixBone
         return { root_data = root_data, repair_data = repair_data, desired = current, profile = family.profile,
-            private_resource = current ~= target },
+            private_resource = current ~= target and not replacing_owned },
             "target_helpers_resume"
     end
 
@@ -110,8 +113,8 @@ end
 -- 已校验过的私有骨架继续只恢复收尾，避免多写一次根骨架。
 function Module.choose(data, resume, select_resource, ...)
     if not resume or not resume.private_resource then
-        local selected = select_resource(data, resume ~= nil, ...)
-        if selected ~= data or not resume then return selected, selected end
+        local selected, helpers = select_resource(data, resume ~= nil, ...)
+        if selected ~= data or not resume then return selected, helpers or selected end
     end
     return resume.root_data, resume.repair_data
 end

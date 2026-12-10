@@ -386,6 +386,27 @@ function Module.current_name(path, adult)
     end
 end
 
+-- 只保存原生关节名和髋部绑定位，挂骨后不再持有原先的 Joint。
+function Module.capture_native_basis(transform, read)
+    local joints = read(transform, "get_Joints")
+    local count = read(joints, "get_Length")
+    if type(count) ~= "number" or count % 1 ~= 0 or count < 1 or count > 2048 then return end
+    local names, sockets = {}, {}
+    for i = 0, count - 1 do
+        local joint = read(joints, "get_Item", i)
+        local name = read(joint, "get_Name")
+        if type(name) ~= "string" or name == "" then return end
+        names[name] = true
+        local side = name == "L_Thigh" and "L" or name == "R_Thigh" and "R"
+        if side then
+            local p = read(joint, "get_BaseLocalPosition")
+            if not p or read(read(joint, "get_Parent"), "get_Name") ~= "Hip" then return end
+            sockets[side] = {x=p.x, y=p.y, z=p.z}
+        end
+    end
+    if sockets.L and sockets.R then return {names=names, sockets=sockets} end
+end
+
 function Module.new(io_api, resource, adult, adult_leg_bind, native_small, adult_support, measured)
     local selected, source_keys, retained = {}, {}, {}
     local function read(path) return path and io_api.read(path, resource.maximum_bytes) end
@@ -407,6 +428,7 @@ function Module.new(io_api, resource, adult, adult_leg_bind, native_small, adult
         local source = data.FbxPath
         if data.FixBone == false or type(source) ~= "string" or type(original) ~= "string" then return data end
         local memo = original .. "\0" .. source .. "\0" .. (original_rig or "")
+            .. (original_joint and "\0native-topology" or "")
         if selected[memo] == nil then
             local ok, name = pcall(function()
                 local raw = read(resource.source_path(source))
@@ -451,7 +473,8 @@ function Module.new(io_api, resource, adult, adult_leg_bind, native_small, adult
             end)
             retained[memo] = ok and valid == true
         end
-        return copy(data,name,true), retained[memo] and "private_resource_retained" or "private_resource_unconfirmed"
+        if not retained[memo] then return data, "private_resource_unconfirmed" end
+        return copy(data,name,true), "private_resource_retained"
     end
     return select, retain
 end

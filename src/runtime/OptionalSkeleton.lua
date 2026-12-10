@@ -11,7 +11,7 @@ end
 
 function Optional:request(operation, settings)
     if operation == "configure" then return nil, self.response.reason end
-    if operation == "npc_reload" or operation == "npc_reload_status" then
+    if operation == "npc_reload" or operation == "npc_reload_status" or operation == "npc_reload_cancel" then
         local receipt, reason = Host.npc_reload_request(settings)
         if not receipt then return nil, reason end
         if receipt.variant_only then return nil, self.response.reason end

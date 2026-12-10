@@ -58,6 +58,20 @@ local function fixture(options)
         local chest = object({ name = "native_chest" }, {
             get_Name = function(self) return self.fields.name end, get_Valid = function() return true end })
         local root = object({ name = id }, { get_Name = function(self) return self.fields.name end })
+        local ik
+        if options.ik then
+            ik = object({ready=true}, {
+                get_GameObject=function() return root end,
+                get_IkLeg2Asset=function(self) return self.fields.holder end,
+                get_Setuped=function(self) return self.fields.ready end,
+                ["set_IkLeg2Asset(via.motion.IkLeg2ResourceHolder)"]=function(self,value)
+                    assert(depth>0,"IK write escaped the native global frame")
+                    calls.ik_restore=(calls.ik_restore or 0)+1
+                    self.fields.holder=value
+                    self.fields.ready=false
+                end,
+            })
+        end
         local legacy_chest = options.stale_chest and object({name='ch03_035_0012'},
             {get_Name=function(self) return self.fields.name end})
         local character = object({ _NpcID = id }, {
@@ -84,7 +98,7 @@ local function fixture(options)
         end
         root.methods["getComponent(System.Type)"] = function(_, name)
             return ({ ["via.motion.Motion"] = motion, ["via.motion.CustomSkeleton"] = skeleton,
-                ["via.motion.RetargetRig"] = rig,
+                ["via.motion.RetargetRig"] = rig, ["via.motion.IkLeg2"] = ik,
                 [character.type_name] = character })[name]
         end
         local input = object()
@@ -114,13 +128,12 @@ local function fixture(options)
             controller.methods["isBodyReady()"]=function() return true end
             controller.methods["get_IsEnd()"]=function() return true end
         end
-        local chest_creator
-        if options.stock then
-            chest_creator = object({_Object=chest,_VisualSetting=input}, {["get_IsReady()"] = function() return true end})
-            local creators = {get_size=function() return 6 end,
-                get_element=function(_,slot) if slot==1 then return chest_creator end end}
-            controller.fields._HunterEquipCreator = object({_ArmorCreator=creators})
-        end
+        local chest_creator = object({_Object=chest,_VisualSetting=input},
+            {["get_IsReady()"] = function() return true end})
+        local creators = {get_size=function() return 6 end,
+            get_element=function(_,slot) if slot==1 then return chest_creator end end}
+        local hunter_creator = object({_ArmorCreator=creators})
+        if options.stock then controller.fields._HunterEquipCreator = hunter_creator end
         local entity = object({}, { get_VisualController = function() return controller end })
         local accessor = object({ character = character }, {
             get_NpcEntity = function() return entity end,
@@ -132,7 +145,7 @@ local function fixture(options)
         local result = { root = root, character = character, chest = chest, motion = motion,
             skeleton = skeleton, original = original, original_path = original.fields.path,
             controller = controller, input = input, info = info, accessor = accessor, id = id,
-            chest_creator = chest_creator, mesh = mesh, old_mesh = old_mesh }
+            chest_creator = chest_creator, hunter_creator = hunter_creator, mesh = mesh, old_mesh = old_mesh, ik=ik }
         actors[fixed] = result
         return result
     end
@@ -167,16 +180,18 @@ local function fixture(options)
         end,
         typeof = function(name) return name end,
         get_native_singleton = function() end,
-        get_managed_singleton = function(name) if name == "app.NpcManager" then return manager end end,
+        get_managed_singleton = function(name)
+            if name == "app.NpcManager" and not options.manager_missing then return manager end
+        end,
         hook = function(method, pre) hooks[method] = pre end,
         to_managed_object = function(value) return value end,
         is_managed_object = function(value) return value ~= nil end,
         create_resource = function(kind, path)
             assert(depth > 0, "snapshot allocation escaped native global frame")
-            assert(kind == "via.motion.SkeletonResource")
+            assert(kind == "via.motion.SkeletonResource" or (options.ik and kind=="via.motion.IkLeg2Resource"))
             calls.resources = calls.resources + 1
             return { create_holder_global = function(_, holder_type)
-                assert(holder_type == "via.motion.SkeletonResourceHolder")
+                assert(holder_type == kind .. "Holder")
                 return holder(path)
             end }
         end,
@@ -229,6 +244,17 @@ local function fixture(options)
     end
     local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
     if options.avm then backend.new_variant_pass=assert(native_loadfile("src/runtime/VariantPass.lua"))().new end
+    if options.refresh_outfit then
+        function backend.refresh_outfit(root,chest)
+            assert(depth>0 and root==nata.root and chest==nata.chest)
+            calls.refreshes=(calls.refreshes or 0)+1
+            return "queued"
+        end
+        function backend.outfit_refresh_ready(root,chest)
+            assert(depth>0 and root==nata.root and chest==nata.chest)
+            return options.author_ready==true
+        end
+    end
     function backend.apply_skeleton(candidate, _, skeleton, _, data)
         assert(depth > 0, "requested bone stage escaped native global frame")
         calls.stages = calls.stages + 1
@@ -254,7 +280,16 @@ local function fixture(options)
             return (data.FbxPath:match('^WMP_') and 'WMPSkeleton/' or 'BoneSystem/') .. data.FbxPath .. '.fbxskel'
         end
     end
-    if options.ubs then backend.outfit_profile = function() end end
+    if options.ubs then
+        backend.outfit_profile = function(root, chest)
+            if options.ubs_chest and root == nata.root and chest == nata.chest then
+                local current = options.ubs_chest == "current"
+                local path = options.ubs_chest ~= "visibility_only" and "UBSAuthor" or nil
+                return {FbxPath=path, Enable=true, ubs_selected=true, HideHair=path==nil},
+                    (current or not path) and chest or alma.chest, "custom_author_breastplate"
+            end
+        end
+    end
     if options.stock_motion then
         backend.prepare_stock = function()
             return options.stock_motion, 'waiting_for_native_pose_cleanup'
@@ -297,8 +332,23 @@ local function fixture(options)
         end
         callbacks.UpdateMotion()
     end
+    local function declare_chest(input, outfit, instantiate)
+        local family, id, sub = outfit:match("^(ch0[23])_(%d%d%d)_(%d%d%d)2$")
+        if input.fields._Gender == nil then input.fields._Gender = family == "ch03" and 1 or 0 end
+        local data = object({_IsInstantiate = instantiate, _ArmorID = tonumber(id), _ArmorSubID = tonumber(sub)})
+        local parts = {get_size=function() return 6 end,
+            get_element=function(_, slot) if slot == 1 then return data end end}
+        input.fields._HunterEquipData=object({_ArmorData=object({_ArmorParts=parts})})
+    end
     local function request(value, outfit, revision, npc_id)
-        if value.chest_creator then value.chest_creator.fields._VisualSetting=value.controller.fields._VisualSetting end
+        local input = value.controller.fields._VisualSetting
+        if outfit or options.stock then
+            value.controller.fields._HunterEquipCreator = value.hunter_creator
+            value.chest_creator.fields._VisualSetting=input
+            if outfit and not input.fields._HunterEquipData then declare_chest(input, outfit, true) end
+        else
+            value.controller.fields._HunterEquipCreator = nil
+        end
         return { npc_id = npc_id or value.id, root = string.format("%x", value.root.address),
             input = string.format("%x", value.controller.fields._VisualSetting.address),
             outfit = outfit, revision = revision }
@@ -309,7 +359,36 @@ local function fixture(options)
         return value
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
-        tick = tick, request = request, status = status, object = object }
+        tick = tick, request = request, status = status, object = object, declare_chest = declare_chest }
+end
+
+-- Cancelling a retired frontend ticket must not affect the replacement.
+-- A missing frontend also cannot leave the private host doing work forever.
+for _, options in ipairs({{stock=true}, {stock=true,ubs=true,ubs_restore=true}}) do
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    local old=f.request(f.nata,'ch03_008_0012',1)
+    local current=f.request(f.nata,'ch03_008_0012',2)
+    assert(f.service.npc_reload(old))
+    assert(f.service.npc_reload(current))
+    local ok,why=f.service.npc_reload_cancel(old)
+    assert(ok and why=='request_superseded' and f.status(current).status=='queued')
+    ok,why=f.service.npc_reload_cancel(current)
+    assert(ok and why=='request_cancelled')
+    f.tick(false)
+    assert(f.calls.stages==0 and f.status(current).status=='superseded')
+    assert(f.service.npc_reload(current))
+    f.tick(false)
+    assert(f.calls.stages==0 and f.status(current).status=='superseded',
+        "repeating an expired receipt queued it again")
+    local expiring=f.request(f.nata,'ch03_008_0012',3)
+    options.manager_missing=true
+    assert(f.service.npc_reload(expiring))
+    f.tick(false)
+    assert(f.status(expiring).status=='bone_pending')
+    for _=1,80 do f.tick(false) end
+    assert(f.calls.stages==0 and f.status(expiring).reason=='npc_reload_expired')
 end
 
 -- An equipped vanilla set has no BS index row. It must replace the last mod
@@ -349,15 +428,92 @@ for _, options in ipairs({{stock=true,chest_via_creator=true},
     assert(f.status(req).status=='ready', f.status(req).reason)
     assert(f.status(req).path=='WMPSkeleton/WMP_StockHumanFemale.fbxskel')
 end
-local author=fixture({stock=true,chest_via_creator=true,chest_tree=true})
-author.nata.chest.fields.name='ch03_035_0012'
-author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
-local author_request=author.request(author.nata,'ch03_035_0012',1)
-assert(author.service.npc_reload(author_request));author.tick()
-assert(author.status(author_request).status=='ready'
-    and author.status(author_request).path=='BoneSystem/Test.fbxskel',
-    'live-creator stock matching stole an authored outfit from normal fallback discovery')
-assert(author.service.performance.auto_fallback_hits>0)
+-- The numeric slot is authoritative even if an author changed the prefab root.
+-- A stale creator or an input which has a different slot, sex or enable flag is rejected.
+for _, use_ubs in ipairs({false, true}) do
+    for _, test in ipairs({
+        {name="mh03_054_0002", outfit="ch03_054_0002"},
+        {name="ch03_069_00x2", outfit="ch03_069_0012"},
+        {name="ch03_RRBunny_0002", outfit="ch03_001_0012"},
+        {name="ch03_RRClerk_0002", outfit="ch03_002_0012"},
+        {name="male_outfit_root", outfit="ch02_054_0002"},
+        {name="ch03_054_0002", outfit="ch03_054_0002", declared="ch03_055_0002", rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", declared="ch03_054_0012", rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", gender=0, rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", disabled=true, rejected=true},
+        {name="ch03_054_0002", outfit="ch03_054_0002", stale=true, rejected=true},
+    }) do
+        local f=fixture({stock=true,chest_via_creator=true,ubs=use_ubs,ubs_restore=use_ubs})
+        f.nata.chest.fields.name=test.name
+        local input = f.object({_Gender=test.gender})
+        f.nata.controller.fields._VisualSetting=input
+        f.declare_chest(input, test.declared or test.outfit, not test.disabled)
+        local request=f.request(f.nata,test.outfit,1)
+        if test.stale then f.nata.chest_creator.fields._VisualSetting=f.object({_Gender=1}) end
+        assert(f.service.npc_reload(request)); f.tick()
+        local result=f.status(request)
+        if test.rejected then
+            assert(result.status~='ready' and f.calls.stages==0, test.name)
+        else
+            local prefix = test.outfit:sub(1, 4) == "ch03" and "Female" or "Male"
+            assert(result.status=='ready' and result.path=='WMPSkeleton/WMP_StockHuman'..prefix..'.fbxskel',
+                test.name..": "..tostring(result.reason))
+        end
+    end
+end
+
+-- UBS can select a standalone profile for a renamed Chest which has no CBS index row.
+-- A profile returned for a different part must not authorize that skeleton.
+for _, selection in ipairs({"current", "stale", "visibility_only"}) do
+    local f = fixture({stock=true, chest_via_creator=true, ubs=true, ubs_chest=selection})
+    f.nata.chest.fields.name = "custom_author_breastplate"
+    local request = f.request(f.nata, "ch03_054_0002", 1)
+    assert(f.service.npc_reload(request)); f.tick()
+    local status = f.status(request)
+    local expected = selection == "current" and "BoneSystem/UBSAuthor.fbxskel"
+        or "WMPSkeleton/WMP_StockHumanFemale.fbxskel"
+    assert(status.status == "ready" and status.path == expected, status.reason)
+end
+
+-- Author re-selection must get a turn before the stock stage tries to
+-- settle the missing UBS profile. Each exact ticket wakes the actor once.
+do
+    local options={stock=true,chest_via_creator=true,refresh_outfit=true}
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    f.tick()
+    assert(not f.calls.refreshes and f.calls.stages==0)
+    local request=f.request(f.nata,'ch03_008_0012',1)
+    assert(f.service.npc_reload(request)); f.tick(); f.tick()
+    assert(f.status(request).reason=='waiting_for_ubs_outfit_selection')
+    assert(f.calls.refreshes==1 and f.calls.stages==0)
+    options.author_ready=true
+    f.tick()
+    assert(f.status(request).status=='ready' and f.calls.refreshes==1 and f.calls.stages==1)
+end
+
+-- An active author profile needs no legacy getParts or transform scan
+-- after the exact current HunterEquipCreator has proved the outfit.
+do
+    local author=fixture({stock=true,chest_via_creator=true})
+    for _=1,20 do author.tick() end
+    assert(author.service.performance.session_unmatched_cached>0)
+    author.nata.chest.fields.name='custom_author_breastplate'
+    author.nata.controller.fields._VisualSetting=author.object({_Gender=1})
+    local request=author.request(author.nata,'ch03_035_0012',1)
+    assert(author.service.npc_reload(request)); author.tick()
+    local receipt=author.status(request)
+    assert(receipt.status=='ready' and receipt.path=='BoneSystem/Test.fbxskel', receipt.reason)
+    assert(author.service.performance.auto_hits>0 and author.service.performance.auto_fallback_hits==0)
+end
+do
+    local author=fixture({stock=true,chest_via_creator=true,chest_tree=true})
+    author.nata.chest.fields.name='ch03_035_0012'
+    local resolved=author.service.resolve_target(author.nata.character,author.nata.root,{})
+    assert(resolved and resolved.body_id=='ch03_035_0012' and author.service.performance.auto_fallback_hits>0,
+        'natural discovery lost its existing transform fallback')
+end
 for _, stale in ipairs({'input','ready','object'}) do
     local f=fixture({stock=true,chest_via_creator=true})
     f.nata.chest.fields.name='ch03_008_0012'
@@ -446,6 +602,7 @@ assert(f.status(first).status == "superseded")
 
 -- Another outfit on the same root must not overwrite the native baseline.
 f.alma.chest.fields.name = "ch03_035_0012"
+f.alma.controller.fields._VisualSetting = f.object()
 local second = f.request(f.alma, "ch03_035_0012", 3)
 assert(f.service.npc_reload(second)); f.tick()
 assert(f.status(second).status == "ready" and f.calls.resources == 1)
@@ -464,6 +621,7 @@ assert(f.status(unmodified).status == "native_unmodified", "Nata canonical alias
 -- A reset may restart revision numbering. The latest request still replaces the previous batch.
 f.service.set_enabled(true)
 f.alma.chest.fields.name = "ch03_034_0012"
+f.alma.controller.fields._VisualSetting = f.object()
 local reset = f.request(f.alma, "ch03_034_0012", 1)
 assert(f.service.npc_reload(reset)); f.tick()
 assert(f.status(reset).status == "ready")
@@ -535,6 +693,86 @@ local changed = component.request(component.alma, nil, 2)
 assert(component.service.npc_reload(changed)); component.tick()
 assert(component.status(changed).status == "failed"
     and component.status(changed).reason == "bone_components_changed" and component.calls.restore == 0)
+
+-- The game can retain a root and publish new native bone components for its new visual input.
+-- Both the old WMP holder and the original holder can be observed at that point.
+for _, options in ipairs({{}, {ubs=true, ubs_restore=true}}) do
+    for _, returns_native in ipairs({false, true}) do
+        local rebuilt = fixture(options)
+        local actor = rebuilt.alma
+        actor.chest.fields.name = "ch03_034_0012"
+        local equip = rebuilt.request(actor, actor.chest.fields.name, 1)
+        assert(rebuilt.service.npc_reload(equip)); rebuilt.tick()
+        assert(rebuilt.status(equip).status == "ready")
+        actor.motion.address = actor.motion.address + 1
+        actor.skeleton.address = actor.skeleton.address + 1
+        actor.controller.fields._VisualSetting = rebuilt.object()
+        if returns_native then
+            actor.skeleton.fields.holder = rebuilt.object({path=actor.original_path}, {
+                get_ResourcePath=function(self) return self.fields.path end,
+            })
+            actor.motion.fields.count = 236
+        end
+        actor.chest.fields.name = "native_chest"
+        local restore = rebuilt.request(actor, nil, 2)
+        assert(rebuilt.service.npc_reload(restore)); rebuilt.tick(); rebuilt.tick()
+        local receipt = rebuilt.status(restore)
+        assert(receipt.status == "native_restored", receipt.reason)
+        assert(actor.skeleton.fields.holder.fields.path == actor.original_path)
+        if options.ubs_restore then
+            assert(rebuilt.calls.captures == 2, "UBS must re-capture the current components")
+        elseif returns_native then
+            assert(rebuilt.calls.restore == 0, "the renderer already restored the current skeleton")
+        else
+            assert(rebuilt.calls.restore == 1, "the retained WMP holder was not restored")
+        end
+    end
+end
+
+-- The native outfit rebuild can replace Motion while retaining our old IkLeg2 component.
+-- Capture that exact owned write, never infer its owner from NpcIkLeg_Default alone.
+for _, ubs in ipairs({false,true}) do
+    for _, case in ipairs({"owned","native","foreign","new_component","unrecorded"}) do
+        local f = fixture({ik=true,ubs=ubs,ubs_restore=ubs})
+        local actor = f.alma
+        local path = "@Motion/NPC/Decorate/IkLeg/NpcIkLeg_Ryujin.ikleg2"
+        local applied = "Motion/NPC/Decorate/IkLeg/NpcIkLeg_Default.ikleg2"
+        local function ik_holder(value)
+            return f.object({path=value},{get_ResourcePath=function(self) return self.fields.path end})
+        end
+        actor.chest.fields.name = "ch03_034_0012"
+        local equip = f.request(actor,actor.chest.fields.name,1)
+        assert(f.service.npc_reload(equip)); f.tick()
+        assert(f.status(equip).status=="ready")
+        actor.ik.fields.holder=ik_holder(applied)
+        if case~="unrecorded" then f.backend.record_npc_ik(actor.root,actor.ik,path,applied,true) end
+        actor.motion.address=actor.motion.address+1
+        actor.controller.fields._VisualSetting=f.object()
+        assert(not not f.backend.owns_npc_ik(actor.root,actor.ik,applied)==(case~="unrecorded"))
+        assert(not f.backend.owns_npc_ik(f.nata.root,actor.ik,applied),"foreign actor inherited an IK receipt")
+        if case=="native" then actor.ik.fields.holder=ik_holder(path) end
+        if case=="foreign" then actor.ik.fields.holder=ik_holder("OtherMod/External.ikleg2") end
+        if case=="new_component" then actor.ik.address=actor.ik.address+1 end
+        actor.chest.fields.name="native_chest"
+        local restore=f.request(actor,nil,2)
+        assert(f.service.npc_reload(restore)); f.tick(); f.tick()
+        if case=="owned" then
+            assert(f.status(restore).status=="restore_pending" and f.calls.ik_restore==1)
+            f.tick(); f.tick()
+            assert(f.status(restore).reason=="waiting_for_native_ik_setup" and f.calls.ik_restore==1)
+            actor.ik.fields.ready=true
+            f.tick()
+            assert(f.status(restore).status=="native_restored" and f.calls.ik_restore==1)
+            assert(actor.ik.fields.holder.fields.path==path)
+            assert(not f.backend.owns_npc_ik(actor.root,actor.ik,applied))
+        elseif case=="foreign" then
+            assert(f.status(restore).status=="failed" and f.status(restore).reason=="native_ik_resource_changed")
+            assert(not f.calls.ik_restore)
+        else
+            assert(f.status(restore).status=="native_restored" and not f.calls.ik_restore)
+        end
+    end
+end
 
 local different_character = fixture()
 different_character.alma.chest.fields.name = "ch03_034_0012"
@@ -623,7 +861,7 @@ for _, use_ubs in ipairs({false,true}) do
     local choices = {[alma]={[body]={Color="White",[""]="Alternate"}},[nata]={[body]={Color="Black"}}}
     local settings = {outfit_source="avm",replacement={avm_presets=choices}}
     local f = fixture({stock=true,ubs=use_ubs,stale_chest=true,avm={config=config,settings=settings}})
-    f.alma.chest.fields.name, f.nata.chest.fields.name = body, body
+    f.alma.chest.fields.name, f.nata.chest.fields.name = "custom_author_breastplate", body
     local function refresh(actor, revision, id)
         local req = f.request(actor,body,revision,id)
         req.variant_only = true
@@ -635,6 +873,8 @@ for _, use_ubs in ipairs({false,true}) do
     f.tick(false)
     assert(f.status(a).status=="variant_pending",f.status(a).reason)
     assert(f.status(n).status=="ready",f.status(n).reason)
+    assert(f.service.performance.auto_hits==1 and f.service.performance.auto_fallback_hits==0,
+        "variant editor lost the numerically verified author profile")
     assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
     assert(f.alma.mesh.fields.materials.ribbon and f.calls.stages==0)
     f.alma.mesh.fields.ready, f.alma.mesh.fields.blocked = true, true
@@ -675,3 +915,80 @@ for _, use_ubs in ipairs({false,true}) do
     assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
 end
 print("PASS AVM material refresh and default restoration on two current NPCs through both private backends")
+
+-- Retire only the old WMP retarget before asking either backend to restore stock.
+for _, ubs in ipairs({false,true}) do
+    local f=fixture({ubs=ubs,ubs_restore=ubs})
+    local actor=f.alma
+    actor.chest.fields.name="ch03_034_0012"
+    local equip=f.request(actor,actor.chest.fields.name,1)
+    assert(f.service.npc_reload(equip)); f.tick()
+    assert(f.status(equip).status=="ready")
+    f.backend.record_npc_retarget(actor.root,19,1)
+    local calls=0
+    f.backend.release_npc_retarget=function(root,component,sex)
+        assert(root==actor.root and component==19 and sex==1)
+        calls=calls+1
+        if calls==1 then return "pending","native_rig_release_pending" end
+        return "ready"
+    end
+    local restore_original=f.backend.restore_original
+    if restore_original then
+        f.backend.restore_original=function(...)
+            assert(calls==2,"UBS tried restoring the native rig before WMP retired its own")
+            return restore_original(...)
+        end
+    end
+    actor.chest.fields.name="native_chest"
+    actor.controller.fields._VisualSetting=f.object()
+    local restore=f.request(actor,nil,2)
+    assert(f.service.npc_reload(restore)); f.tick()
+    assert(f.status(restore).reason=="native_rig_release_pending" and f.calls.restore==0)
+    f.tick(); f.tick()
+    assert(f.status(restore).status=="native_restored" and calls==2,"completed retarget release was replayed")
+end
+print("PASS CBS and UBS retire only recorded native-empty retargets before restoring stock")
+
+-- One backend may have the new resource installed before its native path getter
+-- and the animation joints agree. Only a current matching reload can wait.
+do
+    local f=fixture({backend_resource_path=true,epoch_pending=true})
+    local actor=f.alma
+    actor.chest.fields.name="ch03_034_0012"
+    local capture=f.backend.capture_npc_bone
+    local entry
+    f.backend.capture_npc_bone=function(root,motion,skeleton,registered)
+        entry=registered
+        return capture(root,motion,skeleton,registered)
+    end
+    local req=f.request(actor,actor.chest.fields.name,1)
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(entry and f.status(req).status=="bone_pending")
+    local plan={desired="bonesystem/test.fbxskel",body_id=req.outfit,checks=1,
+        motion=actor.motion.address,skeleton=actor.skeleton.address}
+    local current=actor.original_path
+    f.backend.skeleton_path=function() return current end
+    local function ready()
+        return f.backend.forefoot_root_ready(entry,plan,actor.root,actor.motion,actor.skeleton)
+    end
+    local status,detail=ready()
+    assert(status=="pending" and detail:find(plan.desired,1,true)
+        and detail:find(actor.original_path:lower(),1,true))
+    plan.checks=20
+    assert(ready()=="skipped","mismatching resource cannot enter an indefinite retry")
+    plan.checks=1
+    current="BoneSystem/Test.fbxskel.7"
+    assert(ready()=="pending","the previous construction epoch is not ready")
+    actor.motion.fields.epoch=actor.motion.fields.epoch+1
+    actor.motion.fields.ready=false
+    assert(ready()=="pending","the new epoch must still contain constructed joints")
+    actor.motion.fields.ready=true
+    assert(ready()=="ready" and f.calls.unsafe_paths==0,"the backend resource witness should be sufficient")
+    local address=actor.skeleton.address; actor.skeleton.address=address+1
+    assert(ready()=="skipped","another component cannot inherit the old readiness")
+    actor.skeleton.address=address
+    current="OtherMod/Unknown.fbxskel"
+    assert(f.service.npc_reload_cancel(req))
+    assert(ready()=="skipped","a cancelled reload can no longer wait for or claim another resource")
+end
+print("PASS forefoot waits for committed resource and new joints only on a matching active reload")

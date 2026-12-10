@@ -3,6 +3,7 @@ local Projection = {}
 local live_allocations = setmetatable({}, { __mode = "v" })
 local HARD = { nodes = 256, array = 128, depth = 16, reads = 4096, writes = 2048 }
 local parts = require("WildsMakeoverProject.ArmorProfile").parts
+local Compatibility = require("WildsMakeoverProject.NpcCompatibility")
 local required = { "describe", "type_name", "identity", "get_field", "set_field", "array_length",
     "clone", "new_instance", "new_array", "retain", "release", "value_key", "prefab_is_empty" }
 local scalar = { ["System.Boolean"] = "bool", ["System.Int32"] = "int",
@@ -16,6 +17,15 @@ local function integer(v, lo, hi)
     return type(v) == "number" and v == v and v % 1 == 0 and v >= lo and v <= hi
 end
 local function expect(ok, message) if not ok then error(message, 0) end end
+
+local function keep_native_expression(tx, head, hidden)
+    if hidden ~= true or not head then return false end
+    local ok, uri = pcall(function()
+        local prefab = tx:read(head, "_Prefab")
+        return prefab and prefab:call("get_Path")
+    end)
+    return ok and Compatibility.preserve_native_expression_face(uri, hidden)
+end
 -- Successful checks must not allocate their long type/field diagnostics.
 local function expect_named(ok, prefix, name)
     if not ok then error(prefix .. name, 0) end
@@ -351,11 +361,11 @@ local function construct(tx, source, profile, options, clear_identity_memo, size
     local face = options.face_native
     local service = face and face.appearance_source
     local matching = service and service.face_sources and service.face_sources.matching
-    -- Keep the original FaceInfo and CharacterEdit references when the rule
-    -- preserves a female NPC's face. The outfit follows its usual route.
+    -- 原脸与原发均隐藏时，保留通用猎人脸不能播放的原生专用表情。
     if not force_hunter_face and root._Gender == 1 and profile.gender == 1
         and service and service.female_face_pool
-        and (not matching or matching:customizes_female("npc", options.face_target_id)) then
+        and (not matching or matching:customizes_female("npc", options.face_target_id))
+        and not keep_native_expression(tx, model._FaceInfo, options.native_head_hidden) then
         local ok, appearance, kind, detail = pcall(face.face_appearance, face, options.face_target_id, true,
             root._CharacterEditAppearance, false, options.live_reload)
         local head = model._FaceInfo and capture(model._FaceInfo, "app.cNpcVisualDataBase.cFaceModelInfo", 3)

@@ -7,7 +7,10 @@ stub("NpcNeckResource", {game_path=function(path) return path end})
 stub("NpcFaceReceiver", {})
 stub("UbsExpressions", {new=function() return {} end})
 stub("UbsHunterFaceGate", {})
-stub("UbsSelectedOutfit", {new=function() return {close=function() end} end})
+stub("UbsSelectedOutfit", {new=function() return {
+    close=function() end,
+    native_outfit_source=function(_,chest) return chest.expected end,
+} end})
 
 local body = "BoneSystem/TS_Eku.fbxskel"
 local private = "WMPSkeleton/WMP_AdultLeg1_07e1da070b2289af.fbxskel"
@@ -81,6 +84,10 @@ end
 
 local api, actor, seen = verify({native_resource=32}, true, "wmp_special_skeleton_applied",
     {sets=1, applied=1, refs=1, path_queries=0})
+local path, derived = api.native_outfit_readback({}, {expected=body}, actor)
+assert(path==private and derived==true and seen.path_queries==0)
+assert(not api.native_outfit_readback({}, {expected="BoneSystem/Other.fbxskel"}, actor),
+    "a mounted derivative was delegated to a different author asset")
 local reused, why = api.apply_outfit(actor, {FbxPath=private}, body, false)
 assert(reused and why == "outfit_skeleton_ready" and seen.sets == 1 and seen.path_queries == 0)
 
@@ -98,8 +105,10 @@ assert(api.skeleton_path(actor) == private and seen.path_queries == 0,
 actor.address = 32
 assert(api.skeleton_path(actor) == body and seen.path_queries == 1,
     "shared reload retained a private path after the resource changed")
+path, derived = api.native_outfit_readback({}, {expected=body}, actor)
+assert(path==body and derived==false)
 actor.address = 128
-assert(api.skeleton_path(actor) == "BoneSystem/Other.fbxskel" and seen.path_queries == 2)
+assert(api.skeleton_path(actor) == "BoneSystem/Other.fbxskel" and seen.path_queries == 3)
 
 verify({native_resource=128}, false, "waiting_for_ubs_outfit_skeleton", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, bad_witness=true}, false, "wmp_skeleton_holder_unavailable", {sets=0, applied=0, path_queries=0})

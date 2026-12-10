@@ -1,25 +1,19 @@
 # 从源码重建
 
-本次发行构建统一安装包 `WildsMakeoverProject_v1.2.4.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.2.4` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.0.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.0` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
 
-在此源码目录运行。默认构建中文包，生成后可按字节核对整个交付目录。
-
-~~~powershell
-python -B tools/build_release.py --out dist
-python -B tools/build_release.py --out dist --check
-~~~
-
-源码可以独立成包。`source_manifest.json` 固定运行文件和所需资源。全部组件从 `src/runtime` 构建，SkeletonClient 在启动时识别前置并选择 BoneSystemClient 或 UbsClient；两个后端保留各自宿主和接口。需要重编原生模块时用 [原生模块编译](NATIVE.md) 的入口。
-
-## 便携源码复建
-
-1.2.4 源码 ZIP 包含重编全部 10 个 WMP 原生模块所需的固定输入。安装 [原生编译](NATIVE.md) 列出的工具链后，用下面的命令生成统一安装 ZIP。
+在发行页下载的 `WildsMakeoverProject_v1.3.0_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
 ~~~powershell
-python -B tools/build.py --mingw "C:/tools/llvm-mingw/bin" --msvc-root "C:/tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10"
+python -B tools/build_release.py --native native-inputs --out dist
+python -B tools/build_release.py --native native-inputs --out dist --check
 ~~~
 
-发行构建使用 Python 3.14.6 和 zlib 1.3.1.zlib-ng。同一次重建可沿用封存的独立兼容补丁。加上 --check 可重编并核对交付物。
+构建器按 `source_manifest.json` 校验每个原生文件及资源，生成安装 ZIP 后可按字节核对整个交付目录。发行构建使用 Python 3.14.6 和 zlib 1.3.1.zlib-ng。GitHub 自动生成的源码档案不含 `native-inputs/`，复建已发安装包时请用发行页的项目源码包。
+
+## 原生模块复编
+
+源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.0 的静态装配 DLL 沿用实机验收的产物，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
 
 ## 首次菜单语言
 
@@ -33,7 +27,7 @@ python -B tools/build.py --mingw "C:/tools/llvm-mingw/bin" --msvc-root "C:/tools
 
 ```powershell
 python -B tools/build_release.py --out dist --native native-build --compatibility rebuilt-patches
-python -B tools/build_release.py --out dist --check
+python -B tools/build_release.py --out dist --native native-build --compatibility rebuilt-patches --check
 ```
 
 WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Work/build`。同目录的 AVM test23 用于合并参考。

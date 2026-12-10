@@ -16,6 +16,8 @@ function M.new(bind, current, stats)
         stats.last_retire = reason
     end
 
+    local clear_pose
+
     function runtime.register(entry, root, transform, carrier, sockets, current_carrier, rebind, options)
         if closed then return false end
         if active[entry] then return true end
@@ -29,12 +31,15 @@ function M.new(bind, current, stats)
         active[entry] = row
         -- Keep the handles with the registered entry's existing scene quarantine.
         entry.small_linked_hold = row
-        entry.retire_small_linked = function() retire(entry,row,"entry") end
+        entry.retire_small_linked = function(restore)
+            if restore and current(entry) then clear_pose(entry,row) end
+            retire(entry,row,"entry")
+        end
         stats.active, stats.bound = stats.active + 1, stats.bound + 1
         return true
     end
 
-    local function clear_pose(entry, row)
+    clear_pose = function(entry, row)
         if not row.has_pose then return end
         row.has_pose = nil
         local ok, reason = pcall(row.reset)

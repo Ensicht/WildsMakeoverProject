@@ -491,7 +491,7 @@ function API.retire_event_faces()
     for key in pairs(API.event_face_entries) do API.retire_event_face(key) end
 end
 
-function API.retire_registered_entry(entry)
+function API.retire_registered_entry(entry, restore_current)
     if not entry then return end
     entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
     entry.adult_head_pending = nil
@@ -502,10 +502,10 @@ function API.retire_registered_entry(entry)
         entry.retire_adult_head = nil
         retire_head()
     end
-    if entry.retire_small_linked then entry.retire_small_linked() end
+    if entry.retire_small_linked then entry.retire_small_linked(restore_current) end
     local retire_support = entry.retire_adult_support
     entry.adult_support, entry.retire_adult_support = nil, nil
-    if retire_support then retire_support() end
+    if retire_support then retire_support(restore_current) end
     API.retire_expression_scope(entry)
 end
 
@@ -2299,17 +2299,26 @@ local function resolve_target(character, root_obj, entry, options)
     end
     performance.match_attempts = performance.match_attempts + 1
     local manual_target = npc_id and manual_by_npc_id[npc_id] or nil
-    local chest_state = options.chest_state or read_chest_state(character)
+    local hot_chest, hot_gender, awaiting_chest
+    if not options.chest_state then
+        hot_chest, hot_gender, awaiting_chest = API.read_reload_chest(character, root_obj, npc_id)
+        if awaiting_chest then return nil, "waiting_for_current_armor_creator" end
+    end
+    local chest_state = options.chest_state or hot_chest or read_chest_state(character)
     local extra_roots = options.extra_roots
     local ubs_profile
     if API.outfit_profile then
         local data, part, name = API.outfit_profile(root_obj, chest_state.chest_object)
-        local body = data and body_id_from_object_name(name)
-        if body then
-            ubs_profile = data
-            if not same_runtime_object(part, chest_state.chest_object) then
-                chest_state = {chest_object = part, chest_name = name, chest_body_id = body,
-                    source = "ubs_selected_equipment", cache_route = "direct"}
+        if hot_chest then
+            if same_runtime_object(part, hot_chest.chest_object) then ubs_profile = data end
+        else
+            local body = data and body_id_from_object_name(name)
+            if body then
+                ubs_profile = data
+                if not same_runtime_object(part, chest_state.chest_object) then
+                    chest_state = {chest_object = part, chest_name = name, chest_body_id = body,
+                        source = "ubs_selected_equipment", cache_route = "direct"}
+                end
             end
         end
     end
@@ -2363,6 +2372,14 @@ local function resolve_target(character, root_obj, entry, options)
         and (not ubs_profile or ubs_profile.Enable ~= false and not ubs_profile.FbxPath)
         and not API.has_active_auto_bone_profile(auto_by_body_id[chest_state.chest_body_id]) then
         owned, owned_chest = API.owned_wyverian(character, root_obj, entry)
+        if owned and hot_chest then
+            if owned_chest.chest_body_id == hot_chest.chest_body_id
+                and same_runtime_object(owned_chest.chest_object, hot_chest.chest_object) then
+                owned_chest = hot_chest
+            else
+                owned, owned_chest = nil, nil
+            end
+        end
     end
     if owned then
         clear_fallback_cache(entry)
@@ -2376,10 +2393,16 @@ local function resolve_target(character, root_obj, entry, options)
     -- UBS 专用配置由作者按实际装备选出，同一实例可以没有 CBS 字典项。
     if ubs_profile and chest_state.chest_body_id and not npc_is_auto_blocked(npc_id) then
         local body_id = chest_state.chest_body_id
-        local target = auto_by_body_id[body_id] or entry.ubs_outfit_target
-        if not target or target.body_id ~= body_id then
-            target = {body_id = body_id, bone_system_body_id = body_id}
-            entry.ubs_outfit_target = target
+        local target
+        if hot_chest and not ubs_profile.FbxPath and ubs_profile.Enable ~= false then
+            -- UBS 允许只配置显隐。需要恢复普通骨架时仍采用已验证的装备槽。
+            target = API.ordinary_reload_target(entry, body_id, hot_gender, true)
+        else
+            target = auto_by_body_id[body_id] or entry.ubs_outfit_target
+            if not target or target.body_id ~= body_id then
+                target = {body_id = body_id, bone_system_body_id = body_id}
+                entry.ubs_outfit_target = target
+            end
         end
         clear_fallback_cache(entry)
         local changed = update_resolution_cache(entry, npc_id, chest_state)
@@ -2388,17 +2411,15 @@ local function resolve_target(character, root_obj, entry, options)
             ubs_profile = ubs_profile, npc_id = npc_id, chest_state = chest_state, cache_changed = changed}
     end
 
-    -- Only a verified menu request can supply a stock target. Ordinary scene
-    -- discovery still leaves unconfigured NPCs alone.
-    if not npc_is_auto_blocked(npc_id) then
-        local target, current_chest = API.ordinary_reload_target(character, root_obj, entry, npc_id)
-        if target then
-            clear_fallback_cache(entry)
-            local changed = update_resolution_cache(entry, npc_id, current_chest)
-            entry.resolved_target = target
-            return {target = target, body_id = target.body_id, npc_id = npc_id,
-                chest_state = current_chest, cache_changed = changed, match_source = "wmp_stock_reload"}
-        end
+    -- 热换装的胸甲由当前装配器验证，可直接匹配作者配置或原装骨架。
+    if hot_chest and not npc_is_auto_blocked(npc_id) then
+        local target, source = API.ordinary_reload_target(entry, hot_chest.chest_body_id, hot_gender)
+        clear_fallback_cache(entry)
+        local changed = update_resolution_cache(entry, npc_id, hot_chest)
+        entry.resolved_target = target
+        if source == "auto_by_body_id" then performance.auto_hits = performance.auto_hits + 1 end
+        return {target = target, body_id = target.body_id, npc_id = npc_id,
+            chest_state = hot_chest, cache_changed = changed, match_source = source}
     end
 
     local existing_session_key = make_session_unmatched_key(npc_id, chest_state, root_obj, true)
@@ -2595,10 +2616,11 @@ end
 function API.resolve_bone_data(resolution, bone_body_id)
     local target, selected = resolution.target, resolution.ubs_profile
     if selected then
-        if target.wyverian_fallback and not selected.FbxPath and selected.Enable ~= false then
+        local fallback = target.wyverian_fallback or target.stock_fallback
+        if fallback and not selected.FbxPath and selected.Enable ~= false then
             local data = copy_table(selected)
-            data.FbxPath = target.wyverian_fallback.FbxPath
-            return data, "ubs_selected_native_wyverian"
+            data.FbxPath = fallback.FbxPath
+            return data, "ubs_selected_native_skeleton"
         end
         return selected, "ubs_selected_outfit"
     end
@@ -4199,19 +4221,29 @@ local nonhuman_family = (function()
         return nil
     end
 
-    function helper.select_heel_resource(data, original, root, state, source_already_bound)
-        -- 原腿骨已被后端替换时沿用已验证的小型龙人驱动链。
-        -- 失去原生关节名快照时，保留作者辅助骨的父子关系。
-        if source_already_bound then return select_heel(data, original, state.resource_path) end
+    function helper.select_small_sole(data, already_bound, root, state, entry)
+        local selected, reason = helper.select_neck_resource("RYUJIN_SML", root, data, state, entry, resource.small_native_basis)
+        local native, native_path = helper.read_small_basis(root, state)
+        if native then entry.small_native_sockets = native.sockets end
+        if reason == "private_resource_retained" and data.FixBone ~= false then
+            -- 同一骨架可复用，换下来的装备已退役，新装备仍要重建自己的蒙皮映射。
+            local helpers = copy_table(selected)
+            helpers.FixBone = data.FixBone
+            return selected, helpers
+        end
+        if native then
+            return select_heel(selected, data.FbxPath, native_path, function(name) return native.names[name] == true end)
+        end
+        -- 未取得原生快照时，不能把已经挂上的作者骨架当成原生骨架。
+        if already_bound then return select_heel(selected, data.FbxPath, state.resource_path) end
         local transform = get_transform(root)
-        return select_heel(data,original,state.resource_path,function(name)
+        return select_heel(selected, data.FbxPath, state.resource_path, function(name)
             return joint(transform,name) ~= nil
         end)
     end
 
-    function helper.select_small_sole(data, already_bound, root, state, entry)
-        local selected = helper.select_neck_resource("RYUJIN_SML", root, data, state, entry, resource.small_native_basis)
-        return helper.select_heel_resource(selected, data.FbxPath, root, state, already_bound)
+    function helper.upgrade_small_sole(data, native, native_path)
+        return select_heel(data, data.FbxPath, native_path, function(name) return native.names[name] == true end)
     end
 
     -- 原链与标签交叉检查；目标链仍由原有延后任务在引擎提交后独立验证。
@@ -4232,6 +4264,38 @@ local nonhuman_family = (function()
             end
         end
         return true
+    end
+
+    local small_bases, small_roots, small_generation = {}, {}, scene_generation
+    function helper.read_small_basis(root, state)
+        local motion, skeleton = address(state.motion), address(state.custom_skeleton)
+        local root_id = address(root)
+        if not motion or not skeleton or not root_id then return end
+        if small_generation ~= scene_generation then
+            small_roots, small_generation = {}, scene_generation
+        end
+        local witness = small_roots[root_id]
+        if witness and witness.motion == motion and witness.skeleton == skeleton then
+            return small_bases[witness.path], witness.path
+        end
+        local original = API.original_npc_bone_path(root, state.motion, state.custom_skeleton)
+        local native_path = (original or state.resource_path or ""):lower():gsub("\\", "/"):gsub("^@", "")
+            :gsub("%.fbxskel%.%d+$", ".fbxskel")
+        if native_path == "" then return end
+        local basis = small_bases[native_path]
+        if not basis then
+            local transform = get_transform(root)
+            local epoch = read(state.motion, "get_SkeletonConstructCount")
+            if type(epoch) ~= "number" or read(state.motion, "get_JointsConstructed") ~= true
+                or not source_legs(transform, "RYUJIN_SML") then return end
+            basis = heel.capture_native_basis(transform, read)
+            if not basis or read(state.motion, "get_JointsConstructed") ~= true
+                or read(state.motion, "get_SkeletonConstructCount") ~= epoch
+                or address(get_transform(root)) ~= address(transform) then return end
+            small_bases[native_path] = basis
+        end
+        small_roots[root_id] = {motion=motion, skeleton=skeleton, path=native_path}
+        return basis, native_path
     end
 
     -- 仅补原骨架缺失的小指，不覆盖已有小指动画；两侧无名指必须完整。
@@ -4298,16 +4362,41 @@ local nonhuman_family = (function()
         return helper.admitted(entry, visual)
     end
 
+    local function admission_context(character)
+        local context = read(character, "get_NpcContext")
+        if context then return context end
+        -- 部分常驻 NPC 的 Character 不直接暴露上下文。从现役控制器核对同一角色后读取。
+        local root = get_game_object_quiet(character)
+        local core = root and get_component(root, "app.NpcCharacterCore")
+        if not core or not same_runtime_object(read(core, "get_GameObject"), root) then return end
+        local access = read(core, "get_Access")
+        if not access or not same_runtime_object(read(access, "get_Character"), character) then return end
+        local controller = read(read(access, "get_NpcEntity"), "get_VisualController")
+        local _, owner = safe_field(controller, "_Owner")
+        local _, owner_access = safe_field(controller, "_Access")
+        local _, destroying = safe_field(controller, "_IsDestroy")
+        if destroying ~= false or not same_runtime_object(owner, root)
+            or not same_runtime_object(owner_access, access) then return end
+        local holder = read(access, "get_ContextHolder")
+        if read(holder, "get_Valid") ~= true or read(holder, "get_IsDestroyed") ~= false then return end
+        context = read(holder, "get_Npc")
+        local _, fixed = safe_field(context, "NpcID_Fixed")
+        return type(fixed) == "number" and context or nil
+    end
+
     function helper.admitted(entry, visual)
         if entry.wmp_admitted ~= nil then return entry.wmp_admitted end
         local allowed = admission.enabled ~= false
+        local context
         if allowed and next(admission.disabled_ids) then
             local id = entry.npc_id
             if not id then
                 local now = normal_runtime_clock()
                 if entry.wmp_id_retry and now < entry.wmp_id_retry then return false end
                 entry.wmp_id_retry = now + (tonumber(config.inspect_interval) or 1.0)
-                id = API.context_npc_id(entry.character)
+                context = admission_context(entry.character)
+                local _, fixed = safe_field(context, "NpcID_Fixed")
+                id = fixed and build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed]
                 if not id then return false end
                 entry.npc_id, entry.wmp_id_retry = id, nil
                 entry.wmp_context_npc_id = id
@@ -4320,23 +4409,37 @@ local nonhuman_family = (function()
             entry.wmp_admission_retry = now + (tonumber(config.inspect_interval) or 1.0)
             local values = constants()
             if not values then return false end
-            local species, skeleton
+            local species
             if visual then
-                species, skeleton = read(visual, "get_Species"), read(visual, "get_SkeletonType")
+                species = read(visual, "get_Species")
             else
-                local context = read(entry.character, "get_NpcContext")
-                if not context then return false end
-                local species_ok, skeleton_ok
-                species_ok, species = safe_field(context, "Species")
-                skeleton_ok, skeleton = safe_field(context, "SkeletonType")
-                if not species_ok or not skeleton_ok then return false end
+                context = context or admission_context(entry.character)
+                local found
+                found, species = safe_field(context, "Species")
+                if not found then return false end
+                if context and not entry.wmp_context_npc_id then
+                    local _, fixed = safe_field(context, "NpcID_Fixed")
+                    local id = fixed and build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed]
+                    if id then entry.wmp_context_npc_id, entry.npc_id = id, id end
+                end
             end
-            if species == nil or skeleton == nil then return false end
+            if species == nil then return false end
             if species == values.species then
                 allowed = admission.wyverian_enabled ~= false
-                if allowed and skeleton == values.small and admission.small_wyverian_enabled == false then
-                    local npc_id = entry.npc_id or read_npc_id(entry.character, get_game_object(entry.character))
-                    allowed = npc_id == "NPC201_00_035"
+                if allowed and admission.small_wyverian_enabled == false then
+                    local skeleton
+                    if visual then
+                        skeleton = read(visual, "get_SkeletonType")
+                    else
+                        local found
+                        found, skeleton = safe_field(context, "SkeletonType")
+                        if not found then return false end
+                    end
+                    if skeleton == nil then return false end
+                    if skeleton == values.small then
+                        local npc_id = entry.npc_id or read_npc_id(entry.character, get_game_object(entry.character))
+                        allowed = npc_id == "NPC201_00_035"
+                    end
                 end
             end
         end
@@ -4380,7 +4483,11 @@ local nonhuman_family = (function()
         local accepted = helper.admitted(entry or {character = character, npc_id = npc_id})
         if accepted and skeleton == values.small and not scene_transition.active then
             local motion = get_component(root, "via.motion.Motion")
-            if motion then remember_neck(root, motion) end
+            if motion then
+                remember_neck(root, motion)
+                local state = probe_candidate_bone_state(root, "root")
+                if state then helper.read_small_basis(root, state) end
+            end
         end
         return accepted, accepted and entry and entry.ubs_private_skeleton
     end
@@ -4444,6 +4551,7 @@ local nonhuman_family = (function()
         classify = function(...) return helper.classify(...) end,
         path = resource_path_from_bone_data,
         normalized = function(path) return tostring(path or ""):gsub("\\", "/"):lower():gsub("^@", ""):gsub("%.%d+$", "") end,
+        owns_previous_bone = function(root, state, entry) return API.owns_previous_npc_bone(root, state, entry) end,
         current_name = function(path, profile)
             if profile == "RYUJIN_NML" then return helper.adult_sole_resource(path) end
             return heel.current_name(path) or resource.private_name(path, "WMP_Neck_r114_")
@@ -4565,6 +4673,7 @@ local nonhuman_ik = (function()
         end,
     }
     local apply_retarget = retarget.new(native_leg_env)
+    API.release_npc_retarget = retarget.new_release(native_leg_env)
     native_leg_env.prepare_placement = nonhuman_family.prepare_adult_placement
     local apply_adult_support = retarget.new_support(native_leg_env)
     if re and re.on_script_reset then
@@ -4708,7 +4817,7 @@ local nonhuman_ik = (function()
             return nil
         end
         local assigned = normalized(path) == normalized(destination)
-        if assigned and not resume then
+        if assigned and not resume and not API.owns_npc_ik(candidate.obj, component, path) then
             record(entry, profile, "skipped", "already uses human IK; check old Core overrides")
             return nil
         end
@@ -4731,7 +4840,8 @@ local nonhuman_ik = (function()
             profile = profile, candidate = candidate_address,
             component = component_address, motion = motion_address,
             skeleton = skeleton_address, desired = normalized(desired),
-            original_ik_path = normalized(path), generation = scene_generation,
+            original_ik_path = path, original_ik_ready = not assigned and read(component, "get_Setuped") == true,
+            generation = scene_generation,
             dictionary = dictionary_generation, checks = 0, next_check = 0,
             resume = resume or nil, assigned = assigned or nil,
             retarget_sex = retarget.sex(profile, body_id, entry.npc_id),
@@ -4879,7 +4989,7 @@ local nonhuman_ik = (function()
         -- placement phase at the existing ownership check, without reapplying offsets.
         local placement = entry.adult_support
         if placement and not placement.current(root) and placement.restore(root) then
-            entry.adult_support, entry.retire_adult_support = nil, nil
+            entry.adult_support = nil
         end
 
         local legs = entry.nonhuman_ik_pending or entry.nonhuman_ik
@@ -4916,7 +5026,7 @@ local nonhuman_ik = (function()
     local function complete(plan, candidate, motion)
         local detail = "native_setup=true; checks=" .. plan.checks
         if plan.retarget_sex then
-            local ok, result, rig = pcall(apply_retarget, candidate, plan.retarget_sex, plan.source_skeleton)
+            local ok, result, rig, native_empty = pcall(apply_retarget, candidate, plan.retarget_sex, plan.source_skeleton)
             if ok and result == "no_owned_rig" then
                 return "pending", "waiting for native leg retarget rig"
             end
@@ -4927,6 +5037,7 @@ local nonhuman_ik = (function()
             detail = detail .. "; human_leg_retarget=" .. (ok and result or "call_failed")
             plan.retarget_ready = ok and (result == "applied" or result == "existing_profile")
             plan.retarget_rig = plan.retarget_ready and rig or nil
+            if ok and native_empty then API.record_npc_retarget(candidate, rig, plan.retarget_sex) end
         end
         -- Small linked poses already watch their own construction epoch.
         if plan.profile == "RYUJIN_NML" then plan.motion_epoch = motion_epoch(motion) end
@@ -4951,12 +5062,12 @@ local nonhuman_ik = (function()
             if placement then
                 local owner = native_address(root)
                 entry.adult_support = placement
-                entry.retire_adult_support = function()
+                entry.retire_adult_support = function(release)
                     if scene_transition.active or entry.scene_generation ~= scene_generation
                         or not is_valid_managed_object(entry.character) then return end
                     local current = read(entry.character, "get_GameObject")
                     if is_valid_managed_object(current) and native_address(current) == owner then
-                        placement.restore(current)
+                        if release then placement.release(current) else placement.restore(current) end
                     end
                 end
             end
@@ -5028,8 +5139,8 @@ local nonhuman_ik = (function()
             if normalized(resource_path(skeleton, "get_SkeletonResourceHandle")) ~= plan.desired then
                 return "skipped", "target skeleton path not applied"
             end
-            local expected_ik = plan.assigned and normalized(destination) or plan.original_ik_path
-            if normalized(resource_path(component, "get_IkLeg2Asset")) ~= expected_ik then
+            local expected_ik = plan.assigned and destination or plan.original_ik_path
+            if normalized(resource_path(component, "get_IkLeg2Asset")) ~= normalized(expected_ik) then
                 return "skipped", "native IK changed during bone application"
             end
             if read(motion, "get_JointsConstructed") ~= true then return "pending", "target joints not constructed" end
@@ -5053,7 +5164,9 @@ local nonhuman_ik = (function()
             assert(result == 0, "native IK resource guard=" .. tostring(result))
             plan.assigned = true
             metrics.assigned = metrics.assigned + 1
-            assert(normalized(resource_path(component, "get_IkLeg2Asset")) == normalized(destination), "IK setter readback mismatch")
+            local applied = resource_path(component, "get_IkLeg2Asset")
+            assert(normalized(applied) == normalized(destination), "IK setter readback mismatch")
+            API.record_npc_ik(candidate, component, plan.original_ik_path, applied, plan.original_ik_ready)
             if read(component, "get_Setuped") == true then
                 return complete(plan, candidate, motion)
             end
@@ -5421,10 +5534,10 @@ local nonhuman_forefoot = (function()
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local function owns_joints(restoring)
-                if read(motion, "get_JointsConstructed") ~= true
-                    or tonumber(read(motion, "get_SkeletonConstructCount")) ~= epoch then return false end
-                return not restoring or (address(get_component(root, "via.motion.Motion")) == motion_id
-                    and address(current_carrier()) == carrier_id)
+                if restoring and (address(get_component(root, "via.motion.Motion")) ~= motion_id
+                    or address(current_carrier()) ~= carrier_id) then return false end
+                return read(motion, "get_JointsConstructed") == true
+                    and tonumber(read(motion, "get_SkeletonConstructCount")) == epoch
             end
             if options.adult_sole then
                 load_adult_sole()
@@ -5443,7 +5556,11 @@ local nonhuman_forefoot = (function()
         return linked
     end
 
-    function helper.remember_small_sockets(plan, root, resumed)
+    function helper.remember_small_sockets(plan, root, resumed, entry)
+        if entry.small_native_sockets then
+            plan.small_sockets = entry.small_native_sockets
+            return
+        end
         if resumed then
             -- The original socket is no longer on the loaded replacement after a script reset.
             plan.small_sockets = stock_small_sockets
@@ -5538,7 +5655,7 @@ local nonhuman_forefoot = (function()
         if not plan or not bone_ok then return end
         entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
         API.adult_forward.retire(entry)
-        entry.nonhuman_forefoot_pending = plan
+        entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
     end
 
@@ -5567,6 +5684,7 @@ local nonhuman_forefoot = (function()
             end
         end
 
+        if plan.hot_chest then return nil end
         -- 既有专属和作者路径以已识别的直系装备子对象为准。
         local transform = read(root_transform, "get_Child")
         local parts, seen, body_count = {}, {}, 0
@@ -5777,7 +5895,13 @@ local nonhuman_forefoot = (function()
         if not parts and plan.chest_address then
             -- Core can retain the previous Body during a rebuild. Require
             -- agreement with the currently accepted outfit and its loaded slot.
-            local _, chest = API.owned_wyverian(entry.character, root, entry)
+            local chest
+            if plan.hot_chest then
+                chest = API.read_reload_chest(entry.character, root, entry.wmp_context_npc_id or entry.npc_id)
+            else
+                local _, owned_chest = API.owned_wyverian(entry.character, root, entry)
+                chest = owned_chest
+            end
             local id = chest and address(chest.chest_object)
             if id and chest.chest_body_id == plan.body_id
                 and (plan.recheck_body or id ~= plan.chest_address or chest.chest_name ~= plan.chest_name) then
@@ -5916,6 +6040,32 @@ local nonhuman_forefoot = (function()
         return applied > 0 and "applied" or "not_needed", detail, rows
     end
 
+    function API.forefoot_root_ready(entry, plan, root, motion, skeleton)
+        local motion_id, skeleton_id = address(motion), address(skeleton)
+        if motion_id ~= plan.motion or skeleton_id ~= plan.skeleton then
+            return "skipped", "forefoot root components changed"
+        end
+        local active, prior_epoch = API.forefoot_reload_witness(entry, plan, root, motion, skeleton, normalized)
+        local current
+        if API.skeleton_path then
+            local ok, path = pcall(API.skeleton_path, skeleton)
+            if ok then current = normalized(path) end
+        else
+            current = path_of(skeleton, "get_SkeletonResourceHandle")
+        end
+        if current ~= plan.desired then
+            local detail = "forefoot skeleton not ready; expected=" .. plan.desired
+                .. "; current=" .. (current and current ~= "" and current or "<unavailable>")
+            return active and plan.checks < max_checks and "pending" or "skipped", detail
+        end
+        local epoch = prior_epoch and read(motion, "get_SkeletonConstructCount")
+        if read(motion, "get_JointsConstructed") ~= true
+            or prior_epoch and (type(epoch) ~= "number" or epoch == prior_epoch) then
+            return active and plan.checks >= max_checks and "skipped" or "pending", "waiting for target skeleton/IK"
+        end
+        return "ready"
+    end
+
     function helper.update(entry, now)
         local plan = entry.nonhuman_forefoot_pending
         -- IK 在同一注册轮次先更新。等待 IK 时不消耗装备检查次数。
@@ -5938,10 +6088,10 @@ local nonhuman_forefoot = (function()
             local root = read(entry.character, "get_GameObject")
             if not is_valid_managed_object(root) or address(root) ~= plan.root then return "skipped", "root changed" end
             local motion, skeleton = get_component(root, "via.motion.Motion"), get_component(root, "via.motion.CustomSkeleton")
-            if address(motion) ~= plan.motion or address(skeleton) ~= plan.skeleton
-                or path_of(skeleton, "get_SkeletonResourceHandle") ~= plan.desired then return "skipped", "root skeleton changed" end
-            if read(motion, "get_JointsConstructed") ~= true then
-                return "pending", "waiting for target skeleton/IK"
+            local ready, reason = API.forefoot_root_ready(entry, plan, root, motion, skeleton)
+            if ready ~= "ready" then
+                if ready == "skipped" then entry.forefoot_root_failure = reason end
+                return ready, reason
             end
             local ik = get_component(root, "via.motion.IkLeg2")
             if path_of(ik, "get_IkLeg2Asset") ~= "motion/npc/decorate/ikleg/npcikleg_default.ikleg2" then
@@ -6062,6 +6212,18 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                         or nonhuman_family.select_small_sole
                     root_data, helper_data = nonhuman_family.choose_repair(bone_data, resume, select_resource,
                         candidate.obj, normal_bone_state, cache_entry)
+                    if neck_profile == "RYUJIN_SML" and resume and resume.private_resource then
+                        local basis, native_path = nonhuman_family.read_small_basis(candidate.obj, normal_bone_state)
+                        if basis then
+                            cache_entry.small_native_sockets = basis.sockets
+                            local _, _, _, previous_mode = nonhuman_family.heel_resource(normal_bone_state.resource_path)
+                            if previous_mode == "9" then
+                                local next_data = nonhuman_family.upgrade_small_sole(bone_data, basis, native_path)
+                                local _, _, _, next_mode = nonhuman_family.heel_resource(resource_path_from_bone_data(next_data))
+                                if next_mode == "11" or next_mode == "12" then root_data, helper_data = next_data, next_data end
+                            end
+                        end
+                    end
                     nonhuman_ik.retarget(nonhuman_plan, helper_data)
                     if resume then
                         performance.nonhuman_reload_resumed = (performance.nonhuman_reload_resumed or 0) + 1
@@ -6083,9 +6245,13 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                     and expected_readiness_signature and nonhuman_fingers.prepare(candidate, normal_bone_state, cache_entry, helper_data, resume)
                 local forefoot_plan = cache_entry and registered[tostring(character)] == cache_entry
                     and expected_readiness_signature and nonhuman_forefoot.prepare(candidate, normal_bone_state, cache_entry, helper_data, body_id or target.body_id, resume)
-                if forefoot_plan and target.wyverian_fallback then
-                    forefoot_plan.chest_name = resolution.chest_state.chest_name
-                    forefoot_plan.chest_address = resolution.chest_state.chest_object:get_address()
+                if forefoot_plan then
+                    local chest = resolution.chest_state
+                    if target.wyverian_fallback or chest.source == "wmp_hot_armor_creator" then
+                        forefoot_plan.chest_name = chest.chest_name
+                        forefoot_plan.chest_address = chest.chest_object:get_address()
+                        forefoot_plan.hot_chest = chest.source == "wmp_hot_armor_creator"
+                    end
                 end
                 if forefoot_plan and neck_profile == "RYUJIN_SML" then
                     local path, _, _, version = nonhuman_family.heel_resource(forefoot_plan.desired)
@@ -6094,7 +6260,7 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                         forefoot_plan.shared_foot = version == "12"
                         forefoot_plan.heel_proxy = (version == "8" or linked) and 4 or 1
                         if linked then
-                            nonhuman_forefoot.remember_small_sockets(forefoot_plan, candidate.obj, resume)
+                            nonhuman_forefoot.remember_small_sockets(forefoot_plan, candidate.obj, resume, cache_entry)
                         end
                     end
                 end
@@ -6106,8 +6272,10 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                     original_path, not options.event_setupper and API.expression_scope(cache_entry, candidate.obj),
                     options.event_setupper, root_obj, cache_entry)
                 if final_ok and neck_profile and cache_entry and API.record_wyverian_skeleton then
+                    local stock_body = (target.wyverian_fallback or target.stock_fallback) and target.body_id or nil
                     API.record_wyverian_skeleton(cache_entry, resolution.chest_state.chest_name,
-                        original_path, resource_path_from_bone_data(helper_data))
+                        original_path, resource_path_from_bone_data(helper_data), stock_body,
+                        resolution.chest_state.chest_object)
                 end
                 if final_ok and neck_profile == "RYUJIN_NML" then
                     -- A retained root skips the repeat bone write and still needs its head controller.
@@ -6579,7 +6747,7 @@ end
 -- 保留稳定版 Hook 和 UpdateMotion 路径；完成应用后命中 apply_once 快速路径。
 
 -- 原生更新只登记或刷新 last_seen，不在此 Hook 内执行资源替换。
-local function register_character(character, source, replace_entry)
+local function register_character(character, source, replace_entry, restore_current)
     if not character or scene_transition.active then
         return
     end
@@ -6600,7 +6768,7 @@ local function register_character(character, source, replace_entry)
         local ignored_type = type_ok and (type_name == "app.PorterCharacter" or type_name == "app.OtomoCharacter")
             and type_name or nil
         stats.seen = stats.seen + 1
-        API.retire_registered_entry(registered[key])
+        API.retire_registered_entry(registered[key], restore_current)
         registered[key] = {
             character = character,
             ignored_runtime_type = ignored_type,
@@ -6826,7 +6994,8 @@ local function update_registered()
             if not entry.character or not is_valid_managed_object(entry.character) then API.forget_npc_bone(entry) end
             API.retire_registered_entry(entry)
             registered[key] = nil
-        elseif config.enabled and not entry.ignored_runtime_type and nonhuman_family.admitted(entry) then
+        elseif config.enabled and not entry.ignored_runtime_type and nonhuman_family.admitted(entry)
+            and not (entry.outfit_refresh_task and API.waits_for_outfit_refresh(entry.outfit_refresh_task)) then
             if entry.nonhuman_ik_pending then nonhuman_ik.update(entry, now) end
             if entry.adult_head_pending then nonhuman_ik.update_head(entry, now) end
             if entry.nonhuman_fingers_pending then nonhuman_fingers.update(entry, now) end
@@ -6900,8 +7069,9 @@ end
 -- 菜单重建保留人物根；只唤醒对应注册项，并保留首次挂骨前的独立资源用于取消。
 (function()
     local identity = avm_identity
+    local Armor = assert(loadfile("reframework/autorun/WildsMakeoverProject/ArmorProfile.lua"))()
     local requests, variants, originals, generation, scope = {}, {}, {}, scene_generation
-    local queues = {requests,variants}
+    local pending = {}
     local terminal = { ready = true, native_restored = true, native_unmodified = true,
         failed = true, superseded = true }
 
@@ -6959,7 +7129,9 @@ end
     end
 
     local function set(task, status, reason)
+        if terminal[task.status] then return end
         task.status, task.reason = status, reason
+        if terminal[status] then pending[task] = nil end
     end
 
     function API.npc_reload(request)
@@ -6974,10 +7146,12 @@ end
         local queue = request.variant_only and variants or requests
         local previous = queue[request.npc_id]
         if same(request, previous) then return receipt(previous) end
+        if previous then set(previous, "superseded", "request_superseded") end
         local task = { npc_id = request.npc_id, root = request.root, input = request.input,
             outfit = request.outfit, revision = request.revision, generation = scene_generation,
-            status = "queued", reason = "queued", variant_only = request.variant_only }
-        queue[task.npc_id] = task
+            status = "queued", reason = "queued", variant_only = request.variant_only,
+            deadline = normal_runtime_clock() + 15 }
+        queue[task.npc_id], pending[task] = task, true
         return receipt(task)
     end
 
@@ -6988,19 +7162,98 @@ end
         return receipt(task)
     end
 
-    function API.capture_npc_bone(root, motion, skeleton, entry)
+    function API.npc_reload_cancel(request)
+        if type(request) ~= "table" then return false, "invalid_npc_reload_request" end
+        local task = (request.variant_only and variants or requests)[request.npc_id]
+        if not same(request, task) then return receipt(request, "superseded", "request_superseded") end
+        if not terminal[task.status] then set(task, "superseded", "request_cancelled") end
+        return receipt(task)
+    end
+
+    local resolve
+
+    local function original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
+        local original = originals[key]
+        if not original or (original.motion == motion_id and original.skeleton == skeleton_id) then return original end
+        -- 同一 NPC 换了原生部件时，以当前控制器的新输入和已验证的骨架归属接续。
+        if not input or not original.input or input == original.input then
+            return nil, "bone_components_changed"
+        end
+        local actual = path(skeleton)
+        local baseline = original.path or original.backend and original.backend.path
+        if not same_path(actual, baseline) and not same_path(actual, original.owned_path) then
+            if not API.capture_original then return nil, "bone_resource_changed" end
+        end
+        if API.capture_original then
+            local source, reason = protected(function() return API.capture_original(root, motion, skeleton) end)
+            if not source then return nil, reason or "restore_baseline_unavailable" end
+            if baseline and not same_path(source.path, baseline) then return nil, "bone_resource_changed" end
+            original.backend, original.backend_reason = source, nil
+        elseif original.unavailable then
+            return nil, "restore_baseline_unavailable"
+        end
+        original.motion, original.skeleton = motion_id, skeleton_id
+        return original
+    end
+
+    local function ik_key(path)
+        if type(path) == "string" then
+            return path:gsub("^@", ""):lower():gsub("\\", "/"):gsub("%.ikleg2%.%d+$", ".ikleg2")
+        end
+    end
+
+    local function ik_owner(root, component)
+        local key = address(root)
+        local component_id = address(component)
+        if key and component_id and address(read(component, "get_GameObject")) == key then
+            return originals[key], component_id
+        end
+    end
+
+    -- 只登记 WMP 已提交且读回的写入。同一根重建骨架时，原生腿部组件可能没有随之更换。
+    function API.record_npc_ik(root, component, before, applied, ready)
+        local original, component_id = ik_owner(root, component)
+        if not original or not ik_key(before) or not ik_key(applied) or ik_key(before) == ik_key(applied) then return end
+        original.ik = {component=component_id, path=before, applied=ik_key(applied), ready=ready}
+    end
+
+    function API.owns_npc_ik(root, component, path)
+        local original, component_id = ik_owner(root, component)
+        local ik = original and original.ik
+        return ik and ik.component == component_id and ik.applied == ik_key(path)
+    end
+
+    function API.record_npc_retarget(root, rig, sex)
+        local original = originals[address(root)]
+        if original then original.retarget = {component=rig, sex=sex} end
+    end
+
+    function API.owns_previous_npc_bone(root, state, entry)
+        local original = originals[address(root)]
+        return entry.npc_bone_input ~= nil and original and original.input
+            and original.input ~= entry.npc_bone_input
+            and same_path(path(state.custom_skeleton), original.owned_path)
+    end
+
+    function API.capture_npc_bone(root, motion, skeleton, entry, input)
         local key, motion_id, skeleton_id = address(root), address(motion), address(skeleton)
         if not key or not motion_id or not skeleton_id then return nil, "bone_identity_unavailable" end
         if entry then entry.npc_bone_root = key end
-        local original = originals[key]
-        if original and (original.motion ~= motion_id or original.skeleton ~= skeleton_id) then
-            return nil, "bone_components_changed"
+        if not input and entry then
+            input = entry.npc_bone_input
+            if not input and not originals[key] and entry.npc_id then
+                local owner = resolve({npc_id=entry.npc_id,root=key})
+                input = owner and address(owner.input)
+            end
         end
+        local original, changed = original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
+        if changed then return nil, changed end
         if API.capture_original then
-            original = original or {motion=motion_id, skeleton=skeleton_id, unavailable=true}
+            local first_mount = original == nil and entry ~= nil and registered[tostring(entry.character)] == entry
+            original = original or {motion=motion_id, skeleton=skeleton_id, input=input, unavailable=true}
             if not original.backend then
                 original.backend, original.backend_reason = protected(function()
-                    return API.capture_original(root, motion, skeleton)
+                    return API.capture_original(root, motion, skeleton, first_mount)
                 end)
             end
             original.stage_path, original.stage_epoch = path(skeleton), read(motion, "get_SkeletonConstructCount")
@@ -7015,7 +7268,7 @@ end
         end
         -- UBS 的已选配置公布前上游可能已经挂骨；此处不能把作者资源当作原装。
         if API.outfit_profile then
-            originals[key] = { motion = motion_id, skeleton = skeleton_id, unavailable = true,
+            originals[key] = { motion = motion_id, skeleton = skeleton_id, input = input, unavailable = true,
                 stage_path = path(skeleton), stage_epoch = read(motion, "get_SkeletonConstructCount") }
             return true
         end
@@ -7028,7 +7281,7 @@ end
             if not holder then return nil, "native_bone_holder_pending" end
             holder:add_ref()
             if read(holder, "get_ResourcePath") ~= original_path then return nil, "native_bone_holder_mismatch" end
-            originals[key] = { motion = motion_id, skeleton = skeleton_id,
+            originals[key] = { motion = motion_id, skeleton = skeleton_id, input = input,
                 path = original_path, holder = holder, resource = resource,
                 joint_count = read(motion, "get_JointCount"),
                 stage_path = original_path, stage_epoch = read(motion, "get_SkeletonConstructCount") }
@@ -7047,6 +7300,14 @@ end
         end
     end
 
+    local function release_owned_retarget(root, original)
+        local retarget = original and original.retarget
+        if not retarget then return "ready" end
+        local status, detail = API.release_npc_retarget(root, retarget.component, retarget.sex)
+        if status == "ready" then original.retarget = nil end
+        return status, detail
+    end
+
     function API.prepare_npc_stock(root, motion, skeleton, entry, body)
         if not API.prepare_stock then return true end
         local original = originals[address(root)]
@@ -7055,9 +7316,23 @@ end
             entry.stock_prepare_reason = original and original.backend_reason or "restore_baseline_unavailable"
             return false, entry.stock_prepare_reason
         end
-        local status, reason = API.prepare_stock(root, motion, skeleton, original.backend, entry, body)
+        -- 切回普通装备时只收回 WMP 原先装到空槽的 Rig。
+        local status, reason = release_owned_retarget(root, original)
+        if status == "ready" then
+            status, reason = API.prepare_stock(root, motion, skeleton, original.backend, entry, body)
+        end
         entry.stock_prepare_status, entry.stock_prepare_reason = status, reason
         return status == "ready", reason
+    end
+
+    function API.forefoot_reload_witness(entry, plan, root, motion, skeleton, normalize)
+        local task = entry.npc_bone_input and requests[entry.wmp_context_npc_id]
+        if not task or terminal[task.status] or task.generation ~= scene_generation
+            or task.root ~= address(root) or task.input ~= entry.npc_bone_input or task.outfit ~= plan.body_id then return end
+        local original = originals[task.root]
+        if not original or original.motion ~= address(motion) or original.skeleton ~= address(skeleton)
+            or normalize(original.owned_path) ~= plan.desired then return end
+        return true, original.reconstructing and original.stage_epoch or nil
     end
 
     function API.record_npc_bone(root, motion, skeleton, expected, status)
@@ -7073,7 +7348,7 @@ end
     end
 
     -- 每次从当前 NpcManager 取对象；请求只包含跨 VM 的标量身份。
-    local function resolve(task)
+    resolve = function(task)
         local manager = sdk.get_managed_singleton("app.NpcManager")
         if not manager then return nil, "npc_manager_pending" end
         local members = {}
@@ -7113,40 +7388,85 @@ end
         local _, object = safe_field(creator, "_Object")
         if not same_runtime_object(visual, current.input) or not is_valid_managed_object(object)
             or read(object, "get_Valid") ~= true then return end
-        local name = get_game_object_name(object)
-        return object, name, body_id_from_object_name(name), creators
+        return object, creators
     end
 
-    function API.ordinary_reload_target(character, root, entry, npc_id)
+    local function current_input_body(input)
+        local ok, body, instantiated = pcall(Armor.source_body_id, input, true)
+        if ok and body and instantiated == body then return body end
+    end
+
+    local function reload_chest(current, outfit)
+        local object = equipped_chest(current)
+        if not object then return end
+        -- 创建器归属已核对。套装身份取同一输入的胸甲编号，保留实际对象名供诊断。
+        local body = current_input_body(current.input)
+        if body ~= outfit then return end
+        local name = get_game_object_name(object)
+        local gender = body:sub(3, 4) == "03" and 1 or 0
+        return {chest_object=object, chest_name=name, chest_body_id=body,
+            source="wmp_hot_armor_creator", cache_route="direct"}, gender
+    end
+
+    function API.read_reload_chest(character, root, npc_id)
         local task = requests[npc_id]
-        if not task or not task.outfit or task.variant_only then return end
+        if not task or not task.outfit or task.generation ~= scene_generation or task.root ~= address(root)
+            or task.status == "superseded" then return end
         local current = resolve(task)
-        if not current or not same_runtime_object(current.character, character)
-            or not same_runtime_object(current.root, root) then return end
-        local object, name, body = equipped_chest(current)
-        if body ~= task.outfit or auto_by_body_id[body] then return end
-        local _, gender = safe_field(current.input, "_Gender")
-        local family = task.outfit:match("^(ch0[23])_%d%d%d_%d%d%d2$")
-        if not family or gender ~= (family == "ch03" and 1 or 0) then return end
+        if not current or not same_runtime_object(current.character, character) then return end
+        local chest, gender = reload_chest(current, task.outfit)
+        -- 已接收的换装不能再从尚未换掉的旧模型判断骨架。
+        return chest, gender, not chest
+    end
+
+    function API.ordinary_reload_target(entry, outfit, gender, stock_only)
+        local authored = auto_by_body_id[outfit]
+        -- getParts 可能仍取不到新胸甲。已验证的组件不需要再经过未命中缓存。
+        if not stock_only and API.has_active_auto_bone_profile(authored) then return authored, "auto_by_body_id" end
         local target = entry.stock_reload_target
-        if not target or target.body_id ~= task.outfit then
-            target = {body_id = task.outfit, bone_system_body_id = task.outfit, stock_fallback = {
+        if not target or target.body_id ~= outfit then
+            local fallback = {
                 FbxPath = gender == 1 and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
                 Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
                 HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
-            }}
+            }
+            target = {body_id = outfit, bone_system_body_id = outfit, stock_fallback = fallback}
+            if nonhuman_family.can_take_owned_wyverian(entry) then target.wyverian_fallback = fallback end
             entry.stock_reload_target = target
         end
-        return target, {chest_object=object, chest_name=name, chest_body_id=body,
-            source="wmp_owned_armor_creator", cache_route="direct"}
+        return target, "wmp_stock_reload"
+    end
+
+    function API.waits_for_outfit_refresh(task)
+        return requests[task.npc_id] == task and not terminal[task.status] and task.backend_refresh_wait == true
+    end
+
+    local function refresh_backend_outfit(task, current)
+        if not API.refresh_outfit or task.backend_refresh_done then return end
+        local chest = reload_chest(current, task.outfit)
+        if not chest then return end
+        if task.backend_refresh_wait then
+            local called, ready = pcall(API.outfit_refresh_ready, current.root, chest.chest_object)
+            if not called then record_event("outfit_backend_refresh_error", tostring(ready)) end
+            if called and not ready then return end
+            task.backend_refresh_wait, task.backend_refresh_done = nil, true
+            return
+        end
+        local called, result = pcall(API.refresh_outfit, current.root, chest.chest_object)
+        if not called then record_event("outfit_backend_refresh_error", tostring(result)) end
+        -- UBS publishes its selected profile in its own update. Let it finish
+        -- before WMP can interpret the temporarily missing profile as stock.
+        task.backend_refresh_wait = called and result == "queued" and type(API.outfit_refresh_ready) == "function" or nil
+        task.backend_refresh_done = not task.backend_refresh_wait and (not called or result ~= "pending")
     end
 
     local function ready_armor(current,body_id)
         if read(current.controller,"isBodyReady()") ~= true or read(current.controller,"get_IsEnd()") ~= true then
             return nil,"avm_model_pending"
         end
-        local object, name, body, creators = equipped_chest(current)
+        local object, creators = equipped_chest(current)
         if not object then return nil,"avm_chest_pending" end
+        local body = current_input_body(current.input)
         if body ~= body_id then return nil,"request_superseded" end
         local parts, has_mesh = {}, false
         for slot = 0, math.min(creators:get_size()-1,5) do
@@ -7167,7 +7487,8 @@ end
             end
         end
         if not has_mesh then return nil,"avm_materials_pending" end
-        return parts,{chest_object=object,chest_name=name,chest_body_id=body,source="npc_avm",cache_route="direct"}
+        return parts,{chest_object=object,chest_name=get_game_object_name(object),chest_body_id=body,
+            source="npc_avm",cache_route="direct"}
     end
 
     function API.current_avm_armor(id,root,body)
@@ -7201,18 +7522,119 @@ end
         local entry = registered[tostring(current.character)]
         if entry then
             if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
-            API.retire_registered_entry(entry)
+            API.retire_registered_entry(entry, true)
             registered[tostring(current.character)] = nil
+        end
+    end
+
+    local function restore_npc_ik(task, root, original)
+        local ik = original.ik
+        if not ik then return "ready" end
+        local component = get_component(root, "via.motion.IkLeg2")
+        local owner, component_id = ik_owner(root, component)
+        if not owner then return "pending", "native_ik_component_pending" end
+        if component_id ~= ik.component then
+            original.ik = nil
+            return "ready"
+        end
+        local current = ik_key(read(read(component, "get_IkLeg2Asset"), "get_ResourcePath"))
+        if not current then return "pending", "native_ik_asset_pending" end
+        if current == ik_key(ik.path) then
+            if ik.ready and read(component, "get_Setuped") ~= true then
+                return "pending", "waiting_for_native_ik_setup"
+            end
+            original.ik = nil
+            return "ready"
+        end
+        if current ~= ik.applied then return "failed", "native_ik_resource_changed" end
+        if not task.ik_restore_started then
+            local resource = sdk.create_resource("via.motion.IkLeg2Resource", ik.path)
+            local holder = resource and resource:create_holder_global("via.motion.IkLeg2ResourceHolder")
+            if not holder then return "pending", "native_ik_resource_pending" end
+            if ik_key(read(holder, "get_ResourcePath")) ~= ik_key(ik.path) then
+                return "failed", "native_ik_holder_mismatch"
+            end
+            local verified = requests[task.npc_id] == task and not terminal[task.status] and resolve(task)
+            local current_ik = verified and get_component(verified.root, "via.motion.IkLeg2")
+            local current_path = read(read(current_ik, "get_IkLeg2Asset"), "get_ResourcePath")
+            if not verified or not API.owns_npc_ik(verified.root, current_ik, current_path) then
+                return "failed", "native_ik_owner_changed"
+            end
+            holder:add_ref()
+            task.ik_restore_started = true
+            safe_call(current_ik, "set_IkLeg2Asset(via.motion.IkLeg2ResourceHolder)", holder)
+        end
+        return "pending", "waiting_for_native_ik_asset"
+    end
+
+    local function finish_restore(task, current, input, original, restored_path)
+        local status, detail = restore_npc_ik(task, current.root, original)
+        if requests[task.npc_id] ~= task or terminal[task.status] then return end
+        if status ~= "ready" then
+            set(task, status == "pending" and "restore_pending" or "failed", detail)
+            return
+        end
+        original.owned_path, original.input, task.path = nil, input, restored_path
+        set(task, "native_restored", "native_restored")
+    end
+
+    local function declares_hunter_chest(input)
+        local ok, equip = safe_field(input, "_HunterEquipData")
+        if not ok then return end
+        if not equip then return false end
+        local _, armor = safe_field(equip, "_ArmorData")
+        local _, slots = safe_field(armor, "_ArmorParts")
+        local got, chest = pcall(function()
+            return slots and slots:get_size() >= 2 and slots:get_element(1)
+        end)
+        if not got or not chest then return end
+        local _, instantiated = safe_field(chest, "_IsInstantiate")
+        return instantiated
+    end
+
+    local function original_input_witness(task, current)
+        if declares_hunter_chest(current.input) ~= false or equipped_chest(current) then return end
+        local identity = {npc_id=task.npc_id, root=task.root, input=task.input}
+        local generation = task.generation
+        return function()
+            return generation == scene_generation and not scene_transition.active and resolve(identity) ~= nil
         end
     end
 
     local function restore(task, current)
         local state, reason = probe_candidate_bone_state(current.root, "root")
         if not state then set(task, "restore_pending", reason); return end
-        local original = originals[task.root]
+        local input = address(current.input)
+        local held = originals[task.root]
+        local status, detail = release_owned_retarget(current.root, held)
+        if status ~= "ready" then
+            set(task, status == "pending" and "restore_pending" or "failed", detail)
+            return
+        end
+        -- 原装也可以穿猎人装备。只将同一装配器已就绪的真实胸甲交给作者后端验证。
+        local chest = API.native_outfit_readback and declares_hunter_chest(current.input) == true
+            and equipped_chest(current)
+        if chest then
+            local checked, mounted, derived = pcall(API.native_outfit_readback,
+                current.root, chest, state.custom_skeleton)
+            if checked and mounted then
+                if not task.restoring then retire_restore_entry(current) end
+                if held then held.owned_path, held.input = derived and mounted or nil, input end
+                task.path = mounted
+                record_event("native_outfit_delegated", task.npc_id .. " " .. mounted)
+                set(task, "native_restored", "native_outfit_delegated")
+                return
+            end
+        end
+        local original, changed = original_for_input(current.root, state.motion, state.custom_skeleton,
+            task.root, address(state.motion), address(state.custom_skeleton), input)
+        if changed then
+            set(task, changed:find("pending", 1, true) and "restore_pending" or "failed", changed)
+            return
+        end
         if API.restore_original then
             if not original or not original.backend then
-                API.capture_npc_bone(current.root, state.motion, state.custom_skeleton)
+                API.capture_npc_bone(current.root, state.motion, state.custom_skeleton, nil, input)
                 original = originals[task.root]
             end
             if not original or not original.backend then
@@ -7223,11 +7645,11 @@ end
                 set(task, "failed", "bone_components_changed"); return
             end
             if not task.restoring then retire_restore_entry(current); task.restoring = true end
+            local witness = not task.backend_restore_epoch and original_input_witness(task, current) or nil
             local status, detail, restored_path = API.restore_original(current.root, state.motion,
-                state.custom_skeleton, original.backend, task)
+                state.custom_skeleton, original.backend, task, witness)
             if status == "ready" then
-                original.owned_path, task.path = nil, restored_path
-                set(task, "native_restored", "native_restored")
+                finish_restore(task, current, input, original, restored_path)
             else
                 set(task, status == "pending" and "restore_pending" or "failed", detail)
             end
@@ -7262,24 +7684,22 @@ end
             or original.joint_count and read(verified.motion, "get_JointCount") ~= original.joint_count then
             set(task, "restore_pending", "waiting_for_native_joint_construction"); return
         end
-        original.owned_path, task.path = nil, verified.resource_path
-        set(task, "native_restored", "native_restored")
+        finish_restore(task, current, input, original, verified.resource_path)
     end
 
     function API.update_npc_reloads(update)
         if generation ~= scene_generation then
             originals, generation = {}, scene_generation
-            for _, queue in ipairs(queues) do
-                for _, task in pairs(queue) do
-                    if not terminal[task.status] then set(task, "superseded", "scene_changed") end
-                end
+            for task in pairs(pending) do
+                if task.generation ~= generation then set(task, "superseded", "scene_changed") end
             end
         end
-        local pending = false
-        for _, queue in ipairs(queues) do
-            for _, task in pairs(queue) do if not terminal[task.status] then pending = true; break end end
+        if not next(pending) then return update() end
+        local now = normal_runtime_clock()
+        for task in pairs(pending) do
+            if now >= task.deadline then set(task, "failed", "npc_reload_expired") end
         end
-        if not pending then return update() end
+        if not next(pending) then return update() end
         local called, ran, reason = pcall(protected, function()
             local active = {}
             for _, task in pairs(requests) do
@@ -7294,21 +7714,27 @@ end
                     elseif not config.enabled or config.auto_apply_bone == false then
                         set(task, "failed", "bone_backend_disabled")
                     else
+                        refresh_backend_outfit(task, current)
                         if not task.started then
                             normal_player_rejections[tostring(current.character)] = nil
                             local previous = registered[tostring(current.character)]
                             if previous and previous.session_unmatched_key then
                                 session_unmatched_cache[previous.session_unmatched_key] = nil
                             end
-                            register_character(current.character, "WMP.menu_reload", previous)
+                            register_character(current.character, "WMP.menu_reload", previous, true)
                             task.started = true
                         else
                             register_character(current.character, "WMP.menu_reload")
                         end
                         local entry = registered[tostring(current.character)]
-                        if entry then entry.wmp_context_npc_id = task.npc_id end
+                        if entry then
+                            entry.wmp_context_npc_id = task.npc_id
+                            entry.npc_bone_input = address(current.input)
+                            entry.outfit_refresh_task = task.backend_refresh_wait and task or nil
+                        end
                         active[#active + 1] = { task = task, current = current, entry = entry }
-                        set(task, "bone_pending", "waiting_for_bone_stage")
+                        set(task, "bone_pending",
+                            task.backend_refresh_wait and "waiting_for_ubs_outfit_selection" or "waiting_for_bone_stage")
                     end
                 end
             end
@@ -7327,12 +7753,18 @@ end
             end
             for _, row in ipairs(active) do
                 local task, entry = row.task, row.entry
-                if requests[task.npc_id] == task and entry and entry.stock_prepare_status == "failed" then
+                if requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.stock_prepare_status == "failed" then
                     set(task, "failed", entry.stock_prepare_reason)
-                elseif requests[task.npc_id] == task and entry and entry.stock_prepare_status == "pending" then
+                elseif requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.stock_prepare_status == "pending" then
                     set(task, "bone_pending", entry.stock_prepare_reason)
+                elseif requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.forefoot_root_failure then
+                    set(task, "failed", entry.forefoot_root_failure)
                 end
-                if requests[task.npc_id] == task and entry and entry.applied
+                if requests[task.npc_id] == task and not terminal[task.status] and entry and entry.applied
+                    and registered[tostring(entry.character)] == entry
                     and entry.body_id == task.outfit
                     and not (entry.nonhuman_ik_pending or entry.adult_head_pending
                         or entry.nonhuman_fingers_pending or entry.human_aux_pending
@@ -7345,7 +7777,7 @@ end
                         and original.skeleton == address(state.custom_skeleton)
                         and (not original.reconstructing or original.stage_epoch
                             and read(state.motion, "get_SkeletonConstructCount") ~= original.stage_epoch) then
-                        task.path = state.resource_path
+                        original.input, task.path = address(current.input), state.resource_path
                         set(task, "ready", "bone_ready")
                     end
                 end
@@ -7353,12 +7785,8 @@ end
             return true
         end)
         if not called or ran ~= true then
-            for _, queue in ipairs(queues) do
-                for _, task in pairs(queue) do
-                    if not terminal[task.status] then
-                        set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
-                    end
-                end
+            for task in pairs(pending) do
+                set(task, "failed", not called and tostring(ran) or reason or "native_global_frame_not_accepted")
             end
         end
     end
@@ -7538,6 +7966,7 @@ _G.WMPSkeleton = {
     install_identity = API.install_identity,
     npc_reload = API.npc_reload,
     npc_reload_status = API.npc_reload_status,
+    npc_reload_cancel = API.npc_reload_cancel,
     configure_admission = nonhuman_family.configure_admission,
     configure_performance = function(settings)
         if type(API.configure_expressions) ~= "function" then return false, "expression_api_unavailable" end
