@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "29d1dd88880f75d539677c43d83a3bfee0d084106f1d9a8e39d59bc56e3db0f2",
+      "sha256": "6ee15b153a5d1bad6658504c2ea0b4b0fd13f3681fd9c0418ed0af49c7067b24",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "2ae95c483793f07d1a8558698082785b1e2b0dc0093eb25901f481b600e224ae",
+      "sha256": "91f91a7491660c27dc6caed6455093c957c1a102e5b565ba1bf9979aa3a14942",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -791,7 +791,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "b6b54b69baf614553de767a21f01a436ad92c6ccb15c9bbd8c99dc842056abaa",
+      "sha256": "685bffef3e8e533b92d9a62c9fc13c7871aa83de15d1d0402a04ac52e35bcb70",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -871,11 +871,11 @@
       "source": "src/runtime/UbsHunterFaceGate.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
-      "sha256": "4ee0bd5fe0bdbfb16fb49deebe7dcf09417d29d79af85a9cf7b63571882cf90f",
+      "sha256": "aea42d96a2bbea67f38ae309ead5d43e54ae1804c69dbf64d5bd710fe55d37f0",
       "source": "src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
-      "sha256": "e10b0b7b09725d9f17112d1a20e867ea7bdcca2f47adfeba19c9aa165a9c3207",
+      "sha256": "a6e07407ba2e53cdf4f79f7574110330f30fcf1bef07d0b9173e8d66f6f477aa",
       "source": "src/runtime/UbsSkeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/VariantPass.lua": {
@@ -940,5 +940,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.2.4-test11"
+  "version": "1.2.4-test12"
 }

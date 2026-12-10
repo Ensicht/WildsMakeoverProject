@@ -107,7 +107,7 @@ local function install_cbs_fit(env, native, debug, update)
     end
 end
 
-function Module.new(env, changed)
+function Module.new(env, changed, keep_stock_skeleton)
     local debug = env.debug
     local roots = {}
     local profiles = setmetatable({}, {__mode = "k"})
@@ -118,6 +118,8 @@ function Module.new(env, changed)
     local restore_helpers, worn_key
     local owner, slot, original, wrapped, close_cbs_fit
     local hide_slot, hide_original, hide_wrapped
+    local setter_slot, setter_original, setter_wrapped
+    local updating, kept_stock
     local observer = {}
 
     local function publish(actor, source, lbs)
@@ -213,7 +215,24 @@ function Module.new(env, changed)
                                 local retired = retired_outfits[actor]
                                 if retired and keep_native_outfit(actor, retired) then return end
                             end
-                            local result = update(actor)
+                            local result
+                            if setter_wrapped and row and actors[row] == actor then
+                                local previous, kept, face_address = updating, kept_stock, actor.face_addr
+                                updating, kept_stock = actor, false
+                                local ok
+                                ok, result = pcall(update, actor)
+                                local preserved = kept_stock
+                                updating, kept_stock = previous, kept
+                                if not ok then error(result, 0) end
+                                if preserved and face_address and actor.face_addr == face_address then
+                                    local checked, face = pcall(function()
+                                        return actor.root and actor.root:call("getPartsObject", 935285574)
+                                    end)
+                                    if checked and face and address(face) ~= face_address then actor.face_addr = nil end
+                                end
+                            else
+                                result = update(actor)
+                            end
                             local source, prior = rawget(actor, "src"), cached[actor]
                             if type(source) == "table" and
                                 (not prior or prior.source ~= source or prior.id ~= actor.nid
@@ -233,6 +252,21 @@ function Module.new(env, changed)
                                 worn_key = read_worn
                             end
                             close_cbs_fit = install_cbs_fit(env, native, debug, update)
+                            if keep_stock_skeleton then
+                                local setter, setter_index = upvalue(debug, update, "set_if_needed")
+                                if type(setter) == "function" and author_source(debug.getinfo(setter, "S")) then
+                                    local function keep(kind, component, path, ...)
+                                        if updating and kind == "skel" and same_skeleton_path(path, updating.own_skel) then
+                                            local ok, owned = pcall(keep_stock_skeleton, updating, component)
+                                            if ok and owned then kept_stock = true; return true end
+                                        end
+                                        return setter(kind, component, path, ...)
+                                    end
+                                    if debug.setupvalue(update, setter_index, keep) == "set_if_needed" then
+                                        setter_original, setter_wrapped, setter_slot = setter, keep, setter_index
+                                    end
+                                end
+                            end
                             local hide, hide_index = upvalue(debug, owner, "enforce_hide")
                             if type(hide) == "function" and author_source(debug.getinfo(hide, "S")) then
                                 local function observe_hide(actor)
@@ -321,6 +355,18 @@ function Module.new(env, changed)
         return address(actor.root:call("getPartsObject", CHEST)) == address(chest)
     end
 
+    function observer.native_outfit_source(root, chest, skeleton)
+        local actor = current_actor(root)
+        if not actor or not worn_key or not actor.applied or actor.dirty
+            or retired_outfits[actor] or address(actor.cs) ~= address(skeleton)
+            or address(current_chest(actor)) ~= address(chest) then return end
+        local source = actor.src
+        if not source or not (source.kind == "cbs" or source.kind == "lbs" or source.kind == "ubs")
+            or type(source.skel) ~= "string" or source.skel == "" then return end
+        local current = worn_key(actor)
+        if current and current == actor.worn then return source.skel end
+    end
+
     function observer.original(root)
         if not restore_helpers then return nil, "ubs_restore_contract_unavailable" end
         return current_actor(root)
@@ -403,6 +449,10 @@ function Module.new(env, changed)
     function observer.close()
         if close_cbs_fit then close_cbs_fit(); close_cbs_fit = nil end
         if owner then
+            if setter_slot then
+                local _, current = debug.getupvalue(original, setter_slot)
+                if current == setter_wrapped then debug.setupvalue(original, setter_slot, setter_original) end
+            end
             if hide_slot then
                 local _, current = debug.getupvalue(owner, hide_slot)
                 if current == hide_wrapped then debug.setupvalue(owner, hide_slot, hide_original) end
@@ -412,6 +462,7 @@ function Module.new(env, changed)
         end
         owner, slot, original, wrapped = nil, nil, nil, nil
         hide_slot, hide_original, hide_wrapped = nil, nil, nil
+        setter_slot, setter_original, setter_wrapped, updating, kept_stock = nil, nil, nil, nil, nil
         roots = {}
         restore_helpers, worn_key = nil, nil
         for _, cache in ipairs({profiles, cached, aliases, actors, retired_outfits}) do

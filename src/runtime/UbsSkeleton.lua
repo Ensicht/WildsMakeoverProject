@@ -25,7 +25,7 @@ function Module.matches(path, expected)
 end
 
 function Module.new(env)
-    local resources = {}
+    local resources, authored_derivatives = {}, {}
     local holder_type, resource_cell
 
     local function resolve_resource_layout()
@@ -91,13 +91,39 @@ function Module.new(env)
         return holder:call("get_ResourcePath")
     end
 
+    local function keep_stock_skeleton(actor, component)
+        local api = env.WildsMakeoverProject
+        if not result.owns_wyverian_rig or not api or not api.owns_npc_outfit
+            or not actor.go or not actor.root or not actor.cs or not component
+            or actor.cs:get_address() ~= component:get_address() then return false end
+        local owned, binding = result.owns_wyverian_rig(actor.go, actor.name)
+        if not owned or not binding or not binding.stock_body or not api.owns_npc_outfit(actor.go, binding.stock_body) then
+            return false
+        end
+        local chest = actor.root:call("getPartsObject", 3471977595)
+        local name = chest and chest:call("get_Name")
+        local worn = type(name) == "string" and name:match("[cm](h0[23]_%d%d%d_%d%d%d2)")
+        if not worn or "c" .. worn ~= binding.stock_body then return false end
+        local known = resources[normalized(binding.desired)]
+        return known and known.holder and resolve_resource_layout() and current_resource(component) == known.address
+    end
+
     local selected = SelectedOutfit.new(env, function(...)
         if result.outfit_profile_changed then result.outfit_profile_changed(...) end
-    end)
+    end, keep_stock_skeleton)
     result.outfit_profile = selected.get
     result.outfit_profile_observed = selected.available
     result.refresh_outfit = selected.refresh
     result.outfit_refresh_ready = selected.refresh_ready
+
+    function result.native_outfit_readback(root, chest, skeleton)
+        local expected = selected.native_outfit_source(root, chest, skeleton)
+        if not expected then return end
+        local derived = resolve_resource_layout() and authored_derivatives[current_resource(skeleton)]
+        if derived and Module.matches(derived.source, expected) then return derived.path, true end
+        local actual = result.skeleton_path(skeleton)
+        if Module.matches(actual, expected) then return actual, false end
+    end
 
     local checked, sees_cbs
     local rig_paths, paused_rigs = {}, {}
@@ -126,13 +152,13 @@ function Module.new(env)
         if owned then return actor, binding end
     end
 
-    function result.record_wyverian_skeleton(entry, body, original, desired)
-        -- 记录随现有角色登记释放。只有已提交的、从作者骨架派生的私有路径需要保留。
+    function result.record_wyverian_skeleton(entry, body, original, desired, stock_body)
+        -- 记录随现有角色登记释放。已提交的 WMP 私有骨架可在同一套装的作者更新中保留。
         local is_private = type(desired) == "string" and normalized(desired):match("^wmpskeleton/wmp_")
         local is_author = type(original) == "string"
             and (normalized(original):match("^bonesystem/") or normalized(original):match("^unibonesystem/"))
-        entry.ubs_private_skeleton = is_private and is_author and type(body) == "string"
-            and {body = body, original = original, desired = desired} or nil
+        entry.ubs_private_skeleton = is_private and (is_author or stock_body) and type(body) == "string"
+            and {body=body, original=original, desired=desired, stock_body=stock_body} or nil
     end
 
     local function keep_private_skeleton(actor, binding)
@@ -176,7 +202,7 @@ function Module.new(env)
         if not result.owns_wyverian_rig or not env.re.on_application_entry then return end
         local ok, actor, binding = pcall(owned_skeleton_actor)
         if ok and actor then
-            if binding then pcall(keep_private_skeleton, actor, binding) end
+            if binding and not binding.stock_body then pcall(keep_private_skeleton, actor, binding) end
             -- Keep UBS's generic rig setter off this controller for the
             -- current update. Its skeleton, hiding and expression work continues.
             local rig = rawget(actor, "rr")
@@ -363,6 +389,8 @@ function Module.new(env)
             return false, "wmp_skeleton_readback_mismatch"
         end
         skeleton:call("applyCustomJoint")
+        -- 派生资源只有从实际已挂载的作者资源提交成功后才记录来源。
+        if not fallback then authored_derivatives[resource.address] = {path=resource.path, source=original} end
         stats.repaired = stats.repaired + 1
         return true, "wmp_special_skeleton_applied"
     end

@@ -119,7 +119,7 @@ do
         return loaded
     end}
     local npc={go=root,root=region,nid=1,ngen=1,applied="old-config",worn="old",
-        outfit="old",bind={},tasks={},doStart_pending=true,feet_j={},feet_vec={},dirty=false}
+        outfit="old",cs=object(),bind={},tasks={},doStart_pending=true,feet_j={},feet_vec={},dirty=false}
     local other={go=other_root,root=region,nid=2,ngen=1,applied="keep",worn="keep",outfit="keep"}
     local rows={[root.id]={id=1,generation=1},[other_root.id]={id=2,generation=1}}
     local native={config_names=function() end,part_bones=function() end}
@@ -132,7 +132,8 @@ do
         local function update_actor(a)
             if a.applied and a.worn then return end
             clear_bind(a); set_feet(a,nil)
-            a.worn=worn_key(a); a.applied="config:" .. a.worn
+            a.worn=worn_key(a); a.applied="config:" .. a.worn; a.dirty=false
+            a.src={kind="cbs",skel="BoneSystem/" .. a.worn .. ".fbxskel"}
         end
         return function(a) native.scan(); update_actor(a) end
     ]],"@UnifiedBonesystem.lua","t",setmetatable({native=native},{__index=_G})))()
@@ -151,6 +152,12 @@ do
     author(npc)
     assert(observer.refresh_ready(root,current) and not observer.refresh_ready(root,old))
     assert(npc.applied=="config:new" and observer.refresh(root,current)=="unchanged")
+    assert(observer.native_outfit_source(root,current,npc.cs)=="BoneSystem/new.fbxskel")
+    assert(not observer.native_outfit_source(root,old,npc.cs),"stale chest was treated as author's live source")
+    assert(not observer.native_outfit_source(root,current,object()),"unrelated skeleton was accepted")
+    npc.outfit="another"
+    assert(not observer.native_outfit_source(root,current,npc.cs),"stale author's configuration was accepted")
+    npc.outfit="new"
 
     local correct_input, checks=true,0
     local function is_original()

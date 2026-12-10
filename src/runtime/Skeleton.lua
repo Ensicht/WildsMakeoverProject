@@ -6151,8 +6151,9 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                     original_path, not options.event_setupper and API.expression_scope(cache_entry, candidate.obj),
                     options.event_setupper, root_obj, cache_entry)
                 if final_ok and neck_profile and cache_entry and API.record_wyverian_skeleton then
+                    local stock_body = (target.wyverian_fallback or target.stock_fallback) and target.body_id or nil
                     API.record_wyverian_skeleton(cache_entry, resolution.chest_state.chest_name,
-                        original_path, resource_path_from_bone_data(helper_data))
+                        original_path, resource_path_from_bone_data(helper_data), stock_body)
                 end
                 if final_ok and neck_profile == "RYUJIN_NML" then
                     -- A retained root skips the repeat bone write and still needs its head controller.
@@ -7426,19 +7427,22 @@ end
         set(task, "native_restored", "native_restored")
     end
 
+    local function declares_hunter_chest(input)
+        local ok, equip = safe_field(input, "_HunterEquipData")
+        if not ok then return end
+        if not equip then return false end
+        local _, armor = safe_field(equip, "_ArmorData")
+        local _, slots = safe_field(armor, "_ArmorParts")
+        local got, chest = pcall(function()
+            return slots and slots:get_size() >= 2 and slots:get_element(1)
+        end)
+        if not got or not chest then return end
+        local _, instantiated = safe_field(chest, "_IsInstantiate")
+        return instantiated
+    end
+
     local function original_input_witness(task, current)
-        local ok, equip = safe_field(current.input, "_HunterEquipData")
-        if not ok or equipped_chest(current) then return end
-        if equip then
-            local _, armor = safe_field(equip, "_ArmorData")
-            local _, slots = safe_field(armor, "_ArmorParts")
-            local got, chest = pcall(function()
-                return slots and slots:get_size() >= 2 and slots:get_element(1)
-            end)
-            if not got or not chest then return end
-            local _, instantiated = safe_field(chest, "_IsInstantiate")
-            if instantiated ~= false then return end
-        end
+        if declares_hunter_chest(current.input) ~= false or equipped_chest(current) then return end
         local identity = {npc_id=task.npc_id, root=task.root, input=task.input}
         local generation = task.generation
         return function()
@@ -7459,6 +7463,21 @@ end
                 return
             end
             held.retarget = nil
+        end
+        -- 原装也可以穿猎人装备。只将同一装配器已就绪的真实胸甲交给作者后端验证。
+        local chest = API.native_outfit_readback and declares_hunter_chest(current.input) == true
+            and equipped_chest(current)
+        if chest then
+            local checked, mounted, derived = pcall(API.native_outfit_readback,
+                current.root, chest, state.custom_skeleton)
+            if checked and mounted then
+                if not task.restoring then retire_restore_entry(current) end
+                if held then held.owned_path, held.input = derived and mounted or nil, input end
+                task.path = mounted
+                record_event("native_outfit_delegated", task.npc_id .. " " .. mounted)
+                set(task, "native_restored", "native_outfit_delegated")
+                return
+            end
         end
         local original, changed = original_for_input(current.root, state.motion, state.custom_skeleton,
             task.root, address(state.motion), address(state.custom_skeleton), input)

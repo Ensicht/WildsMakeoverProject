@@ -68,7 +68,15 @@ local function fixture(options)
         if not options.pose_ignored or value==0 then self.rate=value end
     end
     function region:get_field(name) assert(name=="_SequentialPoseBlendLayer"); return layer end
-    local actor={go=root,cs=skeleton,rr=not options.no_rig and rig or nil,region=region,root={},
+    local chest, face, parts = object(), object(), object()
+    chest.name="mh03_054_0002"
+    function chest:call(name) assert(name=="get_Name"); return self.name end
+    function parts:call(method,slot)
+        assert(method=="getPartsObject")
+        if slot==3471977595 then return chest end
+        if slot==935285574 then return face end
+    end
+    local actor={go=root,cs=skeleton,rr=not options.no_rig and rig or nil,region=region,root=parts,
         name="NPC101_00_004",nid=7,ngen=1,own_skel=paths.bone,
         own_rig=not options.no_rig and not options.empty_rig and paths.rig or nil,body=true}
     local native={config_names=function() end,part_bones=function() end}
@@ -86,8 +94,17 @@ local function fixture(options)
             a.feet_zero=not path and true or nil
         end
         local function clear_bind(a) a.bind=nil end
+        local function set_if_needed(kind, component, path)
+            assert(kind=="skel")
+            component:call("set_SkeletonResourceHandle",holder("Skeleton",path))
+        end
         local function update_actor(a)
             if not a.body or a.applied and a.worn then return end
+            if a.test_stock then
+                set_if_needed("skel",a.cs,a.test_author_path or a.own_skel)
+                a.native_steps=(a.native_steps or 0)+1
+                return
+            end
             clear_bind(a)
             a.cs:call("set_SkeletonResourceHandle",holder("Skeleton",paths.female))
             if a.rr and not empty_rig then a.rr:call("set_RetargetRigAsset",holder("RetargetRig",paths.female_rig)) end
@@ -104,7 +121,7 @@ local function fixture(options)
     local env={sdk={typeof=function(name) return name end,find_type_definition=function() return resource_type end,
         create_resource=function(kind,path)
             assert(depth>0,"resource snapshot escaped native scope")
-            return {create_holder_global=function(_,name)
+            return {get_address=function() return #path+1000 end,create_holder_global=function(_,name)
                 local short=assert(name:match("^via.motion.(.-)ResourceHolder$"))
                 assert(kind=="via.motion."..short.."Resource")
                 return holder(short,path)
@@ -132,7 +149,7 @@ local function fixture(options)
     motion.count=228
     return {api=api,actor=actor,root=root,motion=motion,skeleton=skeleton,rig=rig,region=region,layer=layer,
         protected=protected,tick=function() protected(function() tick(actor) end) end,
-        sets=function() return sets end,object=object,drop=function() rows={} end}
+        sets=function() return sets end,object=object,drop=function() rows={} end,env=env,chest=chest}
 end
 
 local function capture(f, first_mount)
@@ -308,3 +325,33 @@ do
     end
 end
 print("PASS UBS late registration on a new NPC root uses only a verified first-mount native snapshot")
+
+local f=fixture({empty_rig=true})
+local stock_body, derived="ch03_054_0002","WMPSkeleton/WMP_AdultSole9_Test.fbxskel"
+local entry, owned={},true
+f.env.WildsMakeoverProject={owns_npc_outfit=function(root,body) return owned and root==f.root and body==stock_body end}
+f.api.owns_wyverian_rig=function(root) return root==f.root,entry.ubs_private_skeleton end
+local function mount_stock()
+    f.protected(function()
+        assert(f.api.apply_outfit(f.skeleton,{FbxPath=derived},paths.bone,true))
+    end)
+    f.api.record_wyverian_skeleton(entry,f.chest.name,paths.bone,derived,stock_body)
+    f.actor.test_stock, f.actor.applied, f.actor.face_addr = true, nil, 1
+end
+mount_stock()
+local before=f.sets()
+f.tick()
+assert(f.sets()==before and f.skeleton.holder.path==derived and f.actor.native_steps==1)
+assert(f.actor.face_addr==nil,"authored stale face watch survived the confirmed stock transition")
+mount_stock(); f.actor.test_author_path=paths.female
+f.tick()
+assert(f.skeleton.holder.path==paths.female and f.actor.native_steps==2,"a real author profile must keep its own setter")
+f.actor.test_author_path=nil
+mount_stock(); f.chest.name="mh03_055_0002"
+f.tick()
+assert(f.skeleton.holder.path==paths.bone,"another native chest must not inherit the WMP stock override")
+f.chest.name, owned="mh03_054_0002",false
+mount_stock()
+f.tick()
+assert(f.skeleton.holder.path==paths.bone,"a released WMP owner must return control to UBS")
+print("PASS UBS own fallback preserves only the current verified WMP stock rig and keeps author updates")
