@@ -1,5 +1,4 @@
 local Identity = require("WildsMakeoverProject.NpcIdentity")
-local Compatibility = require("WildsMakeoverProject.NpcCompatibility")
 local Driver = {}
 Driver.__index = Driver
 local Armor = require("WildsMakeoverProject.ArmorProfile")
@@ -486,8 +485,7 @@ function Driver:prepare(event, owner, incoming, accessor)
             size_plan = size_plan, human_size = self.native.size,
             face_native = self.native.appearance_source and self.native or nil,
             face_target_id = Identity.rule_id(info.npc_id),
-            preserve_native_expression_face = Compatibility.preserve_native_expression_face(info.npc_id,
-                entry.hide_native_face and entry.hide_native_hair),
+            native_head_hidden = entry.hide_native_face and entry.hide_native_hair,
             live_reload = live or nil,
             small_wyverian = info.family == "wyverian_small" })
     if not built then

@@ -236,11 +236,17 @@ function Native:reload_status(id, token)
         local equip = target.owner:get_field("_HunterEquipCreator")
         local creators = equip and equip:get_field("_ArmorCreator")
         if not creators then return false, "armor_pending" end
+        local count = creators:get_size()
+        -- WMP outfit inputs instantiate the first five armor slots. The
+        -- independent sixth slot can remain absent on the original actor.
         for i=0,4 do
-            local creator = i < creators:get_size() and creators:get_element(i)
-            if not creator or creator:call("get_IsReady()") ~= true then return false, "armor_pending" end
+            local creator = i < count and creators:get_element(i)
+            if not creator or creator:call("get_IsReady()") ~= true
+                or not self:same(creator:get_field("_VisualSetting"), target.source) then
+                return false, "armor_pending"
+            end
             local object = creator:get_field("_Object")
-            local mesh = object and self:component(object,"via.render.Mesh")
+            local mesh = object and object:call("get_Valid") == true and self:component(object,"via.render.Mesh")
             if not mesh or mesh:call("get_MeshReady()") ~= true or mesh:call("get_MaterialReady()") ~= true then
                 return false, "mesh_pending"
             end

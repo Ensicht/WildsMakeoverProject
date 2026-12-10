@@ -128,13 +128,12 @@ local function fixture(options)
             controller.methods["isBodyReady()"]=function() return true end
             controller.methods["get_IsEnd()"]=function() return true end
         end
-        local chest_creator
-        if options.stock then
-            chest_creator = object({_Object=chest,_VisualSetting=input}, {["get_IsReady()"] = function() return true end})
-            local creators = {get_size=function() return 6 end,
-                get_element=function(_,slot) if slot==1 then return chest_creator end end}
-            controller.fields._HunterEquipCreator = object({_ArmorCreator=creators})
-        end
+        local chest_creator = object({_Object=chest,_VisualSetting=input},
+            {["get_IsReady()"] = function() return true end})
+        local creators = {get_size=function() return 6 end,
+            get_element=function(_,slot) if slot==1 then return chest_creator end end}
+        local hunter_creator = object({_ArmorCreator=creators})
+        if options.stock then controller.fields._HunterEquipCreator = hunter_creator end
         local entity = object({}, { get_VisualController = function() return controller end })
         local accessor = object({ character = character }, {
             get_NpcEntity = function() return entity end,
@@ -146,7 +145,7 @@ local function fixture(options)
         local result = { root = root, character = character, chest = chest, motion = motion,
             skeleton = skeleton, original = original, original_path = original.fields.path,
             controller = controller, input = input, info = info, accessor = accessor, id = id,
-            chest_creator = chest_creator, mesh = mesh, old_mesh = old_mesh, ik=ik }
+            chest_creator = chest_creator, hunter_creator = hunter_creator, mesh = mesh, old_mesh = old_mesh, ik=ik }
         actors[fixed] = result
         return result
     end
@@ -281,7 +280,16 @@ local function fixture(options)
             return (data.FbxPath:match('^WMP_') and 'WMPSkeleton/' or 'BoneSystem/') .. data.FbxPath .. '.fbxskel'
         end
     end
-    if options.ubs then backend.outfit_profile = function() end end
+    if options.ubs then
+        backend.outfit_profile = function(root, chest)
+            if options.ubs_chest and root == nata.root and chest == nata.chest then
+                local current = options.ubs_chest == "current"
+                local path = options.ubs_chest ~= "visibility_only" and "UBSAuthor" or nil
+                return {FbxPath=path, Enable=true, ubs_selected=true, HideHair=path==nil},
+                    (current or not path) and chest or alma.chest, "custom_author_breastplate"
+            end
+        end
+    end
     if options.stock_motion then
         backend.prepare_stock = function()
             return options.stock_motion, 'waiting_for_native_pose_cleanup'
@@ -334,9 +342,12 @@ local function fixture(options)
     end
     local function request(value, outfit, revision, npc_id)
         local input = value.controller.fields._VisualSetting
-        if value.chest_creator then
+        if outfit or options.stock then
+            value.controller.fields._HunterEquipCreator = value.hunter_creator
             value.chest_creator.fields._VisualSetting=input
             if outfit and not input.fields._HunterEquipData then declare_chest(input, outfit, true) end
+        else
+            value.controller.fields._HunterEquipCreator = nil
         end
         return { npc_id = npc_id or value.id, root = string.format("%x", value.root.address),
             input = string.format("%x", value.controller.fields._VisualSetting.address),
@@ -449,6 +460,19 @@ for _, use_ubs in ipairs({false, true}) do
                 test.name..": "..tostring(result.reason))
         end
     end
+end
+
+-- UBS can select a standalone profile for a renamed Chest which has no CBS index row.
+-- A profile returned for a different part must not authorize that skeleton.
+for _, selection in ipairs({"current", "stale", "visibility_only"}) do
+    local f = fixture({stock=true, chest_via_creator=true, ubs=true, ubs_chest=selection})
+    f.nata.chest.fields.name = "custom_author_breastplate"
+    local request = f.request(f.nata, "ch03_054_0002", 1)
+    assert(f.service.npc_reload(request)); f.tick()
+    local status = f.status(request)
+    local expected = selection == "current" and "BoneSystem/UBSAuthor.fbxskel"
+        or "WMPSkeleton/WMP_StockHumanFemale.fbxskel"
+    assert(status.status == "ready" and status.path == expected, status.reason)
 end
 
 -- Author re-selection must get a turn before the stock stage tries to
@@ -578,6 +602,7 @@ assert(f.status(first).status == "superseded")
 
 -- Another outfit on the same root must not overwrite the native baseline.
 f.alma.chest.fields.name = "ch03_035_0012"
+f.alma.controller.fields._VisualSetting = f.object()
 local second = f.request(f.alma, "ch03_035_0012", 3)
 assert(f.service.npc_reload(second)); f.tick()
 assert(f.status(second).status == "ready" and f.calls.resources == 1)
@@ -596,6 +621,7 @@ assert(f.status(unmodified).status == "native_unmodified", "Nata canonical alias
 -- A reset may restart revision numbering. The latest request still replaces the previous batch.
 f.service.set_enabled(true)
 f.alma.chest.fields.name = "ch03_034_0012"
+f.alma.controller.fields._VisualSetting = f.object()
 local reset = f.request(f.alma, "ch03_034_0012", 1)
 assert(f.service.npc_reload(reset)); f.tick()
 assert(f.status(reset).status == "ready")
@@ -847,6 +873,8 @@ for _, use_ubs in ipairs({false,true}) do
     f.tick(false)
     assert(f.status(a).status=="variant_pending",f.status(a).reason)
     assert(f.status(n).status=="ready",f.status(n).reason)
+    assert(f.service.performance.auto_hits==1 and f.service.performance.auto_fallback_hits==0,
+        "variant editor lost the numerically verified author profile")
     assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
     assert(f.alma.mesh.fields.materials.ribbon and f.calls.stages==0)
     f.alma.mesh.fields.ready, f.alma.mesh.fields.blocked = true, true

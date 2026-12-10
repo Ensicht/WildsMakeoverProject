@@ -116,7 +116,7 @@ function Plan.compile(settings, index, catalog, compatibility, states, seed)
                         if source.family == "wyverian_small" or gender == 1 and source.gender == 0 then
                             row.hunter_face_required = true
                         elseif gender == 1 and customize and not (source.gender == 1
-                            and Compatibility.preserve_native_expression_face(source.npc, row.native_head_hidden)) then
+                            and Compatibility.preserve_native_expression_face(source.native_face_prefab, row.native_head_hidden)) then
                             row.female_face_pool = true
                         end
                     end

@@ -113,10 +113,20 @@ function Compatibility.preserve_native_head(hide_face, hide_hair)
     return hide_face ~= true or hide_hair ~= true
 end
 
--- The Songstress's original head supplies recital animation even when the
--- outfit shows its own face and hair. Preserve its animation source in that case.
-function Compatibility.preserve_native_expression_face(npc_id, head_hidden)
-    return npc_id == "NPC202_01_018" and head_hidden == true
+-- 官包脸部预制体的主动作库中，含通用猎人脸未提供的专用表情动作。
+-- 这里只记录资源能力。任何使用该资源的场景和角色复用同一规则。
+local native_facial_actions = {
+    ch00_500_0000 = true, ch00_500_0001 = true, ch00_500_0002 = true, ch00_500_0003 = true,
+    ch00_500_0004 = true, ch00_500_0005 = true, ch00_500_0006 = true, ch00_500_0007 = true,
+    ch00_515_0000 = true,
+}
+
+function Compatibility.preserve_native_expression_face(prefab_path, head_hidden)
+    if head_hidden ~= true or type(prefab_path) ~= "string" then return false end
+    local uri = prefab_path:lower():gsub("\\", "/"):gsub("^@", ""):gsub("^natives/stm/", "")
+        :gsub("%.pfb%.%d+$", ".pfb")
+    local face = uri:match("^gamedesign/npc/_prefab/model/humanface/(ch00_%d%d%d_%d%d%d%d)%.pfb$")
+    return native_facial_actions[face] == true
 end
 
 function Compatibility:visibility(id)

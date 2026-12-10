@@ -48,11 +48,11 @@ local function fixture(options)
     for i=0,4 do
         local mesh = object("via.render.Mesh", {}, {["get_MeshReady()"]=true, ["get_MaterialReady()"]=true})
         env.meshes[i] = mesh
-        local root = object("via.GameObject", {}, {["getComponent(System.Type)"]=function(_, kind)
+        local root = object("via.GameObject", {}, {get_Valid=true, ["getComponent(System.Type)"]=function(_, kind)
             equal(kind, "via.render.Mesh", "render component type")
             return env.meshes[i]
         end})
-        env.creators[i] = object("app.ArmorCreator", {_Object=root}, {["get_IsReady()"]=true})
+        env.creators[i] = object("app.ArmorCreator", {_Object=root,_VisualSetting=env.source}, {["get_IsReady()"]=true})
     end
     local array = object("app.ArmorCreator[]", env.creators)
     array.length = 5
@@ -142,6 +142,7 @@ do
     local chest, outfit = env.creators[1], "ch03_035_0012"
     chest.fields._Object.methods.get_Valid = true
     chest.fields._Object.methods.get_Name = "custom_author_breastplate"
+    chest.fields._VisualSetting = nil
     assert(select(3,env.native:variant_target(npc,{[outfit]=true})) == "armor_pending")
     chest.fields._VisualSetting = env.source
     local slot = object("app.user_data.ArmorPartData",{_IsInstantiate=true,_ArmorID=35,_ArmorSubID=1})
@@ -436,6 +437,29 @@ for i=0,4 do
         node.methods[method] = true
         assert(env.native:reload_status(npc,token))
     end
+end
+
+-- Ready creators can briefly still belong to the previous visual input.
+-- Each required slot must read back the accepted input before completion.
+do
+    local env = fixture()
+    local old = object("app.user_data.NpcVisualSetting")
+    local token = env:token("ch03_035_0012")
+    for i=0,4 do
+        local creator = env.creators[i]
+        creator.fields._VisualSetting = old
+        local ready, reason = env.native:reload_status(npc, token)
+        equal(ready, false, "previous visual input completed slot " .. i)
+        equal(reason, "armor_pending")
+        creator.fields._VisualSetting = env.source
+        local part = creator.fields._Object
+        part.methods.get_Valid = false
+        ready, reason = env.native:reload_status(npc, token)
+        equal(ready, false, "destroyed object completed slot " .. i)
+        equal(reason, "mesh_pending")
+        part.methods.get_Valid = true
+    end
+    assert(env.native:reload_status(npc, token), "optional sixth slot blocked outfit completion")
 end
 
 -- Body meshes can finish before CharacterEdit creates its head-region parts.

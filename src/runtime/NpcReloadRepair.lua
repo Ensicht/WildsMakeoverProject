@@ -113,8 +113,8 @@ end
 -- 已校验过的私有骨架继续只恢复收尾，避免多写一次根骨架。
 function Module.choose(data, resume, select_resource, ...)
     if not resume or not resume.private_resource then
-        local selected = select_resource(data, resume ~= nil, ...)
-        if selected ~= data or not resume then return selected, selected end
+        local selected, helpers = select_resource(data, resume ~= nil, ...)
+        if selected ~= data or not resume then return selected, helpers or selected end
     end
     return resume.root_data, resume.repair_data
 end

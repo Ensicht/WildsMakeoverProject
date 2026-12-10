@@ -1060,13 +1060,12 @@ assert(second_ticket:release())
 equal(shared_prefab.refs,0,"both shared prefab leases are released")
 print("PASS concurrent projections retain a shared read-only face Prefab with private appearance inputs")
 
-local singer="NPC202_01_018"
-local function verify_recital_projection(npc, gender, hide_face, hide_hair, keep_native)
+local function verify_expression_projection(npc, gender, face_path, hide_face, hide_hair, keep_native)
     local d=driver({mode="dynamic"})
     d.outfit_policy={visibility=function() return hide_face,hide_hair end}
     local source=visual(npc,gender,5,0)
     local original_head=source.fields._ModelData.fields._FaceInfo
-    original_head.fields._Prefab.path="GameDesign/NPC/_Prefab/Model/HumanFace/ch00_515_0000.pfb"
+    original_head.fields._Prefab.path=face_path and "GameDesign/NPC/_Prefab/Model/HumanFace/"..face_path..".pfb"
     local appearance=object("app.user_data.CharacterEditAppearance",{
         _Appearance=object("app.characteredit.protagonist.cXXAppearance")})
     source.fields._CharacterEditAppearance=appearance
@@ -1085,14 +1084,18 @@ local function verify_recital_projection(npc, gender, hide_face, hide_hair, keep
     local tx=accept(d,owner(npc),source)
     local result=tx.replacement.fields
     equal(chest_id(tx.replacement),99,"the outfit must still change")
-    equal(result._ModelData.fields._FaceInfo==original_head,keep_native,"hidden singer retains the native face prefab")
-    equal(result._CharacterEditAppearance==appearance,keep_native,"hidden singer retains the original appearance input")
+    equal(result._ModelData.fields._FaceInfo==original_head,keep_native,"preserve native face prefab by action capability")
+    equal(result._CharacterEditAppearance==appearance,keep_native,"preserve both references of an active native source")
     equal(choices,keep_native and 0 or 1,"only an eligible face selection is read")
 end
 
-verify_recital_projection(singer,1,true,true,true)
-verify_recital_projection(singer,1,false,true,false)
-verify_recital_projection(singer,1,true,false,false)
-verify_recital_projection("NPC202_01_017",1,true,true,false)
-verify_recital_projection(singer,0,true,true,false)
-print("PASS dynamic Songstress keeps the native hidden donor while preserving the outfit and applicable face rules")
+local one, two = "NPC202_01_018", "NPC202_01_017"
+verify_expression_projection(one,1,"ch00_515_0000",true,true,true)
+verify_expression_projection(two,1,"ch00_515_0000",true,true,true)
+verify_expression_projection(one,1,"ch00_900_0001",true,true,false)
+verify_expression_projection(two,1,"ch00_500_0006",true,true,true)
+verify_expression_projection(one,1,"ch00_515_0000",false,true,false)
+verify_expression_projection(two,1,"ch00_500_0006",true,false,false)
+verify_expression_projection(two,1,nil,true,true,false)
+verify_expression_projection(one,0,"ch00_515_0000",true,true,false)
+print("PASS hot reload preserves hidden native facial actions by actual source prefab and ordinary face choices")

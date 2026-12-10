@@ -146,7 +146,7 @@ for _,config in pairs(configs) do
 end
 print("PASS AVM material visibility inputs remain intact")
 
--- The hidden Songstress donor is still the native recital animation source.
+-- Hidden faces can still supply native action tracks unavailable on a hunter face.
 local Compatibility=require("WildsMakeoverProject.NpcCompatibility")
 local singer="NPC202_01_018"
 local visible="ch03_035_0012"
@@ -154,21 +154,25 @@ local hidden="ch03_034_0012"
 local visibility=Compatibility.new({})
 visibility.records[hidden]={hide_face=true,hide_hair=true}
 visibility.records[visible]={hide_face=false,hide_hair=true}
-local function singer_plan(npc, gender, outfit)
+local function expression_plan(npc, gender, outfit, face)
     local settings=assert(Schema.normalize_rules(nil,Settings))
     settings.face_matching={default_pool={"preset:17"},weights={},rules={
         {target={kind="npc",id=npc}, action="assign",sources={"preset:17"}},
     }}
     settings.replacement=assert(Rules.edit(settings.replacement,"assign","npc","one",{npc},"list",{outfit}))
     local states={{npc=npc,family="wyverian_normal",gender=gender,
-        asset="natives/STM/GameDesign/NPC/Character/Lobby/"..npc.."/Data/"..npc.."_VisualSetting.user.3"}}
+        asset="natives/STM/GameDesign/NPC/Character/Lobby/"..npc.."/Data/"..npc.."_VisualSetting.user.3",
+        native_face_prefab=face and "GameDesign/NPC/_Prefab/Model/HumanFace/"..face..".pfb"}}
     local plan=Plan.compile(settings,Rules.compile(settings.replacement),early,visibility,states,123)
     assert(plan.replaced==1 and plan.states[1].outfit==outfit,"the applied outfit must stay selected")
     return plan.states[1]
 end
 
-assert(singer_plan(singer,1,hidden).female_face_pool==nil,"fully hidden singer must keep the native donor")
-assert(singer_plan(singer,1,visible).female_face_pool==true,"a visible singer face honors its personal pick")
-assert(singer_plan("NPC202_01_017",1,hidden).female_face_pool==true,"another actor still honors its face rules")
-assert(singer_plan(singer,0,hidden).hunter_face_required==true,"gender conversion is independent of the singer donor")
-print("PASS static Songstress preserves only the hidden same-gender facial animation source")
+assert(expression_plan(singer,1,hidden,"ch00_515_0000").female_face_pool==nil)
+assert(expression_plan(singer,1,visible,"ch00_515_0000").female_face_pool==true)
+assert(expression_plan(singer,1,hidden,"ch00_900_0001").female_face_pool==true)
+assert(expression_plan("NPC102_00_906",1,hidden,"ch00_500_0000").female_face_pool==nil)
+assert(expression_plan("NPC112_50_021",1,hidden,"ch00_500_0005").female_face_pool==nil)
+assert(expression_plan("NPC202_01_017",1,hidden,nil).female_face_pool==true)
+assert(expression_plan(singer,0,hidden,"ch00_515_0000").hunter_face_required==true)
+print("PASS static face plan preserves specialized hidden animation by prefab without changing outfit")

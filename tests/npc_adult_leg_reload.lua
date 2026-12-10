@@ -185,6 +185,16 @@ for _, profile in ipairs({"RYUJIN_SML","RYUJIN_NML"}) do
 end
 print("PASS small and adult live reload topology handoff to a different outfit")
 
+do
+    family.profile = "RYUJIN_SML"
+    local resumed = assert(repair(candidate, plan_state, {new_input=true}, new_outfit))
+    local same_root = {FbxPath="WMPSkeleton/Previous.fbxskel",FixBone=false}
+    local new_parts = {FbxPath=same_root.FbxPath,FixBone=true}
+    local root, helpers = Reload.choose(new_outfit,resumed,function() return same_root,new_parts end)
+    assert(root == same_root and root.FixBone == false and helpers == new_parts and helpers.FixBone,
+        "sharing an already-mounted skeleton must not cancel the new equipment's render mappings")
+end
+
 local Linked = assert(loadfile("src/runtime/NpcSmallLinkedRuntime.lua"))()
 local resets, metrics = 0, {}
 local linked = Linked.new(function() return function() return "applied" end, function() resets=resets+1 end end,
@@ -239,6 +249,43 @@ for _, is_adult in ipairs({false,true}) do
         "unconfirmed derived bytes may not override the current donor")
 end
 print("PASS stock, authored and realistic donors rotate independently for both Wyverian sizes")
+
+do
+    local hip={name="Hip"}
+    local left={name="L_Thigh",position={x=.1,y=-.12,z=0},parent=hip}
+    local right={name="R_Thigh",position={x=-.1,y=-.12,z=0},parent=hip}
+    local rows={left,right,{name="L_Foot_HJ_00"},{name="R_Foot_HJ_00"}}
+    local function read(object, method, at)
+        if not object then return end
+        if method=="get_Joints" then return rows end
+        if method=="get_Length" then return #rows end
+        if method=="get_Item" then return rows[at+1] end
+        if method=="get_Name" then return object.name end
+        if method=="get_Parent" then return object.parent end
+        if method=="get_BaseLocalPosition" then return object.position end
+    end
+    local native=assert(Heel.capture_native_basis({},read))
+    assert(native.sockets.L.x==.1 and native.sockets.R.x==-.1)
+    assert(native.names.L_Foot_HJ_00 and not native.names.L_Instep)
+    local files = {[Resource.source_path("source")]=base,[Resource.source_path("other")]=source(.01,true)}
+    local resolve=Heel.new({
+        read=function(path) return files[path] end,
+        write_new=function(path,data) files[path]=data; return true end,
+    },Resource,false,nil,true)
+    local function lookup(name) return native.names[name] == true end
+    local key="Art/Native/Small.fbxskel"
+    local data={FbxPath="source",FixBone=true}
+    local without=resolve(data,data.FbxPath,key)
+    local with=resolve(data,data.FbxPath,key,lookup)
+    local reversed=resolve(data,data.FbxPath,key,lookup)
+    assert(without.FbxPath:match("^WMP_SmallHeel9_") and with.FbxPath:match("^WMP_SmallHeel1[12]_"),
+        "an earlier fallback masked the newly verified native foot helpers")
+    assert(reversed.FbxPath==with.FbxPath)
+    local alternate=resolve({FbxPath="other",FixBone=true},"other",key,lookup)
+    assert(alternate.FbxPath~=with.FbxPath and alternate.FbxPath:match("^WMP_SmallHeel1[12]_"))
+end
+print("PASS small Wyverian native topology and sockets survive donor changes and supersede a topology-free cache")
+
 
 do
     local root, rig = {id=1}, {id=2}

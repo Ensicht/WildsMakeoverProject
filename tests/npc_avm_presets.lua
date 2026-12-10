@@ -149,23 +149,69 @@ do
     local clicked, shown, in_table, in_popup, opened = alma, {}, false, false, false
     local column, same_line, width, count = nil, false, 860, 0
     local go_to_last_page, page_label = false, nil
+    local style = {[11]={y=3},[14]={y=4},[17]={y=2},[18]=14}
+    local style_stack = {}
+    local row_minimum, button_lines, used_height, table_height, wheel_height
+    local wheel_scroll, scroll, rendered_roles = false, 0, 0
+    local function finish_row()
+        if not row_minimum then return end
+        local line_height = 14 + 2 * style[11].y
+        local content = button_lines > 0 and
+            button_lines * line_height + (button_lines - 1) * style[14].y + 2 * style[17].y or 0
+        assert(row_minimum >= content, "real NPC controls exceed the filler row height")
+        used_height = used_height + row_minimum
+    end
     local imgui = {
-        text=function(value) if value:match("^Page ") then page_label=value end end,
+        text=function(value)
+            if value:match("^Page ") then page_label=value end
+            if in_table and value:match("^NPC%d+_%d+_%d+$") then rendered_roles=rendered_roles+1 end
+        end,
         same_line=function() same_line=true end, set_next_item_width=function() end,
         new_line=function() end, separator=function() end, begin_disabled=function() end,end_disabled=function() end,
         input_text=function() return false end, get_cursor_pos=function() return {x=0,y=0} end,
         set_cursor_pos=function() end,
         calc_text_size=function(value) return {x=#value*7,y=14} end,
-        table_setup_column=function() end,table_headers_row=function() end,
-        table_next_row=function() if in_table then count=count+1 end end,
+        push_style_var=function(key,value)
+            style_stack[#style_stack+1]={key,style[key]}
+            style[key]=value
+        end,
+        pop_style_var=function(count)
+            for _=1,count do
+                local entry=table.remove(style_stack)
+                style[entry[1]]=entry[2]
+            end
+        end,
+        table_setup_column=function() end,
+        table_headers_row=function() used_height=14+2*style[17].y end,
+        table_next_row=function(_,minimum)
+            finish_row()
+            count,row_minimum,button_lines=count+1,minimum,0
+        end,
         table_set_column_index=function(index) column=index; same_line=false end,is_item_hovered=function() return false end,
-        begin_table=function(key) in_table = key=="WMPSimpleRoles";return in_table end,
-        end_table=function() in_table=false end,
+        begin_table=function(key,_,_,size)
+            in_table = key=="WMPSimpleRoles"
+            if in_table then row_minimum,table_height=nil,size.y end
+            return in_table
+        end,
+        end_table=function()
+            finish_row()
+            if table_height > 0 then
+                assert(table_height==used_height+style[18],"horizontal scrollbar consumed the bottom row")
+            end
+            in_table=false
+        end,
+        ImGuiKey={Key_MouseWheelY=1},
+        begin_child_window=function(_,size) wheel_height=size.y;return true end,
+        end_child_window=function() end, spacing=function() end,
+        get_scroll_y=function() return scroll end,set_scroll_y=function() end,
+        get_window_pos=function() return {x=0,y=0} end,get_mouse=function() return {x=10,y=50} end,
+        is_key_down=function() return wheel_scroll end,
         button=function(label)
             if label==">##WMPNextSimpleRoles" and go_to_last_page then
                 go_to_last_page=false
                 return true
             end
+            if in_table and column==4 and not same_line then button_lines=button_lines+1 end
             local id=label:match("^配置差分##WMPSimpleAvm(.+)$")
             if id then
                 assert(in_table and column==4,"the variant button escaped the row's Actions column")
@@ -188,11 +234,17 @@ do
             return false
         end,
     }
-    local menu = {page="Page",name="角色",id="编号",search="搜索"}
+    local menu = {page="Page",name="角色",id="编号",search="搜索",empty="No matches"}
     local function draw()
-        count=0
+        count,rendered_roles,wheel_height=0,0,nil
         Basic.draw(imgui,panel,main,"zh",menu,width,14,function(_,ok,reason) assert(ok,reason) end)
         assert(count==10,"the common NPC table must reserve ten rows")
+        assert(#style_stack==0,"table styling leaked to the pager or the popup")
+        if wheel_height then
+            assert(wheel_height==(table_height > 0 and table_height or used_height)+style[14].y,
+                "the pager must follow the full ten rows")
+        end
+        return used_height,table_height,wheel_height
     end
     draw()
     assert(shown[alma] and shown[nata],"visible NPC rows with assigned or worn variants must have a Configure variants action")
@@ -206,11 +258,38 @@ do
     draw()
     assert(not next(shown) and not opened,"the row action or its popup remained active for saved outfits")
 
-    local paged = {}
-    for i=1,11 do paged[i]={id=("NPC101_90_%03d"):format(i),name=("NPC %02d"):format(i)} end
-    roles,go_to_last_page=paged,true
+    local paged = {roles[1],roles[2]}
+    for i=3,11 do paged[i]={id=("NPC101_90_%03d"):format(i),name=("NPC %02d"):format(i)} end
+    roles=paged
+
+    local function compare_pages(layout_width, with_avm)
+        assert(store:switch_outfit_source(with_avm and "avm" or "saved"))
+        width,go_to_last_page,shown=layout_width,true,{}
+        panel.basic.roles:set_page(1)
+        local full,full_table,full_wheel=draw()
+        assert(rendered_roles==10 and (shown[alma]==true)==with_avm,
+            "the full page did not show the expected NPCs and AVM actions")
+        shown={}
+        local last,last_table,last_wheel=draw()
+        assert(page_label=="Page 2/2" and rendered_roles==1 and not next(shown),
+            "the last page should contain one role and only blank fillers")
+        assert(full==last and full_table==last_table and full_wheel==last_wheel,
+            "full and partial pages must use the same row, scrollbar and wheel heights")
+        return full
+    end
+    local narrow=compare_pages(480,true)
+    local wide=compare_pages(860,true)
+    assert(narrow>wide,"wide AVM actions should remain inline")
+    assert(compare_pages(480,false)==wide,"saved outfits should remain single-line in a narrow table")
+    wheel_scroll,scroll=true,1
     draw()
+    assert(page_label=="Page 1/2","scrolling forward from the last page must wrap to page one")
+    scroll=0
     draw()
-    assert(page_label=="Page 2/2","the test did not reach the final page")
+    assert(page_label=="Page 2/2","scrolling backward from page one must wrap to the last page")
+
+    panel.basic.roles:search("no results")
+    local empty_height=draw()
+    assert(rendered_roles==0 and empty_height==wide,"empty search must still reserve ten rows")
 end
 print("PASS common NPC variant actions follow each row's available outfits and open the right preset editor")
