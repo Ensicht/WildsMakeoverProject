@@ -58,6 +58,20 @@ local function fixture(options)
         local chest = object({ name = "native_chest" }, {
             get_Name = function(self) return self.fields.name end, get_Valid = function() return true end })
         local root = object({ name = id }, { get_Name = function(self) return self.fields.name end })
+        local ik
+        if options.ik then
+            ik = object({ready=true}, {
+                get_GameObject=function() return root end,
+                get_IkLeg2Asset=function(self) return self.fields.holder end,
+                get_Setuped=function(self) return self.fields.ready end,
+                ["set_IkLeg2Asset(via.motion.IkLeg2ResourceHolder)"]=function(self,value)
+                    assert(depth>0,"IK write escaped the native global frame")
+                    calls.ik_restore=(calls.ik_restore or 0)+1
+                    self.fields.holder=value
+                    self.fields.ready=false
+                end,
+            })
+        end
         local legacy_chest = options.stale_chest and object({name='ch03_035_0012'},
             {get_Name=function(self) return self.fields.name end})
         local character = object({ _NpcID = id }, {
@@ -84,7 +98,7 @@ local function fixture(options)
         end
         root.methods["getComponent(System.Type)"] = function(_, name)
             return ({ ["via.motion.Motion"] = motion, ["via.motion.CustomSkeleton"] = skeleton,
-                ["via.motion.RetargetRig"] = rig,
+                ["via.motion.RetargetRig"] = rig, ["via.motion.IkLeg2"] = ik,
                 [character.type_name] = character })[name]
         end
         local input = object()
@@ -132,7 +146,7 @@ local function fixture(options)
         local result = { root = root, character = character, chest = chest, motion = motion,
             skeleton = skeleton, original = original, original_path = original.fields.path,
             controller = controller, input = input, info = info, accessor = accessor, id = id,
-            chest_creator = chest_creator, mesh = mesh, old_mesh = old_mesh }
+            chest_creator = chest_creator, mesh = mesh, old_mesh = old_mesh, ik=ik }
         actors[fixed] = result
         return result
     end
@@ -175,10 +189,10 @@ local function fixture(options)
         is_managed_object = function(value) return value ~= nil end,
         create_resource = function(kind, path)
             assert(depth > 0, "snapshot allocation escaped native global frame")
-            assert(kind == "via.motion.SkeletonResource")
+            assert(kind == "via.motion.SkeletonResource" or (options.ik and kind=="via.motion.IkLeg2Resource"))
             calls.resources = calls.resources + 1
             return { create_holder_global = function(_, holder_type)
-                assert(holder_type == "via.motion.SkeletonResourceHolder")
+                assert(holder_type == kind .. "Holder")
                 return holder(path)
             end }
         end,
@@ -231,6 +245,17 @@ local function fixture(options)
     end
     local backend = { initialize_skeleton = function() end, fix_bone = function() end, load_data = function() end }
     if options.avm then backend.new_variant_pass=assert(native_loadfile("src/runtime/VariantPass.lua"))().new end
+    if options.refresh_outfit then
+        function backend.refresh_outfit(root,chest)
+            assert(depth>0 and root==nata.root and chest==nata.chest)
+            calls.refreshes=(calls.refreshes or 0)+1
+            return "queued"
+        end
+        function backend.outfit_refresh_ready(root,chest)
+            assert(depth>0 and root==nata.root and chest==nata.chest)
+            return options.author_ready==true
+        end
+    end
     function backend.apply_skeleton(candidate, _, skeleton, _, data)
         assert(depth > 0, "requested bone stage escaped native global frame")
         calls.stages = calls.stages + 1
@@ -395,6 +420,24 @@ for _, test in ipairs({{name="mh03_054_0002", ready=true}, {name="mh03_055_0002"
     else
         assert(result.status~='ready' and f.calls.stages==0)
     end
+end
+
+-- Author re-selection must get a turn before the stock stage tries to
+-- settle the missing UBS profile. Each exact ticket wakes the actor once.
+do
+    local options={stock=true,chest_via_creator=true,refresh_outfit=true}
+    local f=fixture(options)
+    f.nata.chest.fields.name='ch03_008_0012'
+    f.nata.controller.fields._VisualSetting=f.object({_Gender=1})
+    f.tick()
+    assert(not f.calls.refreshes and f.calls.stages==0)
+    local request=f.request(f.nata,'ch03_008_0012',1)
+    assert(f.service.npc_reload(request)); f.tick(); f.tick()
+    assert(f.status(request).reason=='waiting_for_ubs_outfit_selection')
+    assert(f.calls.refreshes==1 and f.calls.stages==0)
+    options.author_ready=true
+    f.tick()
+    assert(f.status(request).status=='ready' and f.calls.refreshes==1 and f.calls.stages==1)
 end
 
 -- An active author profile needs no legacy getParts or transform scan
@@ -627,6 +670,51 @@ for _, options in ipairs({{}, {ubs=true, ubs_restore=true}}) do
             assert(rebuilt.calls.restore == 0, "the renderer already restored the current skeleton")
         else
             assert(rebuilt.calls.restore == 1, "the retained WMP holder was not restored")
+        end
+    end
+end
+
+-- The native outfit rebuild can replace Motion while retaining our old IkLeg2 component.
+-- Capture that exact owned write, never infer its owner from NpcIkLeg_Default alone.
+for _, ubs in ipairs({false,true}) do
+    for _, case in ipairs({"owned","native","foreign","new_component","unrecorded"}) do
+        local f = fixture({ik=true,ubs=ubs,ubs_restore=ubs})
+        local actor = f.alma
+        local path = "@Motion/NPC/Decorate/IkLeg/NpcIkLeg_Ryujin.ikleg2"
+        local applied = "Motion/NPC/Decorate/IkLeg/NpcIkLeg_Default.ikleg2"
+        local function ik_holder(value)
+            return f.object({path=value},{get_ResourcePath=function(self) return self.fields.path end})
+        end
+        actor.chest.fields.name = "ch03_034_0012"
+        local equip = f.request(actor,actor.chest.fields.name,1)
+        assert(f.service.npc_reload(equip)); f.tick()
+        assert(f.status(equip).status=="ready")
+        actor.ik.fields.holder=ik_holder(applied)
+        if case~="unrecorded" then f.backend.record_npc_ik(actor.root,actor.ik,path,applied,true) end
+        actor.motion.address=actor.motion.address+1
+        actor.controller.fields._VisualSetting=f.object()
+        assert(not not f.backend.owns_npc_ik(actor.root,actor.ik,applied)==(case~="unrecorded"))
+        assert(not f.backend.owns_npc_ik(f.nata.root,actor.ik,applied),"foreign actor inherited an IK receipt")
+        if case=="native" then actor.ik.fields.holder=ik_holder(path) end
+        if case=="foreign" then actor.ik.fields.holder=ik_holder("OtherMod/External.ikleg2") end
+        if case=="new_component" then actor.ik.address=actor.ik.address+1 end
+        actor.chest.fields.name="native_chest"
+        local restore=f.request(actor,nil,2)
+        assert(f.service.npc_reload(restore)); f.tick(); f.tick()
+        if case=="owned" then
+            assert(f.status(restore).status=="restore_pending" and f.calls.ik_restore==1)
+            f.tick(); f.tick()
+            assert(f.status(restore).reason=="waiting_for_native_ik_setup" and f.calls.ik_restore==1)
+            actor.ik.fields.ready=true
+            f.tick()
+            assert(f.status(restore).status=="native_restored" and f.calls.ik_restore==1)
+            assert(actor.ik.fields.holder.fields.path==path)
+            assert(not f.backend.owns_npc_ik(actor.root,actor.ik,applied))
+        elseif case=="foreign" then
+            assert(f.status(restore).status=="failed" and f.status(restore).reason=="native_ik_resource_changed")
+            assert(not f.calls.ik_restore)
+        else
+            assert(f.status(restore).status=="native_restored" and not f.calls.ik_restore)
         end
     end
 end

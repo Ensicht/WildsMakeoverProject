@@ -17,7 +17,7 @@ local function fixture(options)
         local value = object()
         value.path, value.kind = path, kind
         function value:add_ref() self.refs=(self.refs or 0)+1 end
-        function value:call(method) assert(method=="get_ResourcePath"); return self.path end
+        function value:call(method) assert(method=="get_ResourcePath"); return self.path_readback or self.path end
         function value:get_type_definition()
             return {get_full_name=function() return "via.motion."..kind.."ResourceHolder" end,get_size=function() return 24 end}
         end
@@ -38,7 +38,9 @@ local function fixture(options)
         if method=="get_JointCount" then return self.count end
         error(method)
     end
-    skeleton.holder, rig.holder, layer.rate = holder("Skeleton",paths.bone),holder("RetargetRig",paths.rig),1
+    skeleton.holder, layer.rate = holder("Skeleton",paths.bone),1
+    if not options.empty_rig then rig.holder = holder("RetargetRig",paths.rig) end
+    rig.solver, rig.leg_count, rig.writes = 0, 0, 0
     function skeleton:call(method,value)
         if method=="get_SkeletonResourceHandle" then return self.holder end
         assert(depth>0,"skeleton write escaped native scope")
@@ -51,7 +53,11 @@ local function fixture(options)
     end
     function rig:call(method,value)
         if method=="get_RetargetRigAsset" then return self.holder end
+        if method=="get_SkeletonAsset" then return self.skeleton end
+        if method=="get_IkCalcType" then return self.solver end
+        if method=="get_LegJointCount" then return self.leg_count end
         assert(method=="set_RetargetRigAsset" and depth>0)
+        self.writes = self.writes + 1
         if not options.rig_ignored or value.path==paths.female_rig then self.holder=value end
     end
     function layer:call(method,value)
@@ -61,7 +67,8 @@ local function fixture(options)
     end
     function region:get_field(name) assert(name=="_SequentialPoseBlendLayer"); return layer end
     local actor={go=root,cs=skeleton,rr=not options.no_rig and rig or nil,region=region,root={},
-        name="NPC101_00_004",nid=7,ngen=1,own_skel=paths.bone,own_rig=not options.no_rig and paths.rig or nil,body=true}
+        name="NPC101_00_004",nid=7,ngen=1,own_skel=paths.bone,
+        own_rig=not options.no_rig and not options.empty_rig and paths.rig or nil,body=true}
     local native={config_names=function() end,part_bones=function() end}
     local rows={[root.id]={address=root.id,id=7,generation=1}}
     native.scan=function()
@@ -69,7 +76,7 @@ local function fixture(options)
         return rows
     end
     local scope={native=native,paths=paths,skeleton=skeleton,rig=rig,layer=layer,holder=holder,
-        selected_actor=actor,no_rig=options.no_rig}
+        selected_actor=actor,no_rig=options.no_rig,empty_rig=options.empty_rig}
     setmetatable(scope,{__index=_G})
     local tick=assert(load([[
         local function set_feet(a,path)
@@ -81,7 +88,7 @@ local function fixture(options)
             if not a.body or a.applied and a.worn then return end
             clear_bind(a)
             a.cs:call("set_SkeletonResourceHandle",holder("Skeleton",paths.female))
-            if a.rr then a.rr:call("set_RetargetRigAsset",holder("RetargetRig",paths.female_rig)) end
+            if a.rr and not empty_rig then a.rr:call("set_RetargetRigAsset",holder("RetargetRig",paths.female_rig)) end
             a.pose={layer,layer:call("get_BlendRate")}; layer:call("set_BlendRate",0)
             set_feet(a,paths.female); a.bind={}; a.hidden={old_destroyed_mesh=true}
             a.applied="female"; a.worn="female"; a.src={kind="cbs",skel=paths.female}; a.touched=true
@@ -206,3 +213,61 @@ local dropped=fixture({}); local saved=assert(capture(dropped)); dropped.actor.b
 local task={}; assert(restore(dropped,saved,task)=="pending"); dropped.motion.ready=true
 assert(restore(dropped,saved,task)=="ready","lost UBS roster discarded the retained native baseline")
 print("PASS UBS native skeleton/rig/pose inverse, absent chest, delayed construction and stale-source exclusion")
+
+local empty=fixture({empty_rig=true})
+local source=assert(capture(empty))
+assert(source.rig_empty and source.rig_id==empty.rig.id and not source.rig)
+empty.actor.body=false
+local task={}
+assert(restore(empty,source,task)=="pending")
+empty.motion.ready=true
+assert(restore(empty,source,task)=="pending","temporary foot state was prematurely counted as restored")
+empty.actor.feet_zero=nil
+assert(restore(empty,source,task)=="ready")
+assert(not empty.rig.holder and empty.rig.writes==0,"an original empty rig must not receive a replacement resource")
+
+empty=fixture({empty_rig=true}); source=assert(capture(empty))
+local entry={}
+local function prepare_empty()
+    return empty.protected(function()
+        return empty.api.prepare_stock(empty.root,empty.motion,empty.skeleton,source,entry,"ch03_008_0012")
+    end)
+end
+assert(prepare_empty()=="pending")
+empty.actor.feet_zero=nil
+assert(prepare_empty()=="ready" and empty.rig.writes==0)
+
+for _, field in ipairs({"holder","skeleton","solver","leg_count"}) do
+    empty=fixture({empty_rig=true}); source=assert(capture(empty))
+    empty.rig[field]=1
+    local original, reason=capture(empty)
+    assert(not original and reason=="restore_rig_baseline_unavailable","changed native solver was treated as empty")
+    local count=empty.sets()
+    local status, why=restore(empty,source,{})
+    assert(status=="failed" and why=="native_rig_readback_mismatch")
+    assert(empty.sets()==count and empty.rig.writes==0,"a changed rig was touched by the restorer")
+end
+print("PASS UBS empty native RetargetRig capture, stock preparation, restoration and changed-rig protection")
+
+for _, delay_epoch in ipairs({false,true}) do
+    local f=fixture({epoch_pending=delay_epoch})
+    local source=assert(capture(f))
+    local previous=f.skeleton.holder
+    local task={}; f.actor.body=false
+    assert(restore(f,source,task)=="pending")
+    f.skeleton.holder=previous
+    f.motion.ready=delay_epoch -- Either the epoch or the joints must still be pending.
+    local sets=f.sets()
+    local status,reason=restore(f,source,task)
+    assert(status=="pending" and reason=="waiting_for_native_joint_construction")
+    f.motion.ready=true
+    f.motion.epoch=task.backend_restore_epoch+1
+    f.actor.feet_zero=nil
+    status,reason=restore(f,source,task)
+    assert(status=="failed" and reason=="native_bone_readback_mismatch","a changed resource must fail after construction")
+    f.skeleton.holder=source.bone.holder
+    f.skeleton.holder.path_readback="stale resource path"
+    assert(restore(f,source,task)=="ready","the retained native resource identity proves the current binding")
+    assert(f.sets()==sets,"restore readback must never replay a write")
+end
+print("PASS UBS restore waits for construction and verifies the retained native resource without replay")

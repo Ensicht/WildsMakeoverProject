@@ -109,4 +109,45 @@ replaced.actor.name="Player"
 assert(wrapped(replaced.actor)==3,"unmanaged player hiding changed")
 replaced.observer.close()
 assert(watchdog(replaced)~=wrapped,"watchdog adapter survived close")
-print("PASS UBS late hide inverse on current head/hair, retired mesh exclusion and write readback")
+do
+    local root, other_root, old, current = object(),object(),object(),object()
+    local region={call=function(_,method,hash)
+        assert(method=="getPartsObject" and hash==3471977595)
+        return current
+    end}
+    local npc={go=root,root=region,nid=1,ngen=1,applied="old-config",worn="old",
+        outfit="old",bind={},tasks={},doStart_pending=true,feet_j={},feet_vec={},dirty=false}
+    local other={go=other_root,root=region,nid=2,ngen=1,applied="keep",worn="keep",outfit="keep"}
+    local rows={[root.id]={id=1,generation=1},[other_root.id]={id=2,generation=1}}
+    local native={config_names=function() end,part_bones=function() end}
+    local observer=Selected.new({debug=debug},function() end)
+    native.scan=function() observer.scan(rows,native) end
+    local author=assert(load([[
+        local function set_feet(a, value) a.feet=value end
+        local function clear_bind(a) a.bind=nil end
+        local function worn_key(a) return a.outfit end
+        local function update_actor(a)
+            if a.applied and a.worn then return end
+            clear_bind(a); set_feet(a,nil)
+            a.worn=worn_key(a); a.applied="config:" .. a.worn
+        end
+        return function(a) native.scan(); update_actor(a) end
+    ]],"@UnifiedBonesystem.lua","t",setmetatable({native=native},{__index=_G})))()
+    author(npc); author(other)
+    assert(observer.refresh(root,current)=="unchanged" and npc.applied=="old-config")
+    npc.outfit="new"
+    author(npc)
+    assert(npc.applied=="old-config","author fixture was not settled")
+    assert(observer.refresh(root,old)=="pending" and npc.applied=="old-config",
+        "stale source component reset the author")
+    assert(observer.refresh(root,current)=="queued")
+    assert(npc.dirty and not npc.applied and not npc.bind and not npc.tasks
+        and not npc.doStart_pending and not npc.feet_j and not npc.feet_vec)
+    assert(other.applied=="keep","refresh affected another actor")
+    assert(not observer.refresh_ready(root,current))
+    author(npc)
+    assert(observer.refresh_ready(root,current) and not observer.refresh_ready(root,old))
+    assert(npc.applied=="config:new" and observer.refresh(root,current)=="unchanged")
+end
+
+print("PASS UBS late hide inverse and single-actor refresh of a verified, changed outfit")

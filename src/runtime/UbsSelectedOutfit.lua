@@ -114,7 +114,7 @@ function Module.new(env, changed)
     local cached = setmetatable({}, {__mode = "k"})
     local aliases = setmetatable({}, {__mode = "k"})
     local actors = setmetatable({}, {__mode = "k"})
-    local restore_helpers
+    local restore_helpers, worn_key
     local owner, slot, original, wrapped, close_cbs_fit
     local hide_slot, hide_original, hide_wrapped
     local observer = {}
@@ -201,6 +201,10 @@ function Module.new(env, changed)
                         if debug.setupvalue(info.func, index, observe) == key then
                             owner, slot, original, wrapped = info.func, index, update, observe
                             restore_helpers = helpers.set_feet and helpers.clear_bind and helpers or nil
+                            local read_worn = upvalue(debug, update, "worn_key")
+                            if type(read_worn) == "function" and author_source(debug.getinfo(read_worn, "S")) then
+                                worn_key = read_worn
+                            end
                             close_cbs_fit = install_cbs_fit(env, native, debug, update)
                             local hide, hide_index = upvalue(debug, owner, "enforce_hide")
                             if type(hide) == "function" and author_source(debug.getinfo(hide, "S")) then
@@ -259,6 +263,34 @@ function Module.new(env, changed)
         local actor = row and actors[row]
         if actor and actor.nid == row.id and actor.ngen == row.generation
             and address(actor.go) == address(root) then return actor, row end
+    end
+
+    function observer.refresh(root, chest)
+        if not restore_helpers or not worn_key then return "unavailable" end
+        local actor, row = current_actor(root)
+        if not actor or not actor.root then return "pending" end
+        if not actor.applied or type(actor.worn) ~= "string" then return "already_pending" end
+        local loaded = actor.root:call("getPartsObject", CHEST)
+        if address(loaded) ~= address(chest) then return "pending" end
+        local current = worn_key(actor)
+        if not current then return "pending" end
+        if current == actor.worn then return "unchanged" end
+
+        -- 普通 NPC 原地换装不会触发 UBS 的猎人和播片重建回调。
+        -- 用作者自己的装备签名确认变化，仅让当前演员进入下一轮装配。
+        restore_helpers.clear_bind(actor)
+        actor.applied, actor.tasks, actor.doStart_pending, actor.dirty = nil, nil, nil, true
+        actor.feet_j, actor.feet_vec = nil, nil
+        local previous = profiles[row]
+        profiles[row], cached[actor], aliases[actor] = nil, nil, nil
+        if previous then changed(root, previous.part, previous.data, nil) end
+        return "queued"
+    end
+
+    function observer.refresh_ready(root, chest)
+        local actor = current_actor(root)
+        if not actor or not actor.applied or not actor.root then return false end
+        return address(actor.root:call("getPartsObject", CHEST)) == address(chest)
     end
 
     function observer.original(root)
@@ -338,7 +370,7 @@ function Module.new(env, changed)
         owner, slot, original, wrapped = nil, nil, nil, nil
         hide_slot, hide_original, hide_wrapped = nil, nil, nil
         roots = {}
-        restore_helpers = nil
+        restore_helpers, worn_key = nil, nil
         for _, cache in ipairs({profiles, cached, aliases, actors}) do
             for key in pairs(cache) do cache[key] = nil end
         end
