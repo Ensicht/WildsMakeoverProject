@@ -3,6 +3,7 @@ local Avm = require("WildsMakeoverProject.AvmPresets")
 local Identity = require("WildsMakeoverProject.NpcIdentity")
 local Rules = require("WildsMakeoverProject.ReplacementRules")
 local Select = require("WildsMakeoverProject.UI.SearchSelect")
+local Text = require("WildsMakeoverProject.UI.Text")
 
 local Menu = {}
 local empty = {}
@@ -123,7 +124,7 @@ local function draw_config(imgui, main, t, state, outfits, groups, width, notify
     for _, id in ipairs(Identity.members(state.npc)) do
         local receipt = receipts and receipts[id]
         if receipt and receipt.outfit == body and (receipt.status == "failed" or receipt.status == "deferred") then
-            imgui.text(t[receipt.status])
+            Text.feedback(imgui, t[receipt.status], "##WMPAvmFeedback_" .. id)
         end
     end
 end

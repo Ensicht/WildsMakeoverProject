@@ -173,7 +173,7 @@ local function character_toolbar(imgui, Table, p, main, t, u, font, available, r
         if p.source == "lookup" and ticket and found and found.serial == ticket.serial then
             local status = found.pending and t.pending or found.status == "not_found" and t.not_found
                 or found.status == "error" and (found.reason or t.not_found)
-            if status then imgui.text(clip(imgui,status,available)) end
+            if status then Text.feedback(imgui, clip(imgui,status,available), "##WMPHunterLookupFeedback") end
         end
     else
         p.id_active = false
@@ -520,8 +520,6 @@ function Layout.draw(imgui, p, main, language, t, Table, Rules, limits, result, 
         App.resolve_catalog(main)
     end
     if basic then
-        assignment_notice(imgui,"npc",main,labels,t)
-        assignment_notice(imgui,"hunter",main,labels,t)
         Basic.draw(imgui,p,main,language,t,available,font,notify,face_panel)
         return close(true)
     end

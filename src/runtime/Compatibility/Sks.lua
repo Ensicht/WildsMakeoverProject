@@ -2,7 +2,8 @@
 local M = { schema = "wmp.sks.compatibility.v1" }
 local KEY = "__WMP_SksCompatibility_v1"
 local installed, enabled, policy, query = false, true, nil, nil
-local parked_query
+local parked_query, native_admission, native_mode
+local face_revision, face_list
 local epoch_query, policy_binding, epoch_errors = nil, 0, 0
 local view_query, view_errors = nil, 0
 local context_query, context_failed, context_errors = nil, false, 0
@@ -24,6 +25,9 @@ function M.set_npc_policy(provider)
     local fn = provider and provider.allow_sks
     assert(provider == nil or type(fn) == "function", "NPC policy needs allow_sks(self, subject)")
     policy, query = provider, fn
+    native_admission = provider and type(provider.allow_native_sks_admission) == "function"
+        and provider.allow_native_sks_admission or nil
+    native_mode = provider and type(provider.native_sks_mode) == "function" and provider.native_sks_mode or nil
     parked_query = provider and type(provider.allow_parked_sks) == "function" and provider.allow_parked_sks or nil
     epoch_query = provider and type(provider.denial_epoch) == "function" and provider.denial_epoch or nil
     context_query = provider and type(provider.game_context) == "function" and provider.game_context or nil
@@ -58,6 +62,36 @@ local function decide(allow, subject)
 end
 
 function M.allow_sks(subject) return decide(query, subject) end
+
+function M.allow_native_sks_admission(subject)
+    return decide(native_admission, subject)
+end
+
+function M.native_sks_mode(subject)
+    if not installed or context_failed or not native_mode then return nil end
+    local ok, mode = pcall(native_mode, policy, subject, enabled)
+    if not ok then
+        view_errors, last_error = view_errors + 1, mode
+        return nil
+    end
+    if mode == "run" or mode == "pause" or mode == "stop" then return mode end
+end
+
+function M.bind_faces(revision, list)
+    face_revision, face_list = revision, list
+end
+
+function M.native_face_revision()
+    if installed and enabled and policy and policy.enabled and face_revision then
+        return face_revision()
+    end
+end
+
+function M.native_faces()
+    if installed and enabled and policy and policy.enabled and face_list then
+        return face_list()
+    end
+end
 
 function M.allow_parked_sks(subject)
     return decide(enabled and parked_query or query, subject)
@@ -115,11 +149,17 @@ function M.uninstall()
     installed, policy, query, view_query = false, nil, nil, nil
     parked_query, epoch_query, policy_binding = nil, nil, policy_binding + 1
     context_query, context_failed = nil, false
+    native_admission, native_mode = nil, nil
+    face_revision, face_list = nil, nil
     reconcile()
     return true
 end
 
 function M.status()
+    local mechanisms = rawget(_G, "__WMP_SksMechanisms_v1")
+    local features = type(mechanisms) == "table" and mechanisms.features
+    local native_policy = features and features.native_expression_policy
+    local registered = features and features.registered_npc_faces
     local c = companion()
     local detail = c and c.status() or nil
     return { schema = M.schema, installed = installed, optimization_enabled = enabled,
@@ -128,6 +168,8 @@ function M.status()
         policy_binding = policy_binding, denial_epoch_errors = epoch_errors,
         policy_context_errors = context_errors, policy_context_failed = context_failed,
         view_policy_bound = view_query ~= nil, view_policy_errors = view_errors,
+        native_expression_policy = native_policy and native_policy.state,
+        registered_npc_faces = registered and registered.state,
         unknown = unknown, policy_errors = errors, last_error = last_error,
         sks = detail and "companion_loaded" or type(rawget(_G, "ShapeKeySystemAPI")) == "table"
             and "loaded_without_companion" or "absent_or_unpatched_normal",

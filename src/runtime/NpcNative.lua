@@ -1,10 +1,10 @@
 local Armor = require("WildsMakeoverProject.ArmorProfile")
 local FaceCodec = require("WildsMakeoverProject.StaticFaceCodec")
-local Values = require("WildsMakeoverProject.Config.Values")
 
 local Native = {}
 Native.__index = Native
 local event_proof
+local armor_creator_array = "app.mcNpcVisualController.cHunterEquipCreator.cArmorCreator[]"
 local adult_female = { [1] = 5, [2] = 6, [3] = 7, [4] = 8 }
 local adult_male = { [5] = 1, [6] = 2, [7] = 3, [8] = 4 }
 local sized_humans = { [9] = true, [10] = true, [11] = true, [13] = true }
@@ -98,12 +98,27 @@ function Native:reload_target(id)
         actor=self.api.identity(root), access=access}
 end
 
+function Native:armor_creators(owner)
+    local equip = owner:get_field("_HunterEquipCreator")
+    local creators = equip and equip:get_field("_ArmorCreator")
+    local definition = creators and creators:get_type_definition()
+    if not definition or definition:get_full_name():gsub("%+", ".") ~= armor_creator_array then return nil end
+    -- 装备列表可能以普通托管对象返回，通过原生数组方法读回。
+    if not self.armor_creator_at then
+        local array = self.sdk.find_type_definition("System.Array")
+        local length = array and array:get_method("GetLength(System.Int32)")
+        local get = definition:get_method("Get(System.Int32)")
+        if not length or not get then return nil end
+        self.armor_creator_length, self.armor_creator_at = length, get
+    end
+    return creators, self.armor_creator_length:call(creators, 0)
+end
+
 function Native:variant_target(id, outfits)
     local target, reason = self:reload_target(id)
     if not target then return false, nil, reason end
-    local equip = target.owner:get_field("_HunterEquipCreator")
-    local creators = equip and equip:get_field("_ArmorCreator")
-    local chest = creators and creators:get_size() >= 2 and creators:get_element(1)
+    local creators, count = self:armor_creators(target.owner)
+    local chest = count and count >= 2 and self.armor_creator_at:call(creators, 1)
     local object = chest and chest:get_field("_Object")
     if not object or object:call("get_Valid") ~= true then
         local expected, instantiated = self:source_body_id(target.source,true)
@@ -250,17 +265,23 @@ function Native:reload_face_status(target, token, appearance, chara)
     if token.selected_face then
         local expected = appearance and appearance:get_field("_Appearance")
         local applied = chara and chara:get_field("_Appearance")
-        if not expected or not applied or expected:call("get_PhysiqueStyle") ~= applied:call("get_PhysiqueStyle") then
+        local style = expected and expected:call("get_PhysiqueStyle")
+        if (style ~= 1 and style ~= 2) or not applied or applied:call("get_PhysiqueStyle") ~= style then
             return false, "face_appearance_pending"
         end
-        if not self:same(expected,applied) and expected:call("get_PhysiqueStyle") == 2 then
+        if not self:same(expected,applied) then
             -- 只比较脸部字段。游戏可按接收者调整身体、语音和装备。
-            local requested = FaceCodec.capture_donor(self.sdk,expected,"preset")
-            if requested then
-                local actual = FaceCodec.capture_donor(self.sdk,applied,"preset")
-                if not Values.same(requested,actual) then return false,"face_appearance_pending" end
+            local requested = FaceCodec.capture_live_face(self.sdk,expected)
+            local actual = requested and FaceCodec.capture_live_face(self.sdk,applied)
+            if not actual or not FaceCodec.same_live_face(requested,actual) then
+                return false,"face_appearance_pending"
             end
         end
+    end
+    if self.api.identity(target.owner:get_field("_Owner")) ~= target.actor
+        or not self:same(target.owner:get_field("_VisualSetting"),target.source)
+        or not self:same(target.owner:get_field("_FaceCreator"),creator) then
+        return false, "reload_owner_changed"
     end
     return true
 end
@@ -270,15 +291,15 @@ function Native:reload_status(id, token)
     if not target then return false, reason == "npc_busy" and "model_pending" or reason end
     if self:key(target.owner) ~= token.owner or target.actor ~= token.actor
         or self.api.identity(target.source) ~= token.input then return false, "reload_owner_changed" end
+    -- 原生角色未被修改时，已经核对当前模型与输入，无需读取游戏原脸的编辑控制器。
+    if token.unchanged and not token.needs_restore then return true end
     if token.outfit and not token.variant_only then
-        local equip = target.owner:get_field("_HunterEquipCreator")
-        local creators = equip and equip:get_field("_ArmorCreator")
-        if not creators then return false, "armor_pending" end
-        local count = creators:get_size()
+        local creators, count = self:armor_creators(target.owner)
+        if not count or count < 5 then return false, "armor_pending" end
         -- WMP outfit inputs instantiate the first five armor slots. The
         -- independent sixth slot can remain absent on the original actor.
         for i=0,4 do
-            local creator = i < count and creators:get_element(i)
+            local creator = self.armor_creator_at:call(creators, i)
             if not creator or creator:call("get_IsReady()") ~= true
                 or not self:same(creator:get_field("_VisualSetting"), target.source) then
                 return false, "armor_pending"

@@ -143,6 +143,23 @@ do
 end
 
 do
+    local failing, healthy = control(100,first), control(200,second)
+    local state, reload, advance, runtime = fixture({[1]=failing,[2]=healthy})
+    local submit = runtime.driver.submit_live
+    function runtime.driver:submit_live(current, ...)
+        if current == failing then return nil,"native_appearance_prepare_failed","unreadable edit array" end
+        return submit(self,current,...)
+    end
+    assert(reload:request({faces=true}))
+    for _=1,6 do if not advance().pending then break end end
+    local summary = reload.summary
+    assert(not summary.pending and summary.instances["100"].status == "failed"
+        and summary.instances["100"].diagnostic == "unreadable edit array")
+    assert(summary.instances["200"].status == "applied" and summary.counts.failed == 1)
+    assert(#state.submits == 1 and state.submits[1].id == second and #state.reads == 1)
+end
+
+do
     local target = control(100, first)
     target.waiting_render = true
     local state, reload, advance = fixture({[1]=target})

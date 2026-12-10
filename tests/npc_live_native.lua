@@ -55,8 +55,17 @@ local function fixture(options)
         end})
         env.creators[i] = object("app.ArmorCreator", {_Object=root,_VisualSetting=env.source}, {["get_IsReady()"]=true})
     end
-    local array = object("app.ArmorCreator[]", env.creators)
-    array.length = 5
+    -- REFramework can return the armor array without the Lua array helpers.
+    local array = object("app.mcNpcVisualController.cHunterEquipCreator.cArmorCreator[]", env.creators)
+    array.length, array.get_size, array.get_element = 5, false, false
+    function array.definition:get_method(signature)
+        equal(signature, "Get(System.Int32)")
+        return {call=function(_, receiver, index)
+            equal(receiver, array)
+            assert(index >= 0 and index < receiver.length, "armor slot out of bounds")
+            return receiver.fields[index]
+        end}
+    end
     env.owner.fields._HunterEquipCreator = object("app.HunterEquipCreator", {_ArmorCreator=array})
     env.entity = object("app.cMasterNpcControllerEntity", {}, {
         get_VisualController=function() return env.owner end,
@@ -73,7 +82,18 @@ local function fixture(options)
     env.info = object("app.cNpcManageInfo", {}, {get_CharacterValid=true, get_NpcAccessor=access})
     local flow = object("app.GameFlowManager", {}, {get_Loading=function() return env.loading end})
     local sdk = {typeof=function(name) return name end,
-        get_managed_singleton=function(name) equal(name,"app.GameFlowManager"); return flow end}
+        get_managed_singleton=function(name) equal(name,"app.GameFlowManager"); return flow end,
+        find_type_definition=function(name)
+            equal(name, "System.Array")
+            return {get_method=function(_, signature)
+                equal(signature, "GetLength(System.Int32)")
+                return {call=function(_, receiver, dimension)
+                    equal(receiver, array)
+                    equal(dimension, 0)
+                    return receiver.length
+                end}
+            end}
+        end}
     local api = {identity=function(value) return value and value.id end,
         get_field=function(value, field) return value:get_field(field) end,
         retain=function(value)
@@ -446,6 +466,23 @@ do
     equal(env.native:reload_target(npc),nil,"destroyed controller")
 end
 
+-- An absent, incomplete, or unrelated list remains pending until native armor is ready.
+do
+    local env = fixture()
+    local token = env:token("ch03_035_0012")
+    local equip = env.owner.fields._HunterEquipCreator
+    local array = equip.fields._ArmorCreator
+    equip.fields._ArmorCreator = nil
+    equal(select(2, env.native:reload_status(npc, token)), "armor_pending")
+    equip.fields._ArmorCreator = object("System.Object")
+    equal(select(2, env.native:reload_status(npc, token)), "armor_pending")
+    equip.fields._ArmorCreator = array
+    array.length = 4
+    equal(select(2, env.native:reload_status(npc, token)), "armor_pending")
+    array.length = 5
+    assert(env.native:reload_status(npc, token))
+end
+
 -- Every rendered armor slot needs both its mesh and material to be ready.
 for i=0,4 do
     local env = fixture()
@@ -517,6 +554,21 @@ end
 print("PASS head-part completion waits for applied CharacterEdit regions on NPC and Hunter characters")
 
 do
+    local env = fixture()
+    local token = env:token()
+    token.unchanged = true
+    env.source.fields._Gender = 0
+    env.source.fields._CharacterEditAppearance = object("app.user_data.CharacterEditAppearance", {
+        _Appearance=object("app.characteredit.tribes.cXYAppearance"),
+    })
+    env.access.methods.get_Character = function() error("already-native male must not be put through face work") end
+    assert(env.native:reload_status(npc,token), "unmodified male original face was gated on CharacterEdit")
+    env.owner.fields._VisualSetting = object("app.user_data.NpcVisualSetting")
+    equal(select(2,env.native:reload_status(npc,token)),"reload_owner_changed",
+        "unmodified receipt accepted a different native input")
+end
+
+do
     local env = appearance_fixture()
     local token = env:token("ch03_035_0012")
     token.edit_face,token.selected_face = true,true
@@ -547,15 +599,20 @@ do
     equal(select(2,env.native:reload_status(npc,token)),"face_mesh_pending")
     mesh.methods["get_MaterialReady()"] = true
 
-    local capture = FaceCodec.capture_donor
-    FaceCodec.capture_donor = function(_, appearance)
-        return {face=appearance.fields.face}
+    local capture = FaceCodec.capture_live_face
+    FaceCodec.capture_live_face = function(_, appearance)
+        if appearance.fields.face then return {face=appearance.fields.face} end
     end
-    env.authored.fields.face,env.copied.fields.face = "preset:20","preset:17"
-    equal(select(2,env.native:reload_status(npc,token)),"face_appearance_pending","old preset completed the correct face creator")
-    env.copied.fields.face = "preset:20"
-    assert(env.native:reload_status(npc,token),"same data in native detached copy did not finish")
-    FaceCodec.capture_donor = capture
+    for _, style in ipairs({2,1}) do
+        env.authored.methods.get_PhysiqueStyle,env.copied.methods.get_PhysiqueStyle = style,style
+        env.authored.fields.face,env.copied.fields.face = nil,nil
+        equal(select(2,env.native:reload_status(npc,token)),"face_appearance_pending","missing donor proof must stay pending")
+        env.authored.fields.face,env.copied.fields.face = "preset:20","preset:17"
+        equal(select(2,env.native:reload_status(npc,token)),"face_appearance_pending","old preset completed the correct face creator")
+        env.copied.fields.face = "preset:20"
+        assert(env.native:reload_status(npc,token),"same data in native detached copy did not finish")
+    end
+    FaceCodec.capture_live_face = capture
 
     token.selected_face = false
     env.source.fields._CharacterEditAppearance = nil
@@ -566,6 +623,40 @@ do
     assert(env.native:reload_status(npc,token),"restored native face did not finish")
 end
 print("PASS hot face readback distinguishes stale inputs, prefab assembly, detached preset values and native restore")
+
+-- A throwing native readback fails one actor, does not mark it ready, and
+-- leaves an unrelated queued NPC free to finish on its own live input.
+do
+    local good = "NPC112_00_040"
+    local clock, complete = 0, {}
+    local driver = {}
+    function driver:reload(id)
+        return true, {owner=id,actor=id,input=id,edit_face=true}
+    end
+    driver.native = {reload_status=function(_, id)
+        if id == npc then error("native face lookup threw",0) end
+        return true
+    end}
+    local reload = Reload.new({driver=driver, reader={ordered_ids={npc,good}}, now=function() return clock end,
+        ready=function() return true end,complete=function(id)
+            complete[id] = true
+            return "ready"
+        end})
+    assert(reload:configure({faces={[npc]=true,[good]=true}}))
+    for _=1,8 do
+        clock = clock+0.1
+        if not reload:work() then break end
+    end
+    local rows = reload:report().instances
+    equal(rows[npc].status,"failed")
+    equal(rows[npc].reason,"native face lookup threw")
+    equal(rows[npc].model_ready,nil)
+    equal(complete[npc],nil)
+    equal(rows[good].status,"applied")
+    equal(complete[good],true)
+    assert(not reload:report().pending)
+end
+print("PASS a native NPC face readback error only fails its own queued actor")
 
 do
     local env = fixture()

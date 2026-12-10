@@ -173,7 +173,7 @@ function Appearance:repaired_edit_field(name, node)
         return self.empty_edits
     end
     local empty_hash = empty_edit_hash(self)
-    if not Codec.has_unnamed_edit(values, empty_hash) then return node end
+    if not Codec.has_unnamed_edit(self.sdk, values, empty_hash) then return node end
     for _, id in ipairs(stock_edit_layouts) do
         local reference = self:fixed_face(id)
         local field = reference and reference:get_field(name)
@@ -848,7 +848,11 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
     self:failed(accepted)
     -- A missing optional face can keep the outfit. Any failed assignment is
     -- discarded by the caller along with the private create-info clone.
-    return not assigned, assigned and "female_face_assignment_failed" or nil
+    if assigned or plan.live_face then
+        return false, assigned and "female_face_assignment_failed" or "female_face_prepare_failed",
+            {step="female_face", reason=tostring(accepted):sub(1, 256)}
+    end
+    return true
 end
 
 -- Factory-created XX nodes receive only cosmetic data. Equipment nodes retain the packet's values.
@@ -996,7 +1000,7 @@ end
 
 -- 仅换装的来包仍持有原脸。需要补键时，将独立的外观随本次
 -- 装备请求交给引擎。已由 WMP 完成捏脸装配的输入已核对过键。
-function Appearance:repair_unchanged_input(original, replacement)
+local function repair_unchanged_input(self, original, replacement)
     local source = original:call("get_Appearance")
     if not source or address(source) ~= address(replacement:call("get_Appearance")) then return true end
     local ready, repaired = self:prepare_edit_input(source, incoming_edit_fields)
@@ -1008,6 +1012,17 @@ function Appearance:repair_unchanged_input(original, replacement)
     end
     if repaired then self.stats.repaired_inputs = (self.stats.repaired_inputs or 0) + 1 end
     return true
+end
+
+function Appearance:repair_unchanged_input(original, replacement)
+    assert(address(original) ~= address(replacement), "appearance input clone is not independent")
+    -- 读取或写入私有副本失败时，当前请求退回原始输入。
+    local ok, ready, reason = pcall(repair_unchanged_input, self, original, replacement)
+    if not ok then
+        local message = type(ready) == "table" and ready.message or ready
+        return false, "native_edit_input_read_failed", {step="incoming_edit", reason=tostring(message):sub(1, 256)}
+    end
+    return ready, reason
 end
 
 function Appearance:apply(owner, original, replacement, plan, state, kind)

@@ -201,17 +201,9 @@ function Menu:feedback(imgui, t, inline)
         return
     end
     local message = t[self.message] or self.message
-    local color
-    if self.message == "mode_pending" or self.message == "restart_saved" then color = 0xff46a2ff end
-    if inline then
-        imgui.same_line()
-        Text.colored(imgui, message, color)
-        if self.error and can_show_tooltip(imgui) then imgui.set_tooltip(one_line(self.error)) end
-    elseif self.error or color then
-        Text.wrap(imgui, self.error and (message .. " · " .. one_line(self.error)) or message, color)
-    else
-        imgui.text(message)
-    end
+    if not inline and self.error then message = message .. " · " .. one_line(self.error) end
+    Text.feedback(imgui, message, "##WMPFeedback", inline)
+    if inline and self.error and can_show_tooltip(imgui) then imgui.set_tooltip(one_line(self.error)) end
 end
 
 function Menu:choices(main, language)
@@ -611,12 +603,16 @@ function Menu:npc_pose_settings(imgui, main, t, layout)
     Text.wrap(imgui, t.small_foot_pose_hint, nil, true)
 end
 
-local function header_field(imgui, label)
+local function header_field(imgui, label, color)
     -- Independent items give every divider the same visible padding.
     imgui.same_line()
     imgui.text(" | ")
     imgui.same_line()
-    imgui.text(label)
+    Text.colored(imgui, label, color)
+end
+
+local function status_color(status, t)
+    return status == t.ready and 0xffffffff or Text.feedback_color
 end
 
 local function backend_status(main, t)
@@ -744,7 +740,7 @@ function Menu:header(imgui, main, t)
     elseif preparing then status = t.source_preparing_short
     elseif npc_failed or hunter_failed then status = t.live_failed
     elseif assembly and (assembly.stage == "failed" or assembly.stage == "unavailable") then status = t.static_inactive end
-    header_field(imgui, status)
+    header_field(imgui, status, status_color(status, t))
     header_tooltip(imgui, t, main, assembly, issue, reload, runtime)
     if self.message ~= "source_pending" or not preparing then self:feedback(imgui, t, true) end
 end
@@ -894,14 +890,14 @@ function Menu:settings(imgui, main, t, language)
         local _, _, index = App.catalog_view(main)
         local source = main.outfit_sources
         Text.wrap(imgui, t.source_hint, nil, true)
-        if source and (source.status == "failed" or source.reason == "saved_outfit_cache_write_failed") then
-            Text.wrap(imgui, t[source.reason] or t.source_failed, nil, true)
-        elseif source and source.status == "preparing" then
-            Text.wrap(imgui, t.source_pending, nil, true)
+        local feedback
+        if source_failed(source) then feedback = t[source.reason] or t.source_failed
+        elseif source and source.status == "preparing" then feedback = t.source_pending
         elseif chosen == "saved" and index and index.pending
             and not (main.assembly and main.assembly.saved_outfits_deferred) then
-            Text.wrap(imgui, t.source_waiting, nil, true)
+            feedback = t.source_waiting
         end
+        if feedback then Text.wrap(imgui, feedback, Text.feedback_color, true, nil, "##WMPOutfitSourceFeedback") end
     end
     if self.replacement then
         self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end,
@@ -958,7 +954,8 @@ function Menu:draw(imgui, main)
         self:fixed(imgui, main, t, language)
         self:performance(imgui, main, t, language)
         if imgui.tree_node(t.other .. "##WMPOther") then
-            imgui.text(not App.settings_view(main).general.enabled and t.paused or main.last_error and t.failed or t.ready)
+            local status = not App.settings_view(main).general.enabled and t.paused or main.last_error and t.failed or t.ready
+            Text.colored(imgui, status, status_color(status, t))
             self:npc_pose_settings(imgui, main, t)
             if imgui.button(t.refresh .. "##WMPRefresh") then
                 local ok = App.refresh_catalog_index(main)
@@ -970,7 +967,7 @@ function Menu:draw(imgui, main)
         end
     else
         self.compatibility_open = {}
-        imgui.text(main.status == "initialization_failed" and t.failed or t.starting)
+        Text.colored(imgui, main.status == "initialization_failed" and t.failed or t.starting, Text.feedback_color)
     end
     if not (main.ready and main.replacement) then self:feedback(imgui, t, false) end
     if main.last_error and (not main.ready or not main.replacement) then

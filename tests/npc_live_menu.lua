@@ -20,10 +20,31 @@ local report = {revision=3,instances={
     f={revision=3,status="not_loaded"}, g={revision=3,status="scene_changed"},
     h={revision=3,status="finishing"}, old_finishing={revision=2,status="finishing"},
 }}
+Vector2f={new=function(x,y) return {x=x,y=y} end}
+local orange, white = 0xff46a2ff, 0xffffffff
 local function fixture(Menu, language, receipt)
-    local printed, tips, last, hover, reports = {}, {}, nil, nil, 0
+    local printed, tips, last, hover, reports, styles = {}, {}, nil, nil, 0, {}
+    local color, id
+    local list={add_text=function(_,position,paint,value)
+        if position.x == 0 then
+            styles[value]={color=paint, id=id, passes=1}
+            printed[#printed+1],last=value,value
+        else
+            assert(position.x == 1 and (paint & 0xffffff) == (styles[value].color & 0xffffff))
+            styles[value].passes=styles[value].passes+1
+        end
+    end}
     local imgui={same_line=function() end,tree_pop=function() end,
-        text=function(value) printed[#printed+1],last=value,value end,
+        calc_text_size=function(value) return {x=#value,y=16} end,
+        get_cursor_screen_pos=function() return {x=0,y=0} end,
+        get_window_draw_list=function() return list end,
+        invisible_button=function(key) id=key end,
+        push_style_color=function(index,paint) assert(index==0); color=paint end,
+        pop_style_color=function(count) assert(count==1); color=nil end,
+        text=function(value)
+            printed[#printed+1],last=value,value
+            styles[value]={color=color, passes=1}
+        end,
         is_item_hovered=function() return last == hover end,
         set_tooltip=function(value) tips[#tips+1]=value end,
         tree_node=function(label) return label:find("##WildsMakeoverProject",1,true)~=nil end}
@@ -39,9 +60,9 @@ local function fixture(Menu, language, receipt)
             report=function() reports=reports+1; return receipt end}
     end
     return menu,main,function(hovered)
-        printed,tips,hover={}, {}, hovered
+        printed,tips,hover,styles={}, {}, hovered, {}
         menu:draw(imgui,main)
-        return table.concat(printed,"|"),table.concat(tips,"|"),reports
+        return table.concat(printed,"|"),table.concat(tips,"|"),reports,styles
     end
 end
 
@@ -60,8 +81,10 @@ for _,provider in ipairs({"bonesystem","ubs","none"}) do
             end}}
         menu:result(true,"reload_queued","rules_saved",{npc=true,hunter=true})
         assert(menu.message == "saved","queued setting did not use the simple save feedback")
-        local text,tooltip,calls=draw()
+        local text,tooltip,calls,styles=draw()
         assert(text:find(t.live,1,true) and text:find(t.saved,1,true))
+        assert(styles[t.live].color==orange and styles[t.live].passes==1)
+        assert(styles[t.saved].color==orange and styles[t.saved].passes==2)
         assert(not text:find(t.summary,1,true) and tooltip=="" and calls==0 and hunter_reports==0,
             "header drew or requested persistent detailed report without hovering")
         text,tooltip,calls=draw(t.live)
@@ -70,7 +93,9 @@ for _,provider in ipairs({"bonesystem","ubs","none"}) do
         main.live_reload.jobs.a=nil
         assert(draw():find(t.live,1,true),"remote-only active work was not reflected")
         hunter_busy=false
-        assert(draw():find(t.failed,1,true),"completed failure was hidden")
+        text,tooltip,calls,styles=draw()
+        assert(text:find(t.failed,1,true),"completed failure was hidden")
+        assert(styles[t.failed].color==orange and styles[t.failed].passes==1)
 
         local _,idle,quiet=fixture(Menu,language,{revision=1,instances={
             unloaded={revision=1,status="not_loaded"}, departed={revision=1,status="scene_changed"}}})
@@ -79,8 +104,9 @@ for _,provider in ipairs({"bonesystem","ubs","none"}) do
             scans=scans+1
             return next,rows,nil
         end})
-        text,tooltip,calls=quiet()
+        text,tooltip,calls,styles=quiet()
         assert(text:find(t.ready,1,true) and tooltip=="" and calls==0)
+        assert(styles[t.ready].color==white and styles[t.ready].passes==1)
         local first_scan=scans
         for _=1,5 do assert(quiet():find(t.ready,1,true)) end
         assert(scans==first_scan,"idle status rescanned historical rows every frame")
@@ -179,4 +205,75 @@ do
         "advanced diagnostics can request the existing runtime-only mode for next startup")
 end
 
-print("NPC live reload menu feedback passed for BoneSystem and UBS in Chinese and English")
+do
+    local Menu=require("WildsMakeoverProject.Menu")
+    local menu,_,draw=fixture(Menu,"zh")
+    local now=0
+    menu.now=function() return now end
+    for _,action in ipairs({
+        {true,"next_game_start"}, {true,"reported"}, {true,"next_load","mode_pending"},
+        {true,"source_preparing"}, {false,"reload_rejected"},
+    }) do
+        menu:result(table.unpack(action))
+        local _,_,_,styles=draw()
+        local shown
+        for _,item in pairs(styles) do
+            if item.id=="##WMPFeedback" then
+                assert(item.color==orange and item.passes==2)
+                shown=true
+            end
+        end
+        assert(shown, "temporary feedback must render in bold orange")
+    end
+    now=3
+    draw()
+    assert(not menu.message,"temporary feedback must clear after three seconds")
+end
+
+do
+    local Basic=require("WildsMakeoverProject.BasicRulesMenu")
+    local Layout=require("WildsMakeoverProject.ReplacementLayout")
+    local original_draw=Basic.draw
+    local printed, clicked, configured, notifications
+    local noop=function() end
+    local imgui={get_window_size=function() return {x=570} end,
+        get_cursor_pos=function() return {x=0,y=0} end,
+        calc_text_size=function(value) return {x=#value,y=16} end,
+        set_cursor_pos=noop, set_next_item_width=noop, same_line=noop, end_table=noop, tree_pop=noop,
+        table_next_row=noop, table_headers_row=noop, table_setup_column=noop, table_set_column_index=noop,
+        text=function(value) printed[#printed+1]=value end,
+        combo=function() return false end, tree_node=function() return true end,
+        begin_table=function(name) assert(name=="WMPRuleModes"); return true end,
+        checkbox=function(id,value)
+            if id==clicked then return true,not value end
+            return false
+        end}
+    -- Isolate the actual options table and the layout before the two editors.
+    Basic.draw=function(ui) ui.text("following editor") end
+    local main={store={value={general={enabled=true},
+        npc={random_enabled=true},hunters={random_enabled=true},
+        face_matching={keep_original_for_female={npc=true,hunter=true}}}},
+        hunters={runtime={selection={generation=1}}},
+        configure=function(self,section,change)
+            assert(type(change.random_enabled)=="boolean")
+            self.store.value[section].random_enabled=change.random_enabled
+            configured[#configured+1]=section
+            return true,"immediate"
+        end}
+    local function options(click)
+        printed,clicked={},click
+        assert(Layout.draw(imgui,{},main,"zh",{heading="规则",npc="NPC",hunter="联机猎人",
+            assigned_only="仅按指定"},nil,nil,nil,function(ok) assert(ok); notifications=notifications+1 end))
+        return table.concat(printed,"|")
+    end
+    configured,notifications={},0
+    local initial=options()
+    assert(options("##WMPRuleRandomNpc")==initial and options()==initial)
+    assert(options("##WMPRuleRandomHunter")==initial and options()==initial)
+    assert(options("##WMPRuleRandomNpc")==initial)
+    assert(table.concat(configured,",")=="npc,hunters,npc" and notifications==3)
+    assert(main.store.value.npc.random_enabled and not main.store.value.hunters.random_enabled)
+    Basic.draw=original_draw
+end
+
+print("Menu feedback colors, tooltips, timeout and random checkbox layout passed")

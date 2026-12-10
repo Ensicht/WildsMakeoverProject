@@ -15,7 +15,8 @@ function Sks.factory(bridge)
             and type(options.expression_policy.allow_sks) == "function", "invalid expression_policy")
         local optimization = options.optimization or {}
         return setmetatable({ desired = optimization.enabled ~= false,
-            policy = options.expression_policy, started = false, closed = false }, Client)
+            policy = options.expression_policy, face_revision = options.sks_face_revision,
+            faces = options.sks_faces, started = false, closed = false }, Client)
     end
 
     function Client:start()
@@ -26,6 +27,7 @@ function Sks.factory(bridge)
         if not ok then return false, why end
         active_client, self.started = self, true
         bridge.set_npc_policy(self.policy)
+        if self.face_revision then bridge.bind_faces(self.face_revision, self.faces) end
         bridge.set_enabled(self.desired)
         return true
     end

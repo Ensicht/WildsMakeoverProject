@@ -6,6 +6,7 @@ end)
 local Appearance = require("WildsMakeoverProject.Remote.GenderAppearance")
 local Sources = require("WildsMakeoverProject.Remote.FaceSources")
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local HookDriver = require("WildsMakeoverProject.Remote.HookDriver")
 
 local serial = 100
 local function native(fields)
@@ -124,4 +125,216 @@ local repeated, _, same_rule = submit(using_rule)
 assert(repeated and same_rule.values._Appearance.values.face == "preset:16",
     "rechecking the same resolved rule must retain its choice")
 
+configure("preset:20")
+host.face_compatibility = {visibility=function() error("female head compatibility unavailable", 0) end}
+local failed, failure, retained = submit(create(recipient))
+assert(not failed and failure == "female_face_prepare_failed" and retained.values._Appearance == recipient,
+    "explicit women-to-women face edit reported success after its donor could not be prepared")
+host.face_compatibility = nil
+
 print("PASS remote fixed faces honor short hunter IDs, isolate cached choices, defer pending donors and restore the original")
+
+
+-- Native packets can expose the typed array without REFramework's Lua helpers.
+do
+    local Codec = require("WildsMakeoverProject.StaticFaceCodec")
+    local array_type = "app.characteredit.cEditValue[]"
+    local values_type = "app.characteredit.cEditValues"
+    local edit_type = "app.characteredit.cEditValue"
+    local get = {call=function(_, array, index) return array.values[index+1] end}
+    local set = {call=function(_, array, index, value) array.values[index+1] = value end}
+    local function object(kind, fields)
+        local result = native(fields or {})
+        function result:get_field(name) return self.values[name] end
+        function result:set_field(name, value) self.values[name] = value end
+        function result:get_type_definition()
+            return {get_full_name=function() return kind end,
+                get_field=function() return {is_static=function() return false end} end, get_method=function(_, name)
+                local element = assert(kind:match("^(.-)%[%]$"))
+                if name == "Get(System.Int32)" then return get end
+                assert(name == "Set(System.Int32, " .. element .. ")")
+                return set
+            end}
+        end
+        return result
+    end
+    local function entry(hash, amount)
+        return object(edit_type, {_Key=object("app.cNameHash",{_Hash=hash}),_Value=amount})
+    end
+    local function node(items)
+        return object(values_type, {_Values=object(array_type,items)})
+    end
+    local sdk = {
+        find_type_definition=function(name)
+            assert(name == "System.Array")
+            return {get_method=function(_, signature)
+                assert(signature == "GetLength(System.Int32)")
+                return {call=function(_, array, dim) assert(dim == 0); return #array.values end}
+            end}
+        end,
+        create_managed_array=function(name)
+            assert(name == "app.characteredit.cEditValue")
+            return object(array_type,{})
+        end,
+        create_instance=function(kind)
+            local result = object(kind,{})
+            if kind == values_type then
+                function result:call(name, source)
+                    assert(name == "load(app.characteredit.cEditValues)")
+                    local entries = {}
+                    for index, value in ipairs(source:get_field("_Values").values) do
+                        entries[index] = entry(value:get_field("_Key"):get_field("_Hash"),value:get_field("_Value"))
+                    end
+                    self:set_field("_Values",object(array_type,entries))
+                end
+            end
+            return result
+        end,
+    }
+
+    local stock = node({entry(6,0.5),entry(9,0.75)})
+    local incoming = node({entry(0,0.2),entry(9,0.4)})
+    assert(not Codec.has_unnamed_edit(sdk,stock:get_field("_Values"),0))
+    assert(Codec.has_unnamed_edit(sdk,incoming:get_field("_Values"),0))
+    local copy = Codec.copy_edit_values(sdk,incoming,0):get_field("_Values")
+    assert(#copy.values == 1 and copy.values[1]:get_field("_Value") == 0.4)
+    local fixed = assert(Codec.repair_edit_values(sdk,incoming:get_field("_Values"),stock,0)):get_field("_Values")
+    assert(not Codec.has_unnamed_edit(sdk,fixed,0))
+    assert(fixed.values[1]:get_field("_Key"):get_field("_Hash") == 6 and fixed.values[1]:get_field("_Value") == 0.2)
+    assert(fixed.values[2]:get_field("_Value") == 0.4 and stock:get_field("_Values").values[2]:get_field("_Value") == 0.75)
+    assert(incoming:get_field("_Values").values[1]:get_field("_Key"):get_field("_Hash") == 0)
+
+    local driver = Appearance.new(sdk,{})
+    driver.empty_edit_hash = 0
+    local bad_face = object("appearance",{_FaceDetails=object(values_type,{_Values=object("System.Object")})})
+    local original, replacement = create(bad_face),create(bad_face)
+    local ok, reason = driver:repair_unchanged_input(original,replacement)
+    assert(not ok and reason == "native_edit_input_read_failed" and replacement.values._Appearance == bad_face)
+    local ready_face = object("appearance",{_FaceDetails=stock})
+    assert(driver:repair_unchanged_input(create(ready_face),create(ready_face)),
+        "the next request must still be accepted after an unreadable edit array")
+
+    -- Full readback uses the same array API, including independently allocated
+    -- native male and female face graphs.
+    local schema = require("WildsMakeoverProject.StaticFaceSchema")
+    local female, male = "app.characteredit.protagonist.cXXAppearance", "app.characteredit.protagonist.cXYAppearance"
+    local part_names = {}
+    for _, name in ipairs(Sources.face_nodes) do part_names[name] = true end
+    local int = {get_full_name=function() return "System.Int32" end}
+    local coordinate = {is_static=function() return false end, get_type=function() return int end,
+        get_offset_from_fieldptr=function() return 0 end,get_name=function() return "Hue" end}
+    local inline = {is_value_type=function() return true end, get_valuetype_size=function() return 4 end,
+        get_field=function() return coordinate end}
+    local metadata = {is_static=function() return false end, get_type=function() return inline end,
+        get_offset_from_base=function() return 16 end}
+    sdk.is_managed_object = function(value) return value and value.get_address ~= nil end
+    sdk.to_ptr = function(address) return address end
+    sdk.get_native_field = function() return 0 end
+    local function new_face(physique, face_values)
+        local function build(kind, root)
+            local fields = {}
+            local spec = schema[kind == male and female or kind]
+            if not spec then return nil end
+            for _, field in ipairs(spec[4]) do
+                local name, tag, _, element, array = table.unpack(field)
+                if not root or part_names[name] then
+                    if array then
+                        fields[name] = object(element .. "[]",{})
+                    elseif tag == "ref" and root then
+                        fields[name] = name == "_FaceDetails" and face_values or build(element,false)
+                    elseif tag == "bool" then fields[name] = false
+                    elseif tag ~= "ref" then fields[name] = 0 end
+                end
+            end
+            local value = object(kind,fields)
+            local definition = value:get_type_definition()
+            definition.get_field = function() return metadata end
+            function value:get_type_definition() return definition end
+            function value:get_object_size() return 64 end
+            function value:call(name)
+                assert(name == "get_PhysiqueStyle")
+                return physique
+            end
+            return value
+        end
+        return build(physique == 1 and male or female,true)
+    end
+    for _, style in ipairs({1,2}) do
+        local first = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.5)}))))
+        local same = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.5)}))))
+        local different = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.75)}))))
+        assert(Codec.same_live_face(first,same) and not Codec.same_live_face(first,different),
+            "face-only native readback must distinguish current slider values")
+    end
+end
+
+print("PASS remote face arrays use typed native getters and unreadable input is request-local")
+
+-- The hook catches a failure after publishing no native state. Verify through
+-- the real submit path that the same driver can still serve the next hunter.
+do
+    local hook_state = {selection={enabled=true,generation=1}, records={}, history={}, male_to_female=true}
+    local request, output = {}, {}
+    local hook_api = {}
+    function hook_api:identify(control)
+        local key = tostring(control:get_address())
+        return {hunter_id=key,control_key=key,slot=control.slot}
+    end
+    function hook_api:processing_gate() return true end
+    function hook_api:source(input) return input.source end
+    function hook_api:clone_with_slots(original, wanted)
+        if original.fail_clone then error("clone binding failed",0) end
+        return {source=original.source, slots=wanted}
+    end
+    function hook_api:submission_current() return true end
+    function hook_api:request_reload(control, ticket, replacement, current)
+        assert(current())
+        output[control.slot] = replacement
+        return {face_required=replacement.face ~= nil}
+    end
+    hook_state.appearance = {face_source_revision=3,source=function(_,_,value) return value end}
+    function hook_state.appearance:apply(owner, original, replacement, plan)
+        if original.fail_face then error("edit input could not be read",0) end
+        replacement.face = owner.slot == 1 and "preset:16" or "preset:20"
+        plan.face_source_revision, plan.record.template_kind = 3,replacement.face
+        return true
+    end
+    function hook_state.appearance:accepted() end
+    function hook_state:observe_instance() end
+    function hook_state:resume() end
+    function hook_state:is_current(plan) return self.records[plan.record.key] == plan.record end
+    function hook_state:reload(owner, source)
+        local record = {key=owner.control_key,source=source}
+        self.records[record.key] = record
+        return {record=record,body_id="ch03_027_3012",target_gender="female",wanted={"six slots"}}
+    end
+    function hook_state:completed(plan)
+        self.records[plan.record.key].completed = true
+        return true
+    end
+    local faults = 0
+    local driver = HookDriver.new(hook_api,hook_state,{report=function() faults=faults+1 end})
+    local function submit(slot, failures, sex)
+        local control = {slot=slot,get_address=function() return slot end}
+        local original = {source={gender=sex or "female"},fail_face=failures == "appearance",fail_clone=failures == "clone"}
+        local result, reason, detail = driver:submit_live(control,{original=original},1,
+            {hunter_id=tostring(slot),control_key=tostring(slot),face=true},function() return true end)
+        return result, reason, detail, original
+    end
+    local receipt, reason, detail, original = submit(1,"appearance")
+    assert(not receipt and reason == "native_appearance_prepare_failed" and detail == "edit input could not be read")
+    assert(not driver.faulted and faults == 0 and not output[1] and not original.face)
+    assert(hook_state.records["1"].appearance_failure.step == "gender_appearance"
+        and not hook_state.records["1"].completed)
+    assert(not next(driver.busy) and not next(driver.preparing))
+
+    local next_receipt = assert(submit(2,nil,"male"))
+    assert(next_receipt.face_required and next_receipt.face_source == "preset:20"
+        and output[2].source.gender == "male" and hook_state.records["2"].completed)
+    assert(submit(1,nil))
+    assert(hook_state.records["1"].completed and not hook_state.records["1"].appearance_failure)
+
+    assert(not submit(3,"clone") and driver.faulted and faults == 1 and not output[3],
+        "an unrelated clone-layout fault must keep the existing fail-closed hook behavior")
+end
+print("PASS a private remote appearance failure leaves other native submissions usable")

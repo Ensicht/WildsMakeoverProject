@@ -1,4 +1,4 @@
-local Text = {}
+local Text = {feedback_color = 0xff46a2ff}
 local cache = { values = {} }
 
 -- Keep user-provided names as unformatted text.
@@ -17,6 +17,15 @@ function Text.bold(imgui, value, id, width, height, color)
         imgui.invisible_button(id, Vector2f.new(width, height))
         list:add_text(position, color, value)
         list:add_text(Vector2f.new(position.x + 1, position.y), (color & 0x00ffffff) | 0xc0000000, value)
+    else
+        Text.colored(imgui, value, color)
+    end
+end
+
+local function emphasized(imgui, value, id, color)
+    if imgui.calc_text_size then
+        local size = imgui.calc_text_size(value)
+        Text.bold(imgui, value, id, size.x + 1, size.y, color)
     else
         Text.colored(imgui, value, color)
     end
@@ -56,11 +65,16 @@ function Text.wrap(imgui,value,color,inline,limit,bold_id)
         end
         cache.values[value]=display
     end
-    if bold_id and imgui.calc_text_size then
-        local size = imgui.calc_text_size(display)
-        Text.bold(imgui, display, bold_id, size.x + 1, size.y, color)
+    if bold_id then emphasized(imgui, display, bold_id, color)
+    else Text.colored(imgui, display, color) end
+end
+
+function Text.feedback(imgui, value, id, inline)
+    if inline then
+        imgui.same_line()
+        emphasized(imgui, value, id, Text.feedback_color)
     else
-        Text.colored(imgui,display,color)
+        Text.wrap(imgui, value, Text.feedback_color, false, nil, id)
     end
 end
 

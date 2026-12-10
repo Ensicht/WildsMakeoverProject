@@ -25,6 +25,7 @@ function Runtime.new(options)
             restore_enabled = options.restore == true, skin = options.skin, head = options.head,
             generation = options.generation or 0, by_entry = {}, owners = {}, settings = {}, creators = {}, regions = {}, accessories = {},
             hair_roots = {}, retiring = {}, count = 0, forward_count = 0, setting_count = 0, errors = {}, busy = false, closed = false,
+            sks_revision = 0,
             armor_queue = {}, armor_pending = 0, deferred_queue = {}, deferred_pending = 0,
             clock = options.clock or os.clock,
             installed = false, stats = { accepted = 0, events = 0, pending = 0, rejected = 0,
@@ -129,7 +130,14 @@ local function clear_routes(self, record)
     for id in pairs(record.accessories) do if self.accessories[id] == record then self.accessories[id] = nil end end
 end
 
+local function remember_sks_face(self, record, creator, face)
+    if record.sks_face_creator == creator and record.sks_face_object == face then return end
+    record.sks_face_creator, record.sks_face_object = creator, face
+    self.sks_revision = (self.sks_revision or 0) + 1
+end
+
 function Runtime:_unroute(record)
+    remember_sks_face(self, record)
     clear_routes(self, record)
     record.settings, record.creators, record.regions, record.accessories = {}, {}, {}, {}
     record.route_objects, record.hair_root = nil, nil
@@ -301,7 +309,8 @@ function Runtime:_index_owner(record)
             if index.armors then index.armors[armor_slot] = value end
         else index.creators[creator_id] = index.creators[creator_id] or true end
         if armor_slot ~= nil then return end
-        object(self.creator_object:get_data(value))
+        local created = self.creator_object:get_data(value)
+        object(created)
         local list = self.creator_children:get_data(value)
         if list then
             local items, size = self.list_items:get_data(list), self.list_size:get_data(list)
@@ -309,8 +318,19 @@ function Runtime:_index_owner(record)
             assert(items and self.length:call(items, 0) >= size, "visibility wake child backing")
             for i = 0, size - 1 do object(self.get_object:call(items, i)) end
         end
+        return creator_id, created
     end
-    for _, field in ipairs(self.owner_creators) do creator(field:get_data(entry.info.owner)) end
+    for i, field in ipairs(self.owner_creators) do
+        local current = field:get_data(entry.info.owner)
+        local creator_id, created = creator(current)
+        if i == 1 and created and entry.info.route ~= "event" then
+            -- 复用已有的创建器与本轮 VisualSetting 证明，只记录当前实装 Face 的身份。
+            local ok, ready = pcall(self.creator_ready.call, self.creator_ready, current)
+            if ok and ready == true then
+                index.sks_face_creator, index.sks_face_object = creator_id, self.api.identity(created)
+            end
+        end
+    end
     if entry.hide_native_hair == true or record.head_adaptation then
         local root, parts = self.adapter:registered_head_parts(entry.info.object)
         if root then
@@ -405,6 +425,7 @@ function Runtime:_process(record, event, source_id)
     self.stats.events = self.stats.events + 1
     local index = self:_index_owner(record)
     if not record.active or record.generation ~= self.generation then return end
+    remember_sks_face(self, record, index.sks_face_creator, index.sks_face_object)
     local batch, err
     if record.spec and not record.handle then
         local revoked, failure = self.adapter:retire(record.spec)
@@ -817,6 +838,50 @@ function Runtime:retire(entry)
     return true
 end
 
+function Runtime:sks_face_revision()
+    return self.sks_revision or 0
+end
+
+-- 只由 SKS 现有重扫调用。复核已登记的原生 Face；退出后不保留实例对象。
+function Runtime:sks_faces()
+    local faces, seen = {}, {}
+    if self.closed then return faces end
+    local generation = self.generation
+    for _, record in pairs(self.owners) do
+        local face_id, creator_id = record.sks_face_object, record.sks_face_creator
+        if face_id and record.active and not record.forward_stopped
+            and record.generation == generation and not record.entry.disposed and not record.entry.inflight then
+            local ok, transform = pcall(function()
+                local entry, face_field = record.entry, self.owner_creators[1]
+                local info = entry.info
+                if info.generation ~= generation or info.route == "event"
+                    or not self.native:owns_input(info, entry.replacement) then return end
+                local creator = face_field:get_data(info.owner)
+                if not creator or tonumber(self.api.identity(creator), 16) ~= creator_id
+                    or self.api.identity(self.creator_input:get_data(creator)) ~= self.api.identity(entry.replacement)
+                    or self.creator_ready:call(creator) ~= true then return end
+                local face = self.creator_object:get_data(creator)
+                if not face or self.api.identity(face) ~= face_id
+                    or self.go_valid:call(face) ~= true then return end
+                local v = self.adapter.transform:call(face)
+                local parent = v and self.adapter.parent:call(v)
+                if not parent or self.api.identity(self.adapter.comp_go:call(v)) ~= face_id
+                    or self.api.identity(self.adapter.comp_go:call(parent)) ~= record.object_id then return end
+                if self.api.identity(face_field:get_data(info.owner)) ~= self.api.identity(creator)
+                    or self.api.identity(self.creator_object:get_data(creator)) ~= face_id then return end
+                return v
+            end)
+            if ok and transform and self.generation == generation and record.active
+                and record.sks_face_object == face_id and record.sks_face_creator == creator_id
+                and self.owners[record.object_id] == record and not seen[face_id] then
+                faces[#faces+1], seen[face_id] = transform, true
+            end
+        end
+    end
+    if self.generation ~= generation or self.closed then return {} end
+    return faces
+end
+
 function Runtime:scene(generation)
     assert(generation >= self.generation, "visibility generation cannot regress")
     if generation == self.generation then return true end
@@ -826,6 +891,7 @@ function Runtime:scene(generation)
     self.deferred_queue, self.deferred_pending = {}, 0
     self.accessories, self.hair_roots = {}, {}
     for _, record in pairs(self.by_entry) do
+        remember_sks_face(self, record)
         record.active, record.spec, record.queued, record.settings, record.creators, record.regions = false, nil, nil, {}, {}, {}
         record.accessories = {}
         record.route_objects, record.hair_root = nil, nil

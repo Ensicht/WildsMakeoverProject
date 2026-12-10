@@ -121,6 +121,30 @@ local function contract(value, message)
     return value
 end
 
+local array_methods = setmetatable({}, {__mode="k"})
+
+-- REF 可将数组作为普通托管对象返回。沿用原生的长度和元素访问方法。
+local function read_native_array(sdk, values, element)
+    local name = element .. "[]"
+    local definition = values:get_type_definition()
+    contract(definition and definition:get_full_name():gsub("%+", ".") == name, "unexpected appearance array type")
+    local methods = array_methods[sdk]
+    if not methods then
+        local array = contract(sdk.find_type_definition("System.Array"), "missing System.Array")
+        methods = {length=contract(array:get_method("GetLength(System.Int32)"), "appearance array length unavailable"),
+            get={}}
+        array_methods[sdk] = methods
+    end
+    local getter = methods.get[name]
+    if not getter then
+        getter = contract(definition:get_method("Get(System.Int32)"), "appearance array element unavailable")
+        methods.get[name] = getter
+    end
+    local count = methods.length:call(values, 0)
+    assert(math.type(count) == "integer" and count >= 0, "invalid native appearance array length")
+    return count, getter
+end
+
 local function inline_slot(sdk, object, definition, owner, component)
     local outer = contract(member(definition, owner), "inline face field missing")
     local inline_type = outer:get_type()
@@ -164,7 +188,7 @@ local function capture(sdk, root, kind, projected, whole)
         local plan = contract(Types[type_name], "unexpected face type " .. type_name)[4]
         local values = {}
         for _, field in ipairs(plan) do
-            local name, kind, _, _, array = table.unpack(field)
+            local name, kind, _, declared, array = table.unpack(field)
             if not is_root or not projected or face_fields[name] then
                 local owner, component = name:match("^STRUCT__(.-)__(%a+)$")
                 local value
@@ -180,9 +204,11 @@ local function capture(sdk, root, kind, projected, whole)
                     -- USR object-array encoding has no distinct null representation.
                     contract(not whole or value ~= nil, "null array has no exact USR encoding")
                     local result = {}
-                    local size = value and value:get_size() or 0
-                    contract(math.type(size) == "integer" and size >= 0 and size <= 128, "invalid native face array")
-                    for i = 0, size-1 do result[i+1] = read(value:get_element(i)) end
+                    if value then
+                        local size, getter = read_native_array(sdk, value, declared)
+                        contract(size <= 128, "invalid native face array")
+                        for i = 0, size-1 do result[i+1] = read(getter:call(value, i)) end
+                    end
                     values[name] = result
                 elseif kind == "ref" then
                     values[name] = read(value)
@@ -206,6 +232,7 @@ end
 function Codec.capture_live_face(sdk, face)
     local ok, graph = pcall(capture, sdk, face, "live_reload", true)
     if ok then return graph end
+    return nil, type(graph) == "table" and graph.message or tostring(graph):sub(1, 180)
 end
 
 function Codec.same_live_face(left, right)
@@ -292,15 +319,20 @@ function Codec.restore_fixed(sdk, graph, root, style)
     local function array_values(object, declared, refs, field_type)
         local ty = object and object:get_type_definition()
         -- 以字段实际声明的类型核对数组。REF 对数组类型名称的格式可能不同。
-        if not ty or not ty:is_a(field_type) or claimed[object:get_address()] or object:get_size() ~= #refs then
+        local count, getter
+        if ty and ty:is_a(field_type) and not claimed[object:get_address()] then
+            count, getter = read_native_array(sdk, object, declared)
+        end
+        if count ~= #refs then
             object = assert(sdk.create_managed_array(declared, #refs), "cannot allocate face array")
             ty = object:get_type_definition()
+            count, getter = read_native_array(sdk, object, declared)
         end
-        assert(ty and ty:is_a(field_type), "face array is not assignable to " .. field_type:get_full_name())
+        assert(count == #refs and ty and ty:is_a(field_type), "invalid face array for " .. field_type:get_full_name())
         claimed[object:get_address()] = true
         local setter = assert(ty:get_method("Set(System.Int32, " .. declared .. ")"), "face array setter unavailable for " .. ty:get_full_name())
         for index, ref in ipairs(refs) do
-            local before = object:get_element(index-1)
+            local before = getter:call(object,index-1)
             local after = build(ref, before)
             if not rawequal(before, after) then setter:call(object, index-1, after) end
         end
@@ -353,12 +385,14 @@ function Codec.restore_fixed(sdk, graph, root, style)
 end
 
 
-local function actual_edit_value(values, index, empty_hash)
-    local entry = values:get_element(index)
+local function read_edit_array(sdk, values)
+    return read_native_array(sdk, values, "app.characteredit.cEditValue")
+end
+
+local function edit_hash(entry, empty_hash)
     local key = entry and entry:get_field("_Key")
     local hash = key and key:get_field("_Hash")
-    if hash == nil or hash == empty_hash then return nil end
-    return entry, hash
+    if hash ~= empty_hash then return hash end
 end
 
 local function edit_values(sdk, rows)
@@ -380,9 +414,12 @@ end
 function Codec.copy_edit_values(sdk, source, empty_hash)
     local values = source and source:get_field("_Values")
     local rows = {}
-    for index = 0, (values and values:get_size() or 0) - 1 do
-        local entry, hash = actual_edit_value(values, index, empty_hash)
-        if entry then
+    local count, get = 0, nil
+    if values then count, get = read_edit_array(sdk, values) end
+    for index = 0, count - 1 do
+        local entry = get:call(values, index)
+        local hash = edit_hash(entry, empty_hash)
+        if hash ~= nil then
             local result = assert(sdk.create_instance(entry:get_type_definition():get_full_name(), false))
             local key = assert(sdk.create_instance("app.cNameHash", false))
             key:set_field("_Hash", hash)
@@ -394,9 +431,10 @@ function Codec.copy_edit_values(sdk, source, empty_hash)
     return edit_values(sdk, rows)
 end
 
-function Codec.has_unnamed_edit(values, empty_hash)
-    for index = 0, values:get_size() - 1 do
-        if not actual_edit_value(values, index, empty_hash) then return true end
+function Codec.has_unnamed_edit(sdk, values, empty_hash)
+    local count, get = read_edit_array(sdk, values)
+    for index = 0, count - 1 do
+        if edit_hash(get:call(values, index), empty_hash) == nil then return true end
     end
     return false
 end
@@ -409,14 +447,16 @@ end
 -- 的数值和位置。复制由原生集合完成，因此数组和各项均有原生所有权。
 function Codec.repair_edit_values(sdk, values, reference, empty_hash)
     local named = reference:get_field("_Values")
-    local count = values:get_size()
-    if not named or named:get_size() ~= count then return end
+    if not named then return end
+    local count, get = read_edit_array(sdk, values)
+    if read_edit_array(sdk, named) ~= count then return end
     local numeric, named_matches = {}, 0
     for index = 0, count - 1 do
-        local source = values:get_element(index)
-        local expected, expected_hash = actual_edit_value(named, index, empty_hash)
-        if not source or not expected or edit_value_type(source) ~= edit_value_type(expected) then return end
-        local _, known_hash = actual_edit_value(values, index, empty_hash)
+        local source = get:call(values, index)
+        local expected = get:call(named, index)
+        local expected_hash = edit_hash(expected, empty_hash)
+        if not source or expected_hash == nil or edit_value_type(source) ~= edit_value_type(expected) then return end
+        local known_hash = edit_hash(source, empty_hash)
         if known_hash then
             if known_hash ~= expected_hash then return end
             named_matches = named_matches + 1
@@ -430,10 +470,11 @@ function Codec.repair_edit_values(sdk, values, reference, empty_hash)
     local result = assert(sdk.create_instance("app.characteredit.cEditValues", false))
     result:call("load(app.characteredit.cEditValues)", reference)
     local copy = assert(result:get_field("_Values"), "native edit copy did not produce an array")
-    assert(copy:get_size() == count and copy:get_address() ~= named:get_address(), "native edit copy has invalid ownership")
+    assert(read_edit_array(sdk, copy) == count and copy:get_address() ~= named:get_address(),
+        "native edit copy has invalid ownership")
     for index = 0, count - 1 do
-        local entry, hash = actual_edit_value(copy, index, empty_hash)
-        local template_value, expected_hash = actual_edit_value(named, index, empty_hash)
+        local entry, template_value = get:call(copy, index), get:call(named, index)
+        local hash, expected_hash = edit_hash(entry, empty_hash), edit_hash(template_value, empty_hash)
         assert(entry and hash == expected_hash and entry:get_address() ~= template_value:get_address()
             and edit_value_type(entry) == edit_value_type(template_value), "invalid copied edit value")
         entry:set_field("_Value", numeric[index+1])

@@ -50,6 +50,7 @@ function HookDriver:before(kind, control, incoming, thread_id, live)
     local generation = self.state.selection.generation
     local checkpoint = "control_address"
     local diagnostic_owner, control_key, source_body_id, target_body_id, scene_stage, scene_rule
+    local appearance_plan
     local ok, reason = xpcall(function()
         local key = tostring(control:get_address())
         control_key = key
@@ -215,6 +216,7 @@ function HookDriver:before(kind, control, incoming, thread_id, live)
         if self.state.appearance then
             checkpoint = "gender_appearance"
             frame.trace.phase = checkpoint
+            appearance_plan = plan
             local converted, conversion_reason, failure = self.state.appearance:apply(owner, original, frame.replacement, plan, self.state, kind)
             if not converted then
                 if self.state:is_current(plan) then plan.record.appearance_failure = failure end
@@ -226,9 +228,16 @@ function HookDriver:before(kind, control, incoming, thread_id, live)
                 local restore = kind ~= "request" and unavailable_face[conversion_reason]
                     and self.state:restore_plan(owner, current)
                 if not restore then return conversion_reason end
+                checkpoint = "clone_with_slots"
                 frame.replacement = self.api:clone_with_slots(original, restore.wanted)
-                local restored, restore_reason = self.state.appearance:apply(owner, original, frame.replacement, restore, self.state, kind)
-                if not restored then frame.replacement = nil; return restore_reason end
+                checkpoint, appearance_plan = "gender_appearance", restore
+                local restored, restore_reason, restore_failure = self.state.appearance:apply(
+                    owner, original, frame.replacement, restore, self.state, kind)
+                if not restored then
+                    if self.state:is_current(restore) then restore.record.appearance_failure = restore_failure end
+                    frame.replacement = nil
+                    return restore_reason
+                end
                 frame.restoring, plan = true, restore
                 frame.trace.face_status, frame.trace.target_gender = conversion_reason, restore.target_gender
             end
@@ -278,6 +287,18 @@ function HookDriver:before(kind, control, incoming, thread_id, live)
         if frame.context then pcall(self.api.restore_context, self.api, frame.context) end
         if frame.busy_key and self.busy[frame.busy_key] == frame then self.busy[frame.busy_key] = nil end
         local captured = type(reason) == "table" and reason or capture_failure(reason)
+        -- 私有外观副本尚未交给引擎。此处的失败不应停用其他角色的入口。
+        if checkpoint == "gender_appearance" and appearance_plan and frame.replacement and not frame.context then
+            local label = "native_appearance_prepare_failed"
+            if self.state:is_current(appearance_plan) then
+                appearance_plan.record.appearance_failure = {
+                    step=checkpoint, reason=captured.message, traceback=captured.traceback}
+            end
+            frame.trace.face_status = label
+            self.stats.ignored = self.stats.ignored + 1
+            self.stats.skipped[label] = (self.stats.skipped[label] or 0) + 1
+            return nil, label, captured.message
+        end
         self:failed(kind .. "_pre", captured.message, {
             checkpoint=checkpoint, traceback=captured.traceback, event=kind,
             event_number=event_number, generation=generation, thread_id=thread_id,
@@ -354,8 +375,8 @@ function HookDriver:lifecycle(kind, control)
 end
 
 function HookDriver:submit_live(control, ticket, thread_id, request, is_current)
-    local frame, reason = self:before("reload", control, ticket.original, thread_id, request)
-    if not frame or not frame.plan then return nil, reason end
+    local frame, reason, detail = self:before("reload", control, ticket.original, thread_id, request)
+    if not frame or not frame.plan then return nil, reason, detail end
     -- The prepared frame already owns the matching control/thread. A nested
     -- native request on this control must consume the submitted input as-is.
     local called, receipt, native_reason = pcall(self.api.request_reload, self.api, control, ticket, frame.replacement,

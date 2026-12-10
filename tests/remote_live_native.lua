@@ -131,6 +131,8 @@ info.fields[actor_key] = actor(31,target_face,hunter,1)
 assert(api:read_reload(control,"hunter-a",submitted) == "pending")
 info.fields[actor_key] = actor(54,face(2,"old-face"),hunter,1)
 assert(api:read_reload(control,"hunter-a",submitted) == "pending")
+info.fields[actor_key] = actor(54,face(2,nil),hunter,1)
+assert(api:read_reload(control,"hunter-a",submitted) == "unverified", "unreadable face fields completed a male-to-female change")
 info.fields[actor_key] = actor(54,target_face,hunter,1)
 local result, detail = api:read_reload(control,"hunter-a",submitted)
 assert(result == "ready" and detail.root_changed and detail.character_changed and detail.face == "matched")
@@ -149,10 +151,33 @@ hunter.fields[key] = restore
 info.fields[actor_key] = actor(31,native_face,hunter,0)
 assert(api:read_reload(control,"hunter-a",inverse) == "ready")
 
+local outfit_only = create(81,native_face,0)
+local male_ticket = assert(api:reload_context(control,"hunter-a"))
+local male_outfit = assert(api:request_reload(control,male_ticket,outfit_only))
+assert(not male_outfit.face_required and not male_outfit.face and calls == 3)
+loader.fields._NowLoading = false
+hunter.fields[key] = outfit_only
+info.fields[actor_key] = actor(81,native_face,hunter,0)
+local male_status, male_face_status = api:read_reload(control,"hunter-a",male_outfit)
+assert(male_status == "ready" and male_face_status.face == "unchanged" and male_face_status.rendered_physique_style == 1)
+
+local edited_face = face(2,"female-preset-two")
+local edited = create(54,edited_face,1)
+hunter.fields[key] = clone
+info.fields[actor_key] = actor(54,target_face,hunter,1)
+local female_ticket = assert(api:reload_context(control,"hunter-a"))
+local female_edit = assert(api:request_reload(control,female_ticket,edited))
+assert(female_edit.face_required and female_edit.face == "female-preset-two" and calls == 4)
+loader.fields._NowLoading = false
+hunter.fields[key] = edited
+assert(api:read_reload(control,"hunter-a",female_edit) == "pending", "female-to-female old face reported ready")
+info.fields[actor_key] = actor(54,edited_face,hunter,1)
+assert(api:read_reload(control,"hunter-a",female_edit) == "ready")
+
 native_throws = true
 local another = assert(api:reload_context(control,"hunter-a"))
-assert(select(2,api:request_reload(control,another,clone)) == "native_reload_outcome_unknown" and calls == 3)
+assert(select(2,api:request_reload(control,another,clone)) == "native_reload_outcome_unknown" and calls == 5)
 api.explicit_reload_method = nil
 method.is_static = function() return true end
-assert(select(2,api:request_reload(control,another,clone)) == "reload_contract_unavailable" and calls == 3)
+assert(select(2,api:request_reload(control,another,clone)) == "reload_contract_unavailable" and calls == 5)
 print("remote live native reload adapter passed")
