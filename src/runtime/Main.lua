@@ -14,7 +14,7 @@ local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 Main.__index = Main
-Main.VERSION = "1.3.0"
+Main.VERSION = "1.3.1-test2"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -450,6 +450,7 @@ function Main:snapshot(full, startup)
     return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
         npc = self.driver and self.driver:report() or nil,
         npc_live_reload = self.live_reload and self.live_reload:report() or nil,
+        hunter_live_reload = self.hunters and self.hunters.runtime:live_report() or nil,
         npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
         outfit_source = self.saved_outfits and {active=self.store.outfit_source,
             selected=self.outfit_sources and self.outfit_sources:requested() or self.store.value.outfit_source,

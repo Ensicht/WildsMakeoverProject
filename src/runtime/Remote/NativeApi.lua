@@ -2,6 +2,7 @@
 local NativeApi = {}
 NativeApi.__index = NativeApi
 local Catalog = require("WildsMakeoverProject.Remote.Catalog")
+local FaceCodec = require("WildsMakeoverProject.StaticFaceCodec")
 
 local function required(value, message)
     assert(value, message)
@@ -139,7 +140,8 @@ function NativeApi:identify(control)
     local hunter = holder:call("get_Hunter")
     if not self:managed(hunter, "app.cHunterContext") then return nil, "hunter_context_missing" end
     local assignment_id
-    if self.needs_assignment_id or (self.fixed_hunters and next(self.fixed_hunters)) then
+    if self.needs_assignment_id or self.needs_face_assignment_id or self.live_needs_assignment_id
+        or (self.fixed_hunters and next(self.fixed_hunters)) then
         local short = matched_user:call("get_ShortHunterId")
         assignment_id = type(short) == "string" and short:upper() or nil
     end
@@ -582,8 +584,169 @@ function NativeApi:manual_ready(control)
     return self:managed(loader, "app.cHunterLoader") and loader:get_field("_NowLoading") == false
 end
 
-function NativeApi:request_reload(control, clone)
-    error("proactive reload is disabled; wait for a native creation or appearance request")
+-- 只在菜单产生的显式任务中解析当前复制体。原生请求只换本机模型，
+-- 不调用网络分发，也不使用上一次创建留下的 CreateOption。
+function NativeApi:reload_context(control, hunter_id)
+    local owner, reason = self:identify(control)
+    if not owner then return nil, reason end
+    if owner.hunter_id ~= hunter_id then return nil, "hunter_changed" end
+    if self:loading() then return nil, "game_loading" end
+    local same_scene = self:scene_membership(owner, control)
+    if same_scene ~= true then return nil, same_scene == false and "different_stage" or "scene_pending" end
+    if not owner.has_instance or not self:manual_ready(control) then return nil, "instance_not_ready" end
+
+    local character = owner.info:get_field("<Character>k__BackingField")
+    if not self:managed(character, "app.HunterCharacter")
+        or address(character:call("get_HunterContext")) ~= address(owner.hunter)
+        or character:get_field("_IsFirstEquipBuildEnd") ~= true then return nil, "equipment_not_ready" end
+    local root = character:call("get_GameObject")
+    if not self:managed(root, "via.GameObject") then return nil, "equipment_not_ready" end
+
+    local original = self:context_info(owner)
+    if not self:managed(original, "app.cHunterCreateInfo") then return nil, "create_info_not_ready" end
+    local allowed, gate = self:processing_gate(owner, control, original)
+    if allowed ~= true then return nil, gate or "fitting_unknown" end
+    local source, why = self:source(original)
+    if not source then return nil, why end
+    if not self:submission_current(control, owner, original, "create")
+        or address(owner.info:get_field("<Character>k__BackingField")) ~= address(character)
+        or address(character:call("get_GameObject")) ~= address(root) then return nil, "source_changed" end
+    return { owner=owner, original=original, source=source, character=character, root=root,
+        appearance_key=address(original:call("get_Appearance")) }
+end
+
+-- Resolve the stock overload once, on the first explicit refresh. The original
+-- arguments and ordinary game hooks are left to the existing native pipeline.
+local function reload_method(api)
+    if api.explicit_reload_method == nil then
+        local ok, method = pcall(function()
+            local definition = api.types["app.cPlayerManageControl"]
+            local entry = definition:get_method("requestStartReload")
+            local option = definition:get_field("_CreateOption")
+            if not entry or entry:is_static() or not option or option:is_static()
+                or entry:get_return_type():get_full_name() ~= "System.Void" then return nil end
+            local parameters = entry:get_param_types()
+            if #parameters ~= 2 or parameters[1]:get_full_name() ~= "app.cHunterCreateInfo" then return nil end
+            local option_type = parameters[2]:get_full_name()
+            if option_type ~= option:get_type():get_full_name() or not option_type:match("^ace%.Bitset`1") then return nil end
+            return entry
+        end)
+        api.explicit_reload_method = ok and method or false
+    end
+    return api.explicit_reload_method
+end
+
+function NativeApi:request_reload(control, ticket, clone, is_current)
+    if not ticket or not self:managed(clone, "app.cHunterCreateInfo")
+        or address(ticket.original) == address(clone) or clone:call("get_IsFittingMode") ~= false then
+        return nil, "invalid_reload_input"
+    end
+    local method = reload_method(self)
+    if not method then return nil, "reload_contract_unavailable" end
+
+    local target, reason = self:source(clone)
+    if not target then return nil, reason end
+    local appearance = clone:call("get_Appearance")
+    local face_required = address(appearance) ~= ticket.appearance_key or target.gender ~= ticket.source.gender
+    local desired_face = face_required and FaceCodec.capture_live_face(self.sdk, appearance) or nil
+
+    -- SDK calls while assembling a clone may reenter the lifecycle. Reacquire
+    -- the exact owner/input and do not submit an older input for a recycled slot.
+    local current, why = self:reload_context(control, ticket.owner.hunter_id)
+    if not current then return nil, why end
+    if current.owner.control_key ~= ticket.owner.control_key or current.owner.peer_id ~= ticket.owner.peer_id
+        or address(current.owner.holder) ~= address(ticket.owner.holder)
+        or address(current.original) ~= address(ticket.original)
+        or address(current.character) ~= address(ticket.character) or address(current.root) ~= address(ticket.root)
+        or current.appearance_key ~= ticket.appearance_key or current.source.gender ~= ticket.source.gender
+        or not self.slots.same(current.source.slots, ticket.source.slots)
+        or not self:equipment_unchanged(current.original, clone) then return nil, "source_changed" end
+
+    local receipt = { control_key=current.owner.control_key, peer_id=current.owner.peer_id,
+        holder_key=address(current.owner.holder), hunter_key=address(current.owner.hunter),
+        character_key=address(current.character), root_key=address(current.root),
+        gender=target.gender, slots=target.slots, face_required=face_required, face=desired_face }
+    if not self:submission_current(control, current.owner, current.original, "create")
+        or not self:manual_ready(control) or self:loading() then return nil, "source_changed" end
+    if is_current and is_current() ~= true then return nil, "request_superseded" end
+    -- A native Void return records submission only. If a binding throws after
+    -- entry, its effects are unknown and the caller must not repeat this request.
+    local ok = pcall(method.call, method, control, clone, nil)
+    if not ok then return nil, "native_reload_outcome_unknown" end
+    return receipt
+end
+
+local reload_slot_names = { "_Helm", "_Body", "_Arm", "_Waist", "_Leg", "_Slinger" }
+local reload_part_codes = { 3, 2, 1, 5, 4, 6 }
+local function reload_parts(character, slots)
+    local parts, known = {}, true
+    for index, slot in ipairs(reload_slot_names) do
+        local armor = slots[slot]
+        local part = character:call("getParts", index-1)
+        local name = part and part:call("get_Name")
+        parts[slot] = name
+        local id, sub, code
+        if type(name) == "string" then
+            id, sub, code = name:match("^[cm]h0[23]_(%d%d%d)_(%d%d%d)(%d)$")
+        end
+        if id then
+            if tonumber(id) ~= armor.id or tonumber(sub) ~= armor.sub_id or tonumber(code) ~= reload_part_codes[index] then
+                return false, parts
+            end
+        elseif part or armor.id >= 0 then
+            -- Unknown/custom names are evidence gaps and do not imply wrong equipment.
+            known = nil
+        end
+    end
+    return known, parts
+end
+
+-- Scalar evidence only. The stock reload may replace the root and character
+-- while retaining the same PlayerControl, peer, context and scene.
+function NativeApi:read_reload(control, hunter_id, submitted)
+    if address(control) == 0 or tostring(address(control)) ~= submitted.control_key then
+        return "superseded", {reason="slot_reused"}
+    end
+    local ticket, why = self:reload_context(control, hunter_id)
+    if not ticket then
+        local terminal = why == "hunter_changed" or why == "player_departing" or why == "different_stage"
+            or why == "not_remote_context" or why == "npc_control_or_unknown" or why == "local_user"
+        return terminal and "superseded" or "pending", {reason=why}
+    end
+    local owner, character, root = ticket.owner, ticket.character, ticket.root
+    if owner.peer_id ~= submitted.peer_id or address(owner.holder) ~= submitted.holder_key
+        or address(owner.hunter) ~= submitted.hunter_key then return "superseded", {reason="context_owner_changed"} end
+    if ticket.source.gender ~= submitted.gender or not self.slots.same(ticket.source.slots, submitted.slots) then
+        return "pending", {reason="current_input_unmatched"}
+    end
+    local part_match, parts = reload_parts(character, submitted.slots)
+    local rendered = self:rendered_appearance(character)
+    local style = rendered and rendered:call("get_PhysiqueStyle")
+    local expected_style = submitted.gender == "female" and 2 or 1
+    local face = "unchanged"
+    if submitted.face_required then
+        if not submitted.face or not rendered then face = "unverified"
+        else
+            local actual = FaceCodec.capture_live_face(self.sdk, rendered)
+            if not actual then face = "unverified"
+            else face = FaceCodec.same_live_face(submitted.face, actual) and "matched" or "pending" end
+        end
+    end
+    if not self:submission_current(control, owner, ticket.original, "create")
+        or address(owner.info:get_field("<Character>k__BackingField")) ~= address(character)
+        or address(character:call("get_GameObject")) ~= address(root)
+        or not self:manual_ready(control) then return "pending", {reason="readback_changed"} end
+    local evidence = { parts=parts, rendered_physique_style=style, face=face,
+        character_changed=address(character) ~= submitted.character_key, root_changed=address(root) ~= submitted.root_key }
+    if part_match == false or style and style ~= expected_style or face == "pending" then
+        evidence.reason = "render_pending"
+        return "pending", evidence
+    end
+    if not part_match or style == nil or face == "unverified" then
+        evidence.reason = "render_readback_unavailable"
+        return "unverified", evidence
+    end
+    return "ready", evidence
 end
 
 function NativeApi:clone_with_slots(original, wanted)
@@ -948,19 +1111,23 @@ end
 
 -- A native input can already be female while its live render controller still
 -- holds the previous male body. Observe the controller without requiring a WMP record.
-function NativeApi:read_rendered_physique(character)
+function NativeApi:rendered_appearance(character)
     local controller = character:call("get_CharaMakeController")
     if not self:managed(controller, "app.mcCharaMakeController") then return nil end
     local root = address(character:call("get_GameObject"))
     if root == 0 or address(controller:call("get_Owner")) ~= root then return nil end
     local appearance = controller:call("get_HunterAppearance")
     if not appearance or not self.sdk.is_managed_object(appearance) then return nil end
-    local style = appearance:call("get_PhysiqueStyle")
-    if style ~= 1 and style ~= 2 then return nil end
     if address(character:call("get_CharaMakeController")) ~= address(controller)
         or address(controller:call("get_HunterAppearance")) ~= address(appearance)
         or address(controller:call("get_Owner")) ~= root then return nil end
-    return style
+    return appearance
+end
+
+function NativeApi:read_rendered_physique(character)
+    local appearance = self:rendered_appearance(character)
+    local style = appearance and appearance:call("get_PhysiqueStyle")
+    if style == 1 or style == 2 then return style end
 end
 
 -- Called only by the user's report action. No writes, cache ownership or hooks.

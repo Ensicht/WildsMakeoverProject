@@ -728,7 +728,7 @@ end
 
 -- Construct before asking the game to destroy any model. The normal input hook
 -- consumes this transaction when the entity schedules its visual controller.
-function Driver:reload(id, prepared, still_queued)
+function Driver:reload(id, prepared, still_queued, edit_face)
     if self.explicit_reload then return false, nil, "npc_busy" end
     local generation = self.generation
     local function is_current()
@@ -769,7 +769,7 @@ function Driver:reload(id, prepared, still_queued)
     tx.is_current = is_current
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
-        tx.previous and tx.previous.replacement,function() return tx.accepted == true end,is_current)
+        tx.previous and tx.previous.replacement,function() return tx.accepted == true end,is_current,edit_face)
     if self.explicit_reload == tx then self.explicit_reload = nil end
     tx.is_current = nil
     if not tx.finished then self:finish(tx,false) end
@@ -777,7 +777,8 @@ function Driver:reload(id, prepared, still_queued)
         return false, nil, not called and tostring(failure) or "reload_not_accepted"
     end
     local token = {owner=tx.info.key, actor=tx.info.actor_key, input=self.api.identity(tx.replacement),
-        outfit=tx.entry and tx.entry.outfit}
+        outfit=tx.entry and tx.entry.outfit, edit_face=edit_face,
+        selected_face=edit_face and tx.entry and tx.entry.ticket and tx.entry.ticket.face_template ~= nil}
     return true, token
 end
 

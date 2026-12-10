@@ -36,12 +36,12 @@ function HookDriver:failed(stage, error_text, detail)
     pcall(self.report, stage, tostring(error_text):sub(1, 512), detail)
 end
 
-function HookDriver:before(kind, control, incoming, thread_id)
+function HookDriver:before(kind, control, incoming, thread_id, live)
     if self.faulted then return nil, "faulted" end
     self.stats.events = self.stats.events + 1
     local event_number = self.stats.events
     self.stats.by_event[kind] = (self.stats.by_event[kind] or 0) + 1
-    if kind == "reload" and not self.state.selection.enabled then
+    if not live and kind == "reload" and not self.state.selection.enabled then
         self.stats.ignored = self.stats.ignored + 1
         self.stats.skipped.native_pending_passthrough = (self.stats.skipped.native_pending_passthrough or 0) + 1
         return nil, "native_pending_passthrough"
@@ -63,7 +63,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
         self.busy[busy_key], self.preparing[key] = frame, frame
         local paused = self.state.records[key]
         local reload_source
-        if kind == "reload" and paused and not paused.suspended and paused.applied then
+        if not live and kind == "reload" and paused and not paused.suspended and paused.applied then
             checkpoint = "reload_source"
             reload_source = self.api:source(incoming)
             local incoming_gender = reload_source and reload_source.gender
@@ -102,6 +102,9 @@ function HookDriver:before(kind, control, incoming, thread_id)
         if not owner then
             if why == "player_departing" then self.state:forget(key) end
             return why
+        end
+        if live and (owner.hunter_id ~= live.hunter_id or owner.control_key ~= live.control_key) then
+            return "live_owner_changed"
         end
         diagnostic_owner = owner
         local participates, disabled_reason = true, nil
@@ -181,7 +184,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
             elseif kind == "create" then
                 plan, why = self.state:create(owner, current)
                 frame.creation_receipt = self.state:creation_receipt(owner)
-            else plan, why = self.state:reload(owner, current) end
+            else plan, why = self.state:reload(owner, current, live and not live.outfit) end
             if not plan and self.state.appearance
                 and (current.gender == "male" and not self.state.male_to_female
                     or current.gender == "female" and self.state.appearance.has_owned_face
@@ -194,6 +197,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
         end
         if not plan then return why or "no_plan" end
         if plan.record.source.gender ~= current.gender then return "source_gender_changed" end
+        plan.live_face = live and live.face or nil
         target_body_id = plan.body_id
         -- A bounded scalar trail survives later recovery; it is not a render
         -- completion log and never retains a character or creation packet.
@@ -344,6 +348,26 @@ function HookDriver:lifecycle(kind, control)
         if kind == "unbind" then self.state:unbind(key) else self.state:forget(key) end
     end)
     if not ok then self:failed("lifecycle", err) end
+end
+
+function HookDriver:submit_live(control, ticket, thread_id, request, is_current)
+    local frame, reason = self:before("reload", control, ticket.original, thread_id, request)
+    if not frame or not frame.plan then return nil, reason end
+    -- The prepared frame already owns the matching control/thread. A nested
+    -- native request on this control must consume the submitted input as-is.
+    local called, receipt, native_reason = pcall(self.api.request_reload, self.api, control, ticket, frame.replacement,
+        function()
+            return is_current() and self.state:is_current(frame.plan)
+                and (frame.plan.face_source_revision == nil
+                    or frame.plan.face_source_revision == self.state.appearance.face_source_revision)
+        end)
+    if called and receipt then
+        receipt.face_source = (frame.restoring or frame.plan.restore_female_face) and "original"
+            or frame.plan.face_source_revision and frame.plan.record.template_kind or nil
+    end
+    self:after(frame, not called or not receipt)
+    if not called then return nil, "native_reload_failed", tostring(receipt):sub(1, 256) end
+    return receipt, native_reason
 end
 
 function HookDriver:with_bypass(control, thread_id, operation)

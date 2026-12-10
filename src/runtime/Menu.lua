@@ -31,33 +31,24 @@ local labels = {
         outfit_source = "套装源", source_avm = "差分管理器配置文件", source_saved = "游戏内保存的装备外观",
         source_pending = "正在准备套装来源，完成后刷新列表和 NPC。", source_waiting = "（等待读取当前角色存档）",
         source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
-        source_ready = "套装来源已切换。",
         source_hint = "（切换来源无需重启；两种来源各自保留规则和权重。）",
-        source_live = "保存的装备外观已接入本局即时装配。",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
         small_foot_pose_hint = "（下次启动游戏时生效）",
-        npc_saved_static = "已保存，NPC 重启游戏后生效", npc_saved_dynamic = "已保存，NPC 重载后生效",
-        hunter_saved = "已保存，联机猎人重载后生效",
         refresh = "刷新套装列表", report = "写出报告",
         force_runtime = "强制运行时装配（重启游戏后生效）",
-        static_waiting = "正在等待预生成 NPC 外观", static_inactive = "NPC 外观预生成未就绪（详见高级排障）",
-        static_detail = "NPC 外观预生成状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
+        static_inactive = "NPC 外观预生成未就绪",
+        static_detail = "NPC 外观预生成状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配",
         static_rebound_counts = "已用预生成外观替换 %d 次缓存输入",
-        static_saved = "已保存，联机猎人重载后生效，NPC 重启游戏生效", dynamic_saved = "已保存，重载后生效",
-        mode_pending = "已保存，重启游戏后应用装配设置", mode_current = "已保存，当前装配方式已生效",
-        saved = "已保存，等待角色下次加载", restart_saved = "已保存，下次启动游戏时生效",
-        applied = "已应用", failed = "操作未完成", reported = "报告已写出",
-        reload_queued = "已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",
-        avm_presets_saved = "差分已保存，当前穿着该套装的 NPC 将刷新外观",
-        static_live = "自动装配（含即时覆盖）", static_live_count = "即时覆盖目标：%d 个 NPC",
-        reload_counts = "即时应用：排队 %d · 请求已接受 %d · 骨骼/显隐处理 %d · 已完成 %d · 失败 %d · 延后 %d · 未加载 %d",
-        outfits_refreshed = "套装列表已刷新，下次重载角色时应用", rule_settings_saved = "设置已更新，下次重载角色时生效",
-        weights_saved = "随机权重已保存，下次重载角色时生效",
-        rules_saved = "规则已保存，下次重载角色时生效", rules_removed = "规则已移除，下次重载角色时生效",
-        removed = "已移除固定规则，角色下次加载时按剩余规则处理",
+        mode_pending = "已保存，重启游戏后应用装配设置",
+        saved = "已保存", restart_saved = "已保存，下次启动游戏时生效",
+        failed = "操作未完成", reported = "报告已写出",
+        live_updating = "正在应用外观", live_failed = "部分外观更新失败",
+        source_preparing_short = "正在准备套装来源", source_failed_short = "套装来源准备失败",
+        live_counts = "%s：排队 %d · 请求已接受 %d · 骨骼/显隐处理 %d · 已完成 %d · 失败 %d · 延后 %d · 未加载 %d",
+        live_failure_detail = "%s %s：%s",
         bone = "NPC 的 WMP 骨架修正", unavailable = "套装不可用",
         disable_npc = "禁用所选 NPC 的替换", disabled_npc = "不替换的 NPC", enable_npc = "恢复所选 NPC 的替换",
         clerk = "大集会所无名柜员", songstress = "龙人歌姬",
@@ -105,36 +96,24 @@ local labels = {
         outfit_source = "Outfit source", source_avm = "Armor Variant Manager presets", source_saved = "Saved equipment appearances",
         source_pending = "Preparing the outfit source; the list and NPCs will update when ready.", source_waiting = "(Waiting for the current character's save data)",
         source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
-        source_ready = "Outfit source switched.",
         source_hint = "(Source changes apply without restarting. Each source keeps its own rules and weights.)",
-        source_live = "Saved equipment appearances now use this session's immediate NPC assembly.",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
         small_foot_pose_hint = "(Applies on next game launch)",
-        npc_saved_static = "Saved. NPCs update on game restart.", npc_saved_dynamic = "Saved. NPCs update on character reload.",
-        hunter_saved = "Saved. Remote hunters update on character reload.",
         refresh = "Reload outfits", report = "Write report",
         force_runtime = "Force runtime assembly (requires restart)",
-        static_waiting = "Waiting for NPC appearance preparation", static_inactive = "NPC appearance preparation unavailable (see diagnostics)",
-        static_detail = "NPC appearance preparation", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
+        static_inactive = "NPC appearance preparation unavailable",
+        static_detail = "NPC appearance preparation", static_counts = "%d states prepared, %d native setups verified",
         static_rebound_counts = "%d cached inputs replaced with prepared appearances",
-        static_saved = "Saved. Remote hunters update on character reload, NPCs on game restart.",
-        dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. Assembly setting applies on game restart.",
-        mode_current = "Saved. The assembly setting is already active.",
-        saved = "Saved for the next character load", restart_saved = "Saved for the next game launch",
-        applied = "Applied", failed = "Action incomplete", reported = "Report written",
-        reload_queued = "Saved. Current-scene NPC updates queued; remote hunters update on reload.",
-        avm_presets_saved = "Variant saved. The NPC updates when wearing this outfit.",
-        static_live = "Automatic assembly with live overrides", static_live_count = "Live overrides: %d NPCs",
-        reload_counts = "Live update: queued %d · accepted %d · finishing %d · complete %d · failed %d · deferred %d · not loaded %d",
-        outfits_refreshed = "Outfit list refreshed. Used on the next character load.",
-        rule_settings_saved = "Settings updated. Applies the next time the character loads.",
-        weights_saved = "Random weight saved. Applies the next time the character loads.",
-        rules_saved = "Rules saved. Applies the next time the character loads.",
-        rules_removed = "Rules removed. Applies the next time the character loads.",
-        removed = "Fixed rules removed. Remaining rules apply on the next character load.",
+        mode_pending = "Saved. Assembly setting applies on game restart.",
+        saved = "Saved", restart_saved = "Saved for the next game launch",
+        failed = "Action incomplete", reported = "Report written",
+        live_updating = "Applying appearances", live_failed = "Some appearance updates failed",
+        source_preparing_short = "Preparing outfit source", source_failed_short = "Outfit source preparation failed",
+        live_counts = "%s: queued %d · accepted %d · finishing %d · complete %d · failed %d · deferred %d · not loaded %d",
+        live_failure_detail = "%s %s: %s",
         bone = "WMP skeleton corrections for NPCs", unavailable = "Outfit unavailable",
         disable_npc = "Disable replacement for selected NPCs", disabled_npc = "NPCs excluded from replacement",
         enable_npc = "Restore replacement for selected NPCs",
@@ -192,25 +171,24 @@ function Menu.new(sdk, now)
         compatibility_open = {}, compatibility_records = {}, compatibility_settings = {}}, Menu)
 end
 
-local appearance_saves = { rules_saved=true, rule_settings_saved=true, rules_removed=true, weights_saved=true }
+local function can_show_tooltip(imgui)
+    return imgui.is_item_hovered and imgui.set_tooltip and imgui.is_item_hovered()
+end
+
+local function one_line(value)
+    return tostring(value):match("^[^\n\r]+") or ""
+end
 
 function Menu:result(ok, reason, message, effect)
     if ok and reason == "unchanged" then return true, reason end
     if type(message) == "table" then effect, message = message, nil end
-    self.message = ok and (reason == "source_preparing" and "source_pending" or reason == "reload_queued" and "reload_queued" or message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
-        or reason == "next_game_start" and "restart_saved" or "saved")) or "failed"
-    if ok and reason ~= "reload_queued" and reason ~= "immediate" and reason ~= "reported"
-        and (not message or appearance_saves[message]) then
-        local mode = self.active_npc_mode or self.npc_mode
-        local scope = effect or appearance_saves[message] and {npc=true, hunter=true}
-        if scope and scope.npc then
-            local restart = scope.restart or reason == "next_game_start" or mode == "static"
-            self.message = restart and (scope.hunter and "static_saved" or "npc_saved_static")
-                or (scope.hunter and "dynamic_saved" or "npc_saved_dynamic")
-        elseif scope and scope.hunter then
-            self.message = "hunter_saved"
-        end
-    end
+    if not ok then self.message = "failed"
+    elseif reason == "reported" then self.message = "reported"
+    elseif reason == "source_preparing" then self.message = "source_pending"
+    elseif message == "mode_pending" then self.message = message
+    elseif message ~= "mode_current" and (reason == "next_game_start" or effect and effect.restart) then
+        self.message = "restart_saved"
+    else self.message = "saved" end
     self.error = not ok and reason or nil
     self.message_until = self.now() + 3
     return ok, reason
@@ -224,18 +202,13 @@ function Menu:feedback(imgui, t, inline)
     end
     local message = t[self.message] or self.message
     local color
-    if self.error then
-        message = message .. " · " .. tostring(self.error)
-    elseif self.message == "reload_queued" or self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
-        or self.message == "mode_current" or self.message == "restart_saved"
-        or self.message == "npc_saved_static" or self.message == "npc_saved_dynamic" or self.message == "hunter_saved" then
-        color = 0xff46a2ff
-    end
+    if self.message == "mode_pending" or self.message == "restart_saved" then color = 0xff46a2ff end
     if inline then
         imgui.same_line()
-        Text.colored(imgui, message:gsub("[\n\r]+", " "), color)
+        Text.colored(imgui, message, color)
+        if self.error and can_show_tooltip(imgui) then imgui.set_tooltip(one_line(self.error)) end
     elseif self.error or color then
-        Text.wrap(imgui, message, color)
+        Text.wrap(imgui, self.error and (message .. " · " .. one_line(self.error)) or message, color)
     else
         imgui.text(message)
     end
@@ -652,63 +625,128 @@ local function backend_status(main, t)
     return issue and (t[issue] or t.ubs_provider_check_failed)
 end
 
-local function live_status(main)
-    local report = main.live_reload and main.live_reload:report()
-    if not report then return nil,0 end
-    local counts = {queued=0,accepted=0,finishing=0,applied=0,failed=0,deferred=0,not_loaded=0}
-    local current, overrides = false,0
-    for _, row in pairs(report.instances or {}) do
-        if row.revision == report.revision then
-            local status = row.status == "scene_changed" and "deferred" or row.status
-            if counts[status] ~= nil then counts[status],current=counts[status]+1,true end
+local empty_rows = {}
+local deferred_states = {scene_changed=true, not_worn=true}
+
+local function has_failed(rows, revision)
+    for _, row in pairs(rows or empty_rows) do
+        if (not revision or row.revision == revision) and row.status == "failed" then return true end
+    end
+    return false
+end
+
+local function npc_activity(menu, reload)
+    if not reload then return false, false end
+    local busy = next(reload.jobs or empty_rows) ~= nil or next(reload.variant_jobs or empty_rows) ~= nil
+    if busy then
+        menu.npc_was_busy = true
+        return true, false
+    end
+    -- Only retain a failure headline when a batch completes or changes.
+    if menu.npc_was_busy or menu.npc_status_source ~= reload or menu.npc_revision ~= reload.revision
+        or menu.npc_variant_revision ~= reload.variant_revision then
+        menu.npc_status_source, menu.npc_was_busy = reload, false
+        menu.npc_revision, menu.npc_variant_revision = reload.revision, reload.variant_revision
+        menu.npc_failed = has_failed(reload.rows, reload.revision) or has_failed(reload.variant_rows)
+    end
+    return false, menu.npc_failed
+end
+
+local function add_live_counts(counts, rows, revision, jobs)
+    local failure_id, failure_reason
+    for id, row in pairs(rows or empty_rows) do
+        local pending = jobs and jobs[id]
+        if not revision or row.revision == revision or pending and pending.revision == row.revision then
+            local status = deferred_states[row.status] and "deferred" or row.status
+            if status then counts[status] = (counts[status] or 0) + 1 end
+            if not failure_id and status == "failed" and row.reason then
+                failure_id, failure_reason = id, row.reason
+            end
         end
     end
-    for _ in pairs(report.static_overrides or {}) do overrides=overrides+1 end
-    return current and counts or nil,overrides
+    return failure_id, failure_reason
+end
+
+local function live_summary(lines, t, label, report, jobs)
+    local counts = report and report.counts or {}
+    local failure_id, failure_reason
+    if report then
+        if not report.counts then
+            failure_id, failure_reason = add_live_counts(counts, report.instances, report.revision, jobs)
+            local variant_id, variant_reason = add_live_counts(counts, report.variants)
+            if not failure_id then failure_id, failure_reason = variant_id, variant_reason end
+        elseif report.failure then
+            failure_id, failure_reason = report.failure.id, report.failure.reason
+        end
+    end
+    lines[#lines+1] = t.live_counts:format(label, counts.queued or 0, counts.accepted or 0, counts.finishing or 0,
+        counts.applied or 0, counts.failed or 0, counts.deferred or 0, counts.not_loaded or 0)
+    if failure_reason then
+        lines[#lines+1] = t.live_failure_detail:format(label, one_line(failure_id or ""), one_line(failure_reason))
+    end
+end
+
+local function source_failed(source)
+    return source and (source.status == "failed" or source.reason == "saved_outfit_cache_write_failed")
+end
+
+local function header_tooltip(imgui, t, main, assembly, issue, reload, runtime)
+    if not can_show_tooltip(imgui) then return end
+    local lines = {}
+    live_summary(lines, t, t.npc, reload and reload:report(), reload and reload.jobs)
+    live_summary(lines, t, t.hunters, runtime and runtime.live_report and runtime:live_report())
+    local source = main.outfit_sources
+    if source_failed(source) or source and source.status == "preparing" then
+        local key = source_failed(source) and "source_failed" or "source_pending"
+        lines[#lines+1] = t[source.reason] or t[key]
+        if source.reason and not t[source.reason] then lines[#lines+1] = one_line(source.reason) end
+    end
+    if issue then lines[#lines+1] = issue end
+    if main.last_error and main.last_error.message then lines[#lines+1] = one_line(main.last_error.message) end
+    if assembly and (assembly.stage == "failed" or assembly.stage == "unavailable") and assembly.reason then
+        lines[#lines+1] = one_line(assembly.reason)
+    end
+    imgui.set_tooltip(table.concat(lines, "\n"))
 end
 
 function Menu:header(imgui, main, t)
-    if self.message == "source_pending" and main.outfit_sources then
-        if main.outfit_sources.status == "ready" then self.message = "source_ready"
-        elseif main.outfit_sources.status == "failed" then self.message = "source_failed" end
+    local source = main.outfit_sources
+    local preparing = source and source.status == "preparing"
+    local source_error = source_failed(source)
+    if self.message == "source_pending" and source then
+        if source_error and not preparing then self.message = nil
+        elseif source.status == "ready" then self:result(true, "immediate") end
     end
     self:checkbox(imgui, main, t, "general", "enabled", "master")
-    header_field(imgui, t.version:format(main.VERSION or ""))
+    if self.header_version ~= main.VERSION or self.header_version_pattern ~= t.version then
+        self.header_version, self.header_version_pattern = main.VERSION, t.version
+        self.header_version_label = t.version:format(main.VERSION or "")
+    end
+    header_field(imgui, self.header_version_label)
     header_field(imgui, t.author)
+
     local static = self.active_npc_mode == "static" or self.active_npc_mode == nil and self.npc_mode == "static"
-    -- The header needs only the current stage and reason, even with hundreds of leased files.
     local assembly = static and main.assembly or nil
     self.assembly_status = assembly
-    local live, overrides = live_status(main)
+    local issue = backend_status(main, t)
+    local reload = main.live_reload
+    local npc_busy, npc_failed = npc_activity(self, reload)
+    local runtime = main.hunters and main.hunters.runtime
+    local hunter_busy, hunter_failed
+    if runtime and runtime.live_status then hunter_busy, hunter_failed = runtime:live_status() end
+
     local status = t.ready
     if not App.settings_view(main).general.enabled then status = t.paused
     elseif main.last_error then status = t.failed
-    elseif backend_status(main, t) then status = backend_status(main, t)
-    elseif static and overrides > 0 then status = t.static_live
-    elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
-        status = t.static_original
-    elseif assembly and assembly.reason ~= "encounter_runtime"
-        and assembly.stage ~= "active" and assembly.stage ~= "published" then
-        local waiting = assembly.stage == "selected" or assembly.stage == "deferred"
-            or assembly.stage == "frozen" and not assembly.reason
-        status = waiting and t.static_waiting or t.static_inactive
-    end
+    elseif issue then status = issue
+    elseif source_error then status = t.source_failed_short
+    elseif npc_busy or hunter_busy then status = t.live_updating
+    elseif preparing then status = t.source_preparing_short
+    elseif npc_failed or hunter_failed then status = t.live_failed
+    elseif assembly and (assembly.stage == "failed" or assembly.stage == "unavailable") then status = t.static_inactive end
     header_field(imgui, status)
-    self:feedback(imgui, t, true)
-    if static and overrides > 0 then Text.wrap(imgui,t.static_live_count:format(overrides)) end
-    if live then
-        Text.wrap(imgui,t.reload_counts:format(live.queued,live.accepted,live.finishing,live.applied,live.failed,live.deferred,live.not_loaded))
-    end
-    if assembly and assembly.saved_outfits_deferred then
-        local message = t[assembly.reason]
-        if main.outfit_sources then
-            Text.wrap(imgui, main.outfit_sources.applied and t.source_live or t.source_waiting, nil, true)
-        elseif assembly.reason == "saved_outfits_restart_required" then
-            Text.wrap(imgui, message, 0xff46a2ff, true, nil, "##WMPSavedOutfitsRestart")
-        else
-            Text.wrap(imgui, message, nil, true)
-        end
-    end
+    header_tooltip(imgui, t, main, assembly, issue, reload, runtime)
+    if self.message ~= "source_pending" or not preparing then self:feedback(imgui, t, true) end
 end
 
 function Menu:report_button(imgui, main, t)
@@ -854,11 +892,11 @@ function Menu:settings(imgui, main, t, language)
             chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved}, layout)
         if changed then self:result(main:set_outfit_source(choice == 2 and "saved" or "avm")) end
         local _, _, index = App.catalog_view(main)
-        local source = main.outfit_sources and main.outfit_sources:report()
+        local source = main.outfit_sources
         Text.wrap(imgui, t.source_hint, nil, true)
-        if source and source.status == "failed" then
-            Text.wrap(imgui, t.source_failed, nil, true)
-        elseif source and source.pending then
+        if source and (source.status == "failed" or source.reason == "saved_outfit_cache_write_failed") then
+            Text.wrap(imgui, t[source.reason] or t.source_failed, nil, true)
+        elseif source and source.status == "preparing" then
             Text.wrap(imgui, t.source_pending, nil, true)
         elseif chosen == "saved" and index and index.pending
             and not (main.assembly and main.assembly.saved_outfits_deferred) then

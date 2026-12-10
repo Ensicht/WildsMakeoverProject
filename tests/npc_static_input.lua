@@ -500,7 +500,8 @@ local function live_fixture(assembly, npc, original, options)
         if options.not_loaded then return nil,"npc_not_loaded" end
         return {owner=who, source=who.current, actor=who.id}
     end
-    d.native.request_reload = function(_, target, replacement, owned_input, is_accepted)
+    d.native.request_reload = function(_, target, replacement, owned_input, is_accepted, _, edit_face)
+        options.edit_face = edit_face
         equal(scope_depth,0,"prebuild scope did not close before the native request")
         requests = requests + 1
         local prepared = assert(d.explicit_reload, "projection must exist before requesting native rebuild")
@@ -793,6 +794,10 @@ equal(chest_id(face_live.who.current),35,"face-only edit retains frozen outfit")
 equal(face_live.service.draws,nil,"face-only edit does not consult live outfit selector")
 equal(face_live.driver.entries[face_live.who.id].ticket.face_template,"current-face","face-only edit uses current face source")
 equal(face_live.service.current_faces,1,"current face source was actually materialized")
+equal(face_live.options.edit_face,true,"face edit did not reach native recreate")
+local face_receipt = face_live.reload.jobs[nata].token
+equal(face_receipt.edit_face,true,"face edit did not reach native completion")
+equal(face_receipt.selected_face,true,"selected donor was not included in the completion proof")
 print("PASS face-only edit keeps frozen outfit and refreshes the face source")
 
 local encounter_face=live_fixture(encounter_assembly,alma,alma_original)

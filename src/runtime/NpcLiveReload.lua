@@ -149,15 +149,17 @@ function Reload:configure(change)
     self.revision = self.revision + 1
     local targets = {}
     for _, id in ipairs(self.reader.ordered_ids) do
-        if Changes.affected(change.outfits,id) or Changes.affected(change.faces,id) then
+        local outfit, face = Changes.affected(change.outfits,id), Changes.affected(change.faces,id)
+        if outfit or face then
             local canonical = Identity.rule_id(id)
             local state = self.overrides[canonical] or {}
             self.overrides[canonical] = state
-            state.outfit = state.outfit or Changes.affected(change.outfits,id)
-            state.face = state.face or Changes.affected(change.faces,id)
-            if Changes.affected(change.outfits,id) then targets[canonical] = true end
+            state.outfit = state.outfit or outfit
+            state.face = state.face or face
+            if outfit then targets[canonical] = true end
             local previous = self.jobs[id]
-            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15}
+            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15,
+                face=face or previous and previous.face}
             self.rows[id] = {status="queued", revision=self.revision}
             cancel_backend(self, id, previous)
         end
@@ -207,7 +209,7 @@ local function step(self, id, job)
             return
         end
     else
-        ok, token, reason = self.driver:reload(id, job.prepared, function() return self.jobs[id] == job end)
+        ok, token, reason = self.driver:reload(id, job.prepared, function() return self.jobs[id] == job end, job.face)
         if self.jobs[id] ~= job then return end
         if ok then
             job.token,job.due=token,now+0.05

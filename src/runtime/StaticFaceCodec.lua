@@ -139,15 +139,16 @@ local function capture(sdk, root, kind, projected, whole)
     assert(root and sdk.is_managed_object(root), "female appearance unavailable")
     local actual = root:get_type_definition():get_full_name()
     local expected = kind == "npc" and npc_type or root_type
+    local live_male = kind == "live_reload" and actual == male_root_type
     local supported = whole and (actual == root_type or kind == "npc" and actual == npc_type)
-        or not whole and actual == expected
+        or not whole and (actual == expected or live_male)
     contract(supported, "unsupported female appearance type")
     -- Tribal NPCs use their concrete female type. The hunter physique
     -- enum is required on the converted object and on actual hunter sources.
-    if actual == root_type then
+    if actual == root_type or live_male then
         local style = root:call("get_PhysiqueStyle")
-        assert(style and style ~= 0, "female physique unavailable")
-        contract(style == 2, "female physique required")
+        assert(style and style ~= 0, "hunter physique unavailable")
+        contract(style == (live_male and 1 or 2), "hunter physique does not match its native appearance type")
     end
     local graph, seen, visiting, count = {}, {}, {}, 0
     local function read(object, is_root)
@@ -199,6 +200,27 @@ local function capture(sdk, root, kind, projected, whole)
     local ok, why = pcall(validated, graph, projected and "donor" or nil)
     contract(ok, why)
     return graph
+end
+
+-- 菜单热换脸的读回只比较捏脸字段，不保存游戏对象或全套人物数据。
+function Codec.capture_live_face(sdk, face)
+    local ok, graph = pcall(capture, sdk, face, "live_reload", true)
+    if ok then return graph end
+end
+
+function Codec.same_live_face(left, right)
+    local function same_values(a, b)
+        if type(a) ~= type(b) then return false end
+        if type(a) ~= "table" then return a == b end
+        for key, value in pairs(a) do
+            if not same_values(value, b[key]) then return false end
+        end
+        for key in pairs(b) do
+            if a[key] == nil then return false end
+        end
+        return true
+    end
+    return same_values(left, right)
 end
 
 function Codec.capture_donor(sdk, face, kind)

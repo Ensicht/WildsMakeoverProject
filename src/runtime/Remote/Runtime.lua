@@ -1,12 +1,13 @@
 local Runtime = {}
 Runtime.__index = Runtime
-Runtime.VERSION = "1.3.0"
+Runtime.VERSION = "1.3.1-test2"
 local REPORT = "WildsMakeoverProject/HuntersReport.json"
 local CATALOG_WARMUP_WINDOW = 5
 local CATALOG_WARMUP_RETRY = 0.25
 local CATALOG_WARMUP_SLICE = 0.001
 local CATALOG_WARMUP_PROFILES_PER_FRAME = 4
 local scan_patterns = require("WildsMakeoverProject.StartupPaths").avm_patterns
+local LiveReload = require("WildsMakeoverProject.Remote.LiveReload")
 
 local function configuration(modules, value)
     if type(value) == "table" and value.rule_scope then return value end
@@ -22,7 +23,7 @@ function Runtime.new(env, modules, native_override)
     local self = setmetatable({ env = env, modules = modules, now = env.now or os.clock,
         ready = false, event_loading = false, wait_fade = false, catalog_dirty = true,
         natural_events_only = true,
-        enumerate_requested = false, next_tick = 0, deadline = 0, errors = {},
+        errors = {},
         trace_events = {}, trace_seen = {}, session_started = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         stats = { enumerations = 0, manual_requests = 0, skipped_identity = 0, timed_out = 0, scene_starts = 0,
             enumerated_slots = 0, enumeration_skips = {} },
@@ -46,6 +47,7 @@ function Runtime.new(env, modules, native_override)
         seed = env.seed or ((os.time() ~ math.floor(os.clock() * 1000000)) & 0xFFFFFFFF) })
     self.state = modules.State.new(self.selection, modules.Slots)
     self.queue = modules.Queue.new()
+    self.live_reload = LiveReload.new(self, self.queue)
     local trace = function(stage, detail) self:trace(stage, detail) end
     self.api = native_override or modules.NativeApi.new(env.sdk, env.ValueType.new, modules.Slots, trace)
     identity_options(self.api, self.config)
@@ -60,7 +62,6 @@ function Runtime.new(env, modules, native_override)
     self.driver = modules.HookDriver.new(self.api, self.state, {
         scene_guard = true,
         ensure_catalog = function(owner) return self.ready and self:ensure_catalog(owner) end,
-        reconcile = function(identity) self:enqueue(identity) end,
         report = function(stage, message, detail)
             local entry = self:record_error(stage, message, detail)
             local first = self.first_native_fault == nil
@@ -210,7 +211,6 @@ local function publish_catalog(self, catalog)
     if self.env.shared_pool then self.env.shared_pool:update(self.selection, catalog) end
     self:refresh_pool_rows()
     self:trace("catalog_resolve_end")
-    if self.ready then self:request_present() end
 end
 
 function Runtime:activate_source(index, catalog, saved_outfits)
@@ -328,17 +328,22 @@ function Runtime:work_catalog_warmup()
     return false
 end
 
-function Runtime:enqueue(identity)
-    if self.natural_events_only then return false end
-    self.queue:add(identity)
-    self.deadline = math.max(self.deadline, self.now() + 15)
+function Runtime:request_live(change)
+    if not self.ready then return false end
+    return self.live_reload:request(change)
 end
 
 function Runtime:request_present()
-    if self.natural_events_only then return false end
-    self.enumerate_requested = true
-    self.deadline = self.now() + 15
-    self.next_tick = 0
+    return self:request_live({outfits=true})
+end
+
+function Runtime:live_status()
+    local report = self.live_reload.summary
+    return report.pending, report.failure ~= nil
+end
+
+function Runtime:live_report()
+    return self.live_reload.summary
 end
 
 function Runtime:validate_probability(change)
@@ -386,7 +391,7 @@ function Runtime:configure(change)
         if gender_changed then self.selection.revision = self.selection.revision + 1 end
     end
     self:refresh_pool_rows()
-    if appearance_changed then self:request_present() end
+    if appearance_changed or gender_changed then self:request_present() end
     return true
 end
 
@@ -427,11 +432,9 @@ function Runtime:scene_event(kind, label)
     if not self.ready then return end
     if kind == "start" or kind == "black_start" then
         if not self.event_loading then
-            local pending = self.enumerate_requested or self.queue:count() > 0
             self:cancel_catalog_warmup("scene_changed")
             self.state:reset_generation()
-            self.queue:reset(self.selection.generation)
-            self.enumerate_requested = pending
+            self.live_reload:scene(self.selection.generation)
             self.stats.scene_starts = self.stats.scene_starts + 1
         end
         self.event_loading = true
@@ -439,73 +442,9 @@ function Runtime:scene_event(kind, label)
     elseif (kind == "end" and not self.wait_fade) or (kind == "fade_end" and self.wait_fade) then
         self.event_loading, self.wait_fade = false, false
         if self.state.appearance then self.state.appearance:capture_session() end
-        if self.enumerate_requested then self.deadline = self.now() + 15 end
-        self.next_tick = 0
+        if self.live_reload.summary.pending then self.live_reload.due = 0 end
     end
     self.last_scene_event = label
-end
-
-function Runtime:enumerate()
-    self.enumerate_requested = false
-    self.stats.enumerations = self.stats.enumerations + 1
-    for _, slot in ipairs(self.api:loaded_slots()) do
-        self.stats.enumerated_slots = self.stats.enumerated_slots + 1
-        local control = self.api:control_at(slot)
-        local identity, reason
-        if control then identity, reason = self.api:identify(control) else reason = "control_missing" end
-        if identity then
-            self.queue:add({ slot = slot, hunter_id = identity.hunter_id, control_key = identity.control_key })
-        else
-            local label = type(reason) == "string" and reason:sub(1, 80) or "unspecified"
-            self.stats.enumeration_skips[label] = (self.stats.enumeration_skips[label] or 0) + 1
-        end
-    end
-    self:trace("first_enumeration_end", "verified_targets=" .. self.queue:count())
-end
-
-function Runtime:visit(item)
-    if self.natural_events_only then return end
-    local control = self.api:control_at(item.slot)
-    if not control or tostring(control:get_address()) ~= item.control_key then self.stats.skipped_identity = self.stats.skipped_identity + 1; return end
-    local owner = self.api:identify(control)
-    if not owner or owner.hunter_id ~= item.hunter_id then self.stats.skipped_identity = self.stats.skipped_identity + 1; return end
-    if not self.api:manual_ready(control) then self.queue:add(item); return end
-    if self.config.enabled and not self:ensure_catalog(owner) then self.queue:add(item); return end
-    local original = self.api:context_info(owner)
-    local current = self.api:source(original)
-    if not current then return end
-    local plan, restoring
-    if self.config.enabled then plan = self.state:reload(owner, current) end
-    if not plan then plan = self.state:restore_plan(owner, current); restoring = true end
-    if not plan then return end
-    if plan.record.source.gender ~= current.gender then return end
-    if not restoring and plan.record.applied and self.modules.Slots.same(plan.record.applied, plan.wanted) then return end
-    local clone = self.api:clone_with_slots(original, plan.wanted)
-    local called = self.driver:with_bypass(control, self.env.thread.get_id(), function() self.api:request_reload(control, clone) end)
-    if not called then self.queue:add(item); return end
-    self.stats.manual_requests = self.stats.manual_requests + 1
-    if restoring then self.state:restored(plan)
-    else
-        local _, changed = self.state:completed(plan)
-        if changed then self:enqueue(item) end
-    end
-end
-
-function Runtime:tick()
-    if self.natural_events_only then return end
-    if not self.ready or self.driver.faulted or self.event_loading then return end
-    if not self.enumerate_requested and self.queue:count() == 0 then return end
-    local now = self.now()
-    if now < self.next_tick then return end
-    self.next_tick = now + 0.05
-    if self.api:loading() then return end
-    if now > self.deadline then
-        self.stats.timed_out = self.stats.timed_out + self.queue:count() + (self.enumerate_requested and 1 or 0)
-        self.queue:reset(self.selection.generation); self.enumerate_requested = false
-        return
-    end
-    if self.enumerate_requested then self:enumerate() end
-    self.queue:step(false, 2, function(item) self:visit(item) end)
 end
 
 function Runtime:visibility_report(automatic_fault_report)
@@ -576,7 +515,7 @@ function Runtime:report(automatic_fault_report)
         generation = self.selection.generation, event_loading = self.event_loading, wait_fade = self.wait_fade,
         last_scene_event = self.last_scene_event, faulted = self.driver.faulted, hooks = self.installer.installed,
         lifecycle_hooks = self.lifecycle_hooks, catalog = self.catalog, catalog_dirty = self.catalog_dirty,
-        queue = self.queue.items, records = self.state.records, history = self.state.history }
+        queue = self.queue.items, live_reload = self:live_report(), records = self.state.records, history = self.state.history }
     data.encounters = self.selection.encounters
     data.selection_lifetime = "same_scene_hunter_encounter"
     data.startup_trace = self.trace_events
@@ -585,7 +524,7 @@ function Runtime:report(automatic_fault_report)
         probabilities = self.selection.probabilities, budgets = self.selection.budgets,
         detected = self.selection.detected, effective_tiers = self.selection.effective_tiers,
         native_only_counts = self.native_only_counts }
-    data.appearance_lifecycle = "native_events_encounter_bound"
+    data.appearance_lifecycle = "native_events_with_explicit_configuration_updates"
     if self.state.appearance then data.gender_conversion = self.state.appearance:report() end
     data.identity_diagnostics = self.api.identity_diagnostics
     -- Diagnostics failure must not disable outfit processing.
@@ -628,14 +567,10 @@ function Runtime:install()
     self:trace("player_hooks_begin")
     self.installer:install()
     self:trace("player_hooks_end")
-    local run_tick = function() self:tick() end
-    -- Hunters also uses this existing entry for explicitly scheduled NPC work.
+    local run_tick = function() self.live_reload:work() end
+    -- The same entry is already shared with explicitly scheduled NPC work.
     self.env.re.on_pre_application_entry("UpdateBehavior", function()
-        if not self.natural_events_only then
-            if not self.ready or self.driver.faulted or self.event_loading then return end
-            if not self.enumerate_requested and self.queue:count() == 0 then return end
-            self:guard("action_queue", run_tick)
-        end
+        if self.ready and self.live_reload.summary.pending then self:guard("action_queue", run_tick) end
     end)
     if self.env.re.on_script_reset then
         self.env.re.on_script_reset(function()
@@ -647,7 +582,6 @@ function Runtime:install()
     end
     self.ready = true
     if self.state.appearance then self.state.appearance:capture_session() end
-    self:request_present()
     self:trace("runtime_installed")
 end
 

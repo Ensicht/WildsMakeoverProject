@@ -1,6 +1,9 @@
-package.preload["WildsMakeoverProject.ArmorProfile"]=assert(loadfile("src/runtime/ArmorProfile.lua"))
-local Native=assert(loadfile("src/runtime/NpcNative.lua"))()
-local Sources=assert(loadfile("src/runtime/Remote/FaceSources.lua"))()
+table.insert(package.searchers, 1, function(name)
+    local path = name:match("^WildsMakeoverProject%.(.+)$")
+    if path then return assert(loadfile("src/runtime/" .. path:gsub("%.", "/") .. ".lua")) end
+end)
+local Native=require("WildsMakeoverProject.NpcNative")
+local Sources=require("WildsMakeoverProject.Remote.FaceSources")
 local sequence=0
 local function object(fields)
     sequence=sequence+1

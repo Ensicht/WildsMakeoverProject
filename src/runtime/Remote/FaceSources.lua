@@ -299,7 +299,7 @@ local function weighted_order(pools, seed, actor)
     return out
 end
 
-function Sources:choose(actor, prefer_ready, capture_private, native_female, alias)
+function Sources:choose(actor, prefer_ready, capture_private, native_female, alias, wait_for_preferred)
     assert(type(actor) == "string" and actor ~= "", "missing face recipient")
     local pools, original
     if self.matching then
@@ -381,7 +381,7 @@ function Sources:choose(actor, prefer_ready, capture_private, native_female, ali
                     error=snapshot_error}
                 -- NPC setup needs a ready source at the native input boundary.
                 -- Once chosen, only that source can be refreshed for this actor.
-                if chosen or not (prefer_ready or self.previous_personal_faces or self.matching) then
+                if chosen or wait_for_preferred or not (prefer_ready or self.previous_personal_faces or self.matching) then
                     return nil, "face_sources_pending", detail
                 end
                 pending = pending or detail

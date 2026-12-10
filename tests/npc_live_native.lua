@@ -8,6 +8,7 @@ local Native = require("WildsMakeoverProject.NpcNative")
 local Driver = require("WildsMakeoverProject.NpcDriver")
 local Reload = require("WildsMakeoverProject.NpcLiveReload")
 local HumanSize = require("WildsMakeoverProject.NpcHumanSize")
+local FaceCodec = require("WildsMakeoverProject.StaticFaceCodec")
 local npc, sequence = "NPC101_00_004", 0
 local function equal(actual, expected, label)
     assert(actual == expected, (label or "value") .. ": expected " .. tostring(expected) .. ", got " .. tostring(actual))
@@ -263,6 +264,29 @@ do
     equal(env.chara.fields.IsUnapplicable,false,"non-null replacement changed the apply flag")
 end
 
+-- A hot edit must discard the old copy even if both presets use the same
+-- stock female prefab and the incoming appearance is non-null.
+for _, accepted in ipairs({true,false}) do
+    local env=appearance_fixture()
+    local donor = object("app.characteredit.protagonist.cXXAppearance")
+    local next_input=object("app.user_data.NpcVisualSetting",{
+        _CharacterEditAppearance=object("app.user_data.CharacterEditAppearance",{_Appearance=donor})})
+    env.recreate=function()
+        equal(env.chara.fields._Appearance,nil,"old face survived into the new assembly")
+        equal(env.chara.fields.IsUnapplicable,true,"old edit flag survived")
+        if accepted then
+            env.owner.fields._VisualSetting=next_input
+            env.chara.fields._Appearance=donor
+            env.chara.fields.IsUnapplicable=false
+            env.accepted=true
+        end
+    end
+    env.native:request_reload(assert(env.native:reload_target(npc)),next_input,env.source,env.acceptance,nil,true)
+    equal(env.chara.fields._Appearance,accepted and donor or env.copied,"new copy lost or old copy not restored")
+    equal(env.chara.fields.IsUnapplicable,false)
+    equal(env.copied.refs,0)
+end
+
 for _, owned in ipairs({false,"different_input"}) do
     local env=appearance_fixture()
     local other=owned and object("app.user_data.NpcVisualSetting") or nil
@@ -491,6 +515,57 @@ for _, kind in ipairs({"app.NpcCharacter","app.HunterCharacter"}) do
     assert(env.native:reload_status(npc,token),"native-only input waited for copied head parts")
 end
 print("PASS head-part completion waits for applied CharacterEdit regions on NPC and Hunter characters")
+
+do
+    local env = appearance_fixture()
+    local token = env:token("ch03_035_0012")
+    token.edit_face,token.selected_face = true,true
+    env.chara.methods["isFinishPartsSetup()"] = true
+    env.authored.methods.get_PhysiqueStyle,env.copied.methods.get_PhysiqueStyle = 2,2
+    local prefab = object("via.Prefab")
+    local current_info = object("app.cFaceModelInfo",{_Prefab=prefab})
+    local old_info = object("app.cFaceModelInfo",{_Prefab=prefab})
+    env.source.fields._ModelData = object("app.cNpcBaseModelData",{_FaceInfo=current_info})
+    local mesh, face
+    face = object("via.GameObject",{}, {get_Valid=true,["getComponent(System.Type)"]=function(_, kind)
+        equal(kind,"via.render.Mesh")
+        return mesh
+    end})
+    mesh = object("via.render.Mesh",{}, {get_GameObject=face,["get_MeshReady()"]=true,["get_MaterialReady()"]=true})
+    local creator = object("app.cFaceCreator", {
+        _VisualSetting=object("app.user_data.NpcVisualSetting"),_ModelInfo=old_info,
+        _Prefab=object("via.Prefab"),_Object=face,_Mesh=mesh}, {get_IsReady=true})
+    env.owner.fields._FaceCreator = creator
+    equal(select(2,env.native:reload_status(npc,token)),"face_creator_pending","old face input appeared complete")
+    creator.fields._VisualSetting = env.source
+    equal(select(2,env.native:reload_status(npc,token)),"face_creator_pending","old FaceInfo shared the same prefab")
+    creator.fields._ModelInfo = current_info
+    mesh.methods.get_GameObject = env.root
+    equal(select(2,env.native:reload_status(npc,token)),"face_mesh_pending","stale Mesh owned by another object")
+    mesh.methods.get_GameObject = face
+    mesh.methods["get_MaterialReady()"] = false
+    equal(select(2,env.native:reload_status(npc,token)),"face_mesh_pending")
+    mesh.methods["get_MaterialReady()"] = true
+
+    local capture = FaceCodec.capture_donor
+    FaceCodec.capture_donor = function(_, appearance)
+        return {face=appearance.fields.face}
+    end
+    env.authored.fields.face,env.copied.fields.face = "preset:20","preset:17"
+    equal(select(2,env.native:reload_status(npc,token)),"face_appearance_pending","old preset completed the correct face creator")
+    env.copied.fields.face = "preset:20"
+    assert(env.native:reload_status(npc,token),"same data in native detached copy did not finish")
+    FaceCodec.capture_donor = capture
+
+    token.selected_face = false
+    env.source.fields._CharacterEditAppearance = nil
+    env.access.methods.get_Character = function() error("independent native head has no editable appearance") end
+    creator.fields._ModelInfo = old_info
+    equal(select(2,env.native:reload_status(npc,token)),"face_creator_pending","clear completed before native Face arrived")
+    creator.fields._ModelInfo = current_info
+    assert(env.native:reload_status(npc,token),"restored native face did not finish")
+end
+print("PASS hot face readback distinguishes stale inputs, prefab assembly, detached preset values and native restore")
 
 do
     local env = fixture()

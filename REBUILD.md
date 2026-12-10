@@ -73,3 +73,5 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 `lua54 tests/npc_visibility_late_head.lua` 运行实际显隐适配器、事件路由与材质策略，核对晚登记的头发和眉毛、晚就绪材质、当前脸部归属及本角色显隐队列完成；保留原注册子物和 UBS 独立头发契约。
 
 `lua54 tests/npc_head_appearance.lua` 核对普通装备的原生头盔适配、同显示模式下晚生成的头发、当前实例绑定和过期对象拒写。`npc_skeleton_reload.lua` 同时覆盖 MOD 与普通男女装备的切换、通用骨架实际挂载和构造完成，以及取消后的原装恢复；UBS 的动作、姿态与足部清理由 `ubs_native_restore.lua` 验证。
+
+联机猎人的即时修改由 `tests/remote_live_queue.lua`、`tests/remote_live_native.lua` 和 `tests/remote_live_face.lua` 覆盖。依次核对规则差异与短猎人 ID、只改当前本机复制体、原生完成读回、固定预设和保留原脸。
