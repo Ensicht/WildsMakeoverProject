@@ -603,7 +603,7 @@ do
     FaceCodec.capture_live_face = function(_, appearance)
         if appearance.fields.face then return {face=appearance.fields.face} end
     end
-    for _, style in ipairs({2,1}) do
+    for _, style in ipairs({2,1,4,3}) do
         env.authored.methods.get_PhysiqueStyle,env.copied.methods.get_PhysiqueStyle = style,style
         env.authored.fields.face,env.copied.fields.face = nil,nil
         equal(select(2,env.native:reload_status(npc,token)),"face_appearance_pending","missing donor proof must stay pending")

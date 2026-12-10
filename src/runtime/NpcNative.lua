@@ -266,7 +266,7 @@ function Native:reload_face_status(target, token, appearance, chara)
         local expected = appearance and appearance:get_field("_Appearance")
         local applied = chara and chara:get_field("_Appearance")
         local style = expected and expected:call("get_PhysiqueStyle")
-        if (style ~= 1 and style ~= 2) or not applied or applied:call("get_PhysiqueStyle") ~= style then
+        if math.type(style) ~= "integer" or style <= 0 or not applied or applied:call("get_PhysiqueStyle") ~= style then
             return false, "face_appearance_pending"
         end
         if not self:same(expected,applied) then

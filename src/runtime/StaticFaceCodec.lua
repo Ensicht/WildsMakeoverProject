@@ -5,6 +5,7 @@ local Codec = {}
 local root_type = "app.characteredit.protagonist.cXXAppearance"
 local male_root_type = "app.characteredit.protagonist.cXYAppearance"
 local npc_type = "app.characteredit.tribes.cXXAppearance"
+local male_npc_type = "app.characteredit.tribes.cXYAppearance"
 local wrapper_type = "app.user_data.CharacterEditAppearance"
 local identity_type = "app.characteredit.basic.cGenderIdentity"
 local identity_value_type = "app.characteredit.Definition.GENDER_Serializable"
@@ -123,8 +124,16 @@ end
 
 local array_methods = setmetatable({}, {__mode="k"})
 
--- REF 可将数组作为普通托管对象返回。沿用原生的长度和元素访问方法。
+local lua_array_element = {call=function(_, values, index) return values:get_element(index) end}
+local function lua_array_size(values)
+    local length = values.get_size
+    if type(length) == "function" and type(values.get_element) == "function" then return length(values) end
+end
+
+-- REF 的常规数组和普通托管对象两种包装都可能出现。
 local function read_native_array(sdk, values, element)
+    local ok, size = pcall(lua_array_size, values)
+    if ok and math.type(size) == "integer" and size >= 0 then return size, lua_array_element end
     local name = element .. "[]"
     local definition = values:get_type_definition()
     contract(definition and definition:get_full_name():gsub("%+", ".") == name, "unexpected appearance array type")
@@ -163,9 +172,11 @@ local function capture(sdk, root, kind, projected, whole)
     assert(root and sdk.is_managed_object(root), "female appearance unavailable")
     local actual = root:get_type_definition():get_full_name()
     local expected = kind == "npc" and npc_type or root_type
-    local live_male = kind == "live_reload" and actual == male_root_type
+    local live = kind == "live_reload"
+    local live_male = live and actual == male_root_type
+    local live_npc = live and (actual == npc_type or actual == male_npc_type)
     local supported = whole and (actual == root_type or kind == "npc" and actual == npc_type)
-        or not whole and (actual == expected or live_male)
+        or not whole and (actual == expected or live_male or live_npc)
     contract(supported, "unsupported female appearance type")
     -- Tribal NPCs use their concrete female type. The hunter physique
     -- enum is required on the converted object and on actual hunter sources.

@@ -196,6 +196,12 @@ do
     local incoming = node({entry(0,0.2),entry(9,0.4)})
     assert(not Codec.has_unnamed_edit(sdk,stock:get_field("_Values"),0))
     assert(Codec.has_unnamed_edit(sdk,incoming:get_field("_Values"),0))
+    local wrapped = object("System.Array",{entry(6,0.25),entry(0,0.5)})
+    function wrapped:get_size() return #self.values end
+    function wrapped:get_element(index) return self.values[index+1] end
+    assert(Codec.has_unnamed_edit(sdk,wrapped,0), "use the working REF wrapper even if its metadata is generic")
+    wrapped.values[2] = entry(7,0.5)
+    assert(not Codec.has_unnamed_edit(sdk,wrapped,0))
     local copy = Codec.copy_edit_values(sdk,incoming,0):get_field("_Values")
     assert(#copy.values == 1 and copy.values[1]:get_field("_Value") == 0.4)
     local fixed = assert(Codec.repair_edit_values(sdk,incoming:get_field("_Values"),stock,0)):get_field("_Values")
@@ -217,7 +223,9 @@ do
     -- Full readback uses the same array API, including independently allocated
     -- native male and female face graphs.
     local schema = require("WildsMakeoverProject.StaticFaceSchema")
-    local female, male = "app.characteredit.protagonist.cXXAppearance", "app.characteredit.protagonist.cXYAppearance"
+    local root_types = {"app.characteredit.protagonist.cXYAppearance", "app.characteredit.protagonist.cXXAppearance",
+        "app.characteredit.tribes.cXYAppearance", "app.characteredit.tribes.cXXAppearance"}
+    local female = root_types[2]
     local part_names = {}
     for _, name in ipairs(Sources.face_nodes) do part_names[name] = true end
     local int = {get_full_name=function() return "System.Int32" end}
@@ -233,7 +241,7 @@ do
     local function new_face(physique, face_values)
         local function build(kind, root)
             local fields = {}
-            local spec = schema[kind == male and female or kind]
+            local spec = schema[root and female or kind]
             if not spec then return nil end
             for _, field in ipairs(spec[4]) do
                 local name, tag, _, element, array = table.unpack(field)
@@ -257,9 +265,9 @@ do
             end
             return value
         end
-        return build(physique == 1 and male or female,true)
+        return build(root_types[physique],true)
     end
-    for _, style in ipairs({1,2}) do
+    for _, style in ipairs({1,2,3,4}) do
         local first = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.5)}))))
         local same = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.5)}))))
         local different = assert(Codec.capture_live_face(sdk,new_face(style,node({entry(6,0.75)}))))
