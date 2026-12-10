@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "6ee15b153a5d1bad6658504c2ea0b4b0fd13f3681fd9c0418ed0af49c7067b24",
+      "sha256": "5b88279bd9feea57bcbb9423510a16b917d9e4bcae84390cdd5bf0293e2a7fc3",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "91f91a7491660c27dc6caed6455093c957c1a102e5b565ba1bf9979aa3a14942",
+      "sha256": "be9987fcbe61c2338c2364718e2f94621bde201489f9ed2ed60b01ed82ab112a",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -791,7 +791,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "685bffef3e8e533b92d9a62c9fc13c7871aa83de15d1d0402a04ac52e35bcb70",
+      "sha256": "f7fdda5a9eea4fa5952faa410c3c51441589a43da09127dd126d74e824dbacc4",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -940,5 +940,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.2.4-test12"
+  "version": "1.2.4-test13"
 }

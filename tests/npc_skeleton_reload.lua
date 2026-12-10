@@ -891,3 +891,47 @@ for _, ubs in ipairs({false,true}) do
     assert(f.status(restore).status=="native_restored" and calls==2,"completed retarget release was replayed")
 end
 print("PASS CBS and UBS retire only recorded native-empty retargets before restoring stock")
+
+-- One backend may have the new resource installed before its native path getter
+-- and the animation joints agree. Only a current matching reload can wait.
+do
+    local f=fixture({backend_resource_path=true,epoch_pending=true})
+    local actor=f.alma
+    actor.chest.fields.name="ch03_034_0012"
+    local capture=f.backend.capture_npc_bone
+    local entry
+    f.backend.capture_npc_bone=function(root,motion,skeleton,registered)
+        entry=registered
+        return capture(root,motion,skeleton,registered)
+    end
+    local req=f.request(actor,actor.chest.fields.name,1)
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(entry and f.status(req).status=="bone_pending")
+    local plan={desired="bonesystem/test.fbxskel",body_id=req.outfit,checks=1,
+        motion=actor.motion.address,skeleton=actor.skeleton.address}
+    local current=actor.original_path
+    f.backend.skeleton_path=function() return current end
+    local function ready()
+        return f.backend.forefoot_root_ready(entry,plan,actor.root,actor.motion,actor.skeleton)
+    end
+    local status,detail=ready()
+    assert(status=="pending" and detail:find(plan.desired,1,true)
+        and detail:find(actor.original_path:lower(),1,true))
+    plan.checks=20
+    assert(ready()=="skipped","mismatching resource cannot enter an indefinite retry")
+    plan.checks=1
+    current="BoneSystem/Test.fbxskel.7"
+    assert(ready()=="pending","the previous construction epoch is not ready")
+    actor.motion.fields.epoch=actor.motion.fields.epoch+1
+    actor.motion.fields.ready=false
+    assert(ready()=="pending","the new epoch must still contain constructed joints")
+    actor.motion.fields.ready=true
+    assert(ready()=="ready" and f.calls.unsafe_paths==0,"the backend resource witness should be sufficient")
+    local address=actor.skeleton.address; actor.skeleton.address=address+1
+    assert(ready()=="skipped","another component cannot inherit the old readiness")
+    actor.skeleton.address=address
+    current="OtherMod/Unknown.fbxskel"
+    assert(f.service.npc_reload_cancel(req))
+    assert(ready()=="skipped","a cancelled reload can no longer wait for or claim another resource")
+end
+print("PASS forefoot waits for committed resource and new joints only on a matching active reload")

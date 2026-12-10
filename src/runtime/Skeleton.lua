@@ -5583,7 +5583,7 @@ local nonhuman_forefoot = (function()
         if not plan or not bone_ok then return end
         entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
         API.adult_forward.retire(entry)
-        entry.nonhuman_forefoot_pending = plan
+        entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
     end
 
@@ -5961,6 +5961,32 @@ local nonhuman_forefoot = (function()
         return applied > 0 and "applied" or "not_needed", detail, rows
     end
 
+    function API.forefoot_root_ready(entry, plan, root, motion, skeleton)
+        local motion_id, skeleton_id = address(motion), address(skeleton)
+        if motion_id ~= plan.motion or skeleton_id ~= plan.skeleton then
+            return "skipped", "forefoot root components changed"
+        end
+        local active, prior_epoch = API.forefoot_reload_witness(entry, plan, root, motion, skeleton, normalized)
+        local current
+        if API.skeleton_path then
+            local ok, path = pcall(API.skeleton_path, skeleton)
+            if ok then current = normalized(path) end
+        else
+            current = path_of(skeleton, "get_SkeletonResourceHandle")
+        end
+        if current ~= plan.desired then
+            local detail = "forefoot skeleton not ready; expected=" .. plan.desired
+                .. "; current=" .. (current and current ~= "" and current or "<unavailable>")
+            return active and plan.checks < max_checks and "pending" or "skipped", detail
+        end
+        local epoch = prior_epoch and read(motion, "get_SkeletonConstructCount")
+        if read(motion, "get_JointsConstructed") ~= true
+            or prior_epoch and (type(epoch) ~= "number" or epoch == prior_epoch) then
+            return active and plan.checks >= max_checks and "skipped" or "pending", "waiting for target skeleton/IK"
+        end
+        return "ready"
+    end
+
     function helper.update(entry, now)
         local plan = entry.nonhuman_forefoot_pending
         -- IK 在同一注册轮次先更新。等待 IK 时不消耗装备检查次数。
@@ -5983,10 +6009,10 @@ local nonhuman_forefoot = (function()
             local root = read(entry.character, "get_GameObject")
             if not is_valid_managed_object(root) or address(root) ~= plan.root then return "skipped", "root changed" end
             local motion, skeleton = get_component(root, "via.motion.Motion"), get_component(root, "via.motion.CustomSkeleton")
-            if address(motion) ~= plan.motion or address(skeleton) ~= plan.skeleton
-                or path_of(skeleton, "get_SkeletonResourceHandle") ~= plan.desired then return "skipped", "root skeleton changed" end
-            if read(motion, "get_JointsConstructed") ~= true then
-                return "pending", "waiting for target skeleton/IK"
+            local ready, reason = API.forefoot_root_ready(entry, plan, root, motion, skeleton)
+            if ready ~= "ready" then
+                if ready == "skipped" then entry.forefoot_root_failure = reason end
+                return ready, reason
             end
             local ik = get_component(root, "via.motion.IkLeg2")
             if path_of(ik, "get_IkLeg2Asset") ~= "motion/npc/decorate/ikleg/npcikleg_default.ikleg2" then
@@ -7190,6 +7216,16 @@ end
         return status == "ready", reason
     end
 
+    function API.forefoot_reload_witness(entry, plan, root, motion, skeleton, normalize)
+        local task = entry.npc_bone_input and requests[entry.wmp_context_npc_id]
+        if not task or terminal[task.status] or task.generation ~= scene_generation
+            or task.root ~= address(root) or task.input ~= entry.npc_bone_input or task.outfit ~= plan.body_id then return end
+        local original = originals[task.root]
+        if not original or original.motion ~= address(motion) or original.skeleton ~= address(skeleton)
+            or normalize(original.owned_path) ~= plan.desired then return end
+        return true, original.reconstructing and original.stage_epoch or nil
+    end
+
     function API.record_npc_bone(root, motion, skeleton, expected, status)
         local original = originals[address(root)]
         if original and original.motion == address(motion) and original.skeleton == address(skeleton) then
@@ -7612,6 +7648,9 @@ end
                 elseif requests[task.npc_id] == task and not terminal[task.status]
                     and entry and entry.stock_prepare_status == "pending" then
                     set(task, "bone_pending", entry.stock_prepare_reason)
+                elseif requests[task.npc_id] == task and not terminal[task.status]
+                    and entry and entry.forefoot_root_failure then
+                    set(task, "failed", entry.forefoot_root_failure)
                 end
                 if requests[task.npc_id] == task and not terminal[task.status] and entry and entry.applied
                     and registered[tostring(entry.character)] == entry
