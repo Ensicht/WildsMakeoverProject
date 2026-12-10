@@ -114,6 +114,7 @@ function Module.new(env, changed)
     local cached = setmetatable({}, {__mode = "k"})
     local aliases = setmetatable({}, {__mode = "k"})
     local actors = setmetatable({}, {__mode = "k"})
+    local retired_outfits = setmetatable({}, {__mode = "k"})
     local restore_helpers, worn_key
     local owner, slot, original, wrapped, close_cbs_fit
     local hide_slot, hide_original, hide_wrapped
@@ -163,6 +164,28 @@ function Module.new(env, changed)
         if data or previous then changed(root, part, previous, data) end
     end
 
+    local function current_chest(actor)
+        return actor.root and actor.root:call("getPartsObject", CHEST)
+    end
+
+    local function keep_native_outfit(actor, retired)
+        if actor.applied == retired.key and actor.worn == retired.worn and not actor.dirty then
+            return true
+        end
+        local ok, stale = pcall(function()
+            local chest = current_chest(actor)
+            return chest and retired.is_current() and chest:call("get_Name") == retired.chest_name
+                and worn_key(actor) == retired.worn
+        end)
+        if not ok or not stale then
+            retired_outfits[actor] = nil
+            if actor.applied == retired.key then actor.applied, actor.worn = nil, nil end
+            return false
+        end
+        actor.applied, actor.worn, actor.dirty = retired.key, retired.worn, false
+        return true
+    end
+
     local function connect(native)
         if not debug or not debug.getinfo or not debug.getupvalue or not debug.setupvalue then return end
         local depth = 2
@@ -185,7 +208,11 @@ function Module.new(env, changed)
                         end
                         local function observe(actor)
                             local row = roots[address(rawget(actor, "go"))]
-                            if row and row.id == actor.nid and row.generation == actor.ngen then actors[row] = actor end
+                            if row and row.id == actor.nid and row.generation == actor.ngen then
+                                actors[row] = actor
+                                local retired = retired_outfits[actor]
+                                if retired and keep_native_outfit(actor, retired) then return end
+                            end
                             local result = update(actor)
                             local source, prior = rawget(actor, "src"), cached[actor]
                             if type(source) == "table" and
@@ -274,7 +301,8 @@ function Module.new(env, changed)
         if address(loaded) ~= address(chest) then return "pending" end
         local current = worn_key(actor)
         if not current then return "pending" end
-        if current == actor.worn then return "unchanged" end
+        if current == actor.worn and not retired_outfits[actor] then return "unchanged" end
+        retired_outfits[actor] = nil
 
         -- 普通 NPC 原地换装不会触发 UBS 的猎人和播片重建回调。
         -- 用作者自己的装备签名确认变化，仅让当前演员进入下一轮装配。
@@ -328,10 +356,22 @@ function Module.new(env, changed)
         visit(actor.go)
     end
 
-    function observer.restored(root, source, stock_body)
+    function observer.restored(root, source, stock_body, original_input_current)
         local actor, row = current_actor(root)
         if not actor then return true end
         if not restore_helpers then return false, "ubs_restore_contract_unavailable" end
+        local retired
+        if not stock_body and original_input_current and worn_key then
+            -- 原装输入已经没有装备胸甲时，Region 仍可能留着上一套装备。
+            -- 保留作者的旧装备签名，避免其重建回调把已退出的外观重新挂回来。
+            local ok, chest_name, worn = pcall(function()
+                local chest = current_chest(actor)
+                return chest and chest:call("get_Name"), worn_key(actor)
+            end)
+            if ok and type(chest_name) == "string" and chest_name ~= "" and type(worn) == "string" then
+                retired = {key="wmp-native", chest_name=chest_name, worn=worn, is_current=original_input_current}
+            end
+        end
         restore_helpers.set_feet(actor, nil)
         restore_helpers.clear_bind(actor)
         -- The old watchdog can hide the new native head before this completion.
@@ -340,8 +380,11 @@ function Module.new(env, changed)
         restore_materials(actor)
         actor.hidden, actor.hide_spec, actor.pose = {}, nil, nil
         actor.tasks, actor.doStart_pending = nil, nil
-        actor.worn, actor.applied = stock_body, stock_body and ("wmp-stock|" .. stock_body)
-        actor.dirty, actor.own_skel, actor.own_rig = not stock_body, source.path, source.rig and source.rig.path
+        retired_outfits[actor] = retired
+        actor.worn = stock_body or retired and retired.worn
+        actor.applied = stock_body and ("wmp-stock|" .. stock_body) or retired and retired.key
+        actor.dirty = not stock_body and not retired
+        actor.own_skel, actor.own_rig = source.path, source.rig and source.rig.path
         actor.src = {kind="own"}
         cached[actor], aliases[actor] = nil, nil
         local previous = profiles[row]
@@ -371,7 +414,7 @@ function Module.new(env, changed)
         hide_slot, hide_original, hide_wrapped = nil, nil, nil
         roots = {}
         restore_helpers, worn_key = nil, nil
-        for _, cache in ipairs({profiles, cached, aliases, actors}) do
+        for _, cache in ipairs({profiles, cached, aliases, actors, retired_outfits}) do
             for key in pairs(cache) do cache[key] = nil end
         end
     end

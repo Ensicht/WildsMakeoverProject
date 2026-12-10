@@ -25,9 +25,11 @@ local function fixture(options)
         return value
     end
     local root, motion, skeleton, rig, region, layer = object(),object(),object(),object(),object(),object()
-    root.components={['via.motion.RetargetRig']=not options.no_rig and rig or nil,['app.CharacterEditRegion']=region}
+    root.components={['via.motion.RetargetRig']=not options.no_rig and rig or nil,['app.CharacterEditRegion']=region,
+        ['via.motion.Motion']=motion,['via.motion.CustomSkeleton']=skeleton}
     function root:call(method)
         if method=="get_Valid" then return true end
+        if method=="get_Name" then return "NPC201_00_035" end
         if method=="getComponent(System.Type)" or method=="get_Transform" then return nil end
         error(method)
     end
@@ -133,8 +135,8 @@ local function fixture(options)
         sets=function() return sets end,object=object,drop=function() rows={} end}
 end
 
-local function capture(f)
-    return f.protected(function() return f.api.capture_original(f.root,f.motion,f.skeleton) end)
+local function capture(f, first_mount)
+    return f.protected(function() return f.api.capture_original(f.root,f.motion,f.skeleton,first_mount) end)
 end
 local function restore(f,source,task)
     return f.protected(function() return f.api.restore_original(f.root,f.motion,f.skeleton,source,task) end)
@@ -271,3 +273,38 @@ for _, delay_epoch in ipairs({false,true}) do
     assert(f.sets()==sets,"restore readback must never replay a write")
 end
 print("PASS UBS restore waits for construction and verifies the retained native resource without replay")
+
+do
+    local art="Art/Model/Character/ch04/2/07/90/00/ch04_207_9000.fbxskel"
+    local private="WMPSkeleton/WMP_SmallHeel12_75030eb74cd77384_e9b29d71aa9807ba.fbxskel"
+    for _, options in ipairs({{empty_rig=true},{no_rig=true},{}}) do
+        local f=fixture(options)
+        assert(capture(f,true).path==paths.bone,"the authoritative UBS baseline must win")
+        f.actor.body=false
+        f.drop(); f.tick() -- WMP is ready on the new root before UBS observes that actor.
+        f.skeleton.holder.path=art
+        if not options.empty_rig and not options.no_rig then f.rig.holder.path=paths.rig end
+        assert(capture(f)==nil,"a stock recovery cannot invent a missing pre-write record")
+        local saved=assert(capture(f,true))
+        assert(saved.path==art and (options.no_rig or saved.rig_empty or saved.rig.path==paths.rig))
+        if options.empty_rig then
+            f.rig.solver=3
+            assert(capture(f,true)==nil,"occupied solver was guessed to be empty")
+            f.rig.solver=0
+        end
+        for _, candidate in ipairs({private,paths.female,"OtherMod/Rig.fbxskel"}) do
+            f.skeleton.holder.path=candidate
+            assert(capture(f,true)==nil,"a derived or third-party donor became the original")
+        end
+        f.skeleton.holder.path=art
+        f.root.components['via.motion.Motion']=f.object()
+        assert(capture(f,true)==nil,"a replaced native component became the original")
+        f.root.components['via.motion.Motion']=f.motion
+        f.skeleton.holder.path=private
+        local task={}
+        assert(restore(f,saved,task)=="pending"); f.motion.ready=true
+        assert(restore(f,saved,task)=="ready" and f.skeleton.holder.path==art,
+            "the pre-write snapshot must survive a later author registration with only the WMP path")
+    end
+end
+print("PASS UBS late registration on a new NPC root uses only a verified first-mount native snapshot")

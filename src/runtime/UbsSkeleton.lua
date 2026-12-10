@@ -408,30 +408,53 @@ function Module.new(env)
 
     -- 整套装备骨架由 UBS 安装；此处只核对已挂骨架，或接手 WMP 的私有派生资源。
     function result.initialize_skeleton(services)
-        function result.capture_original(root, motion, skeleton)
+        function result.capture_original(root, motion, skeleton, first_mount)
             local actor = selected.original(root)
-            if not actor or not original_path(actor.own_skel)
-                or not tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d")
-                or actor.cs:get_address() ~= skeleton:get_address() then
-                return nil, "restore_baseline_unavailable"
-            end
-            local actor_rig = actor.rr or paused_rigs[actor]
             local component = services.get_component(root, "via.motion.RetargetRig")
             local rig_id = component and component:get_address()
-            if rig_id ~= (actor_rig and actor_rig:get_address()) then return nil, "native_rig_component_pending" end
-            -- 原版 NPC 可以有 RetargetRig 组件但不分配资源。确认空状态，避免按缺失路径拒绝还原。
-            local empty = component and actor.own_rig == nil and native_empty_rig(component)
-            if component and not empty and not original_path(actor.own_rig) then
+            local bone_path, rig_path, region, pose_rate
+            if actor and original_path(actor.own_skel)
+                and tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d")
+                and actor.cs and actor.cs:get_address() == skeleton:get_address() then
+                local actor_rig = actor.rr or paused_rigs[actor]
+                if rig_id ~= (actor_rig and actor_rig:get_address()) then return nil, "native_rig_component_pending" end
+                bone_path, rig_path, region = actor.own_skel, actor.own_rig, actor.region
+                pose_rate = actor.pose and actor.pose[2]
+            elseif first_mount then
+                local live_motion = services.get_component(root, "via.motion.Motion")
+                local live_bone = services.get_component(root, "via.motion.CustomSkeleton")
+                if not tostring(root:call("get_Name")):match("^NPC%d%d%d_%d%d_%d%d%d")
+                    or not live_motion or live_motion:get_address() ~= motion:get_address()
+                    or not live_bone or live_bone:get_address() ~= skeleton:get_address() then
+                    return nil, "restore_baseline_unavailable"
+                end
+                -- 场景重建后的首次挂骨可能先于 UBS 登记。只此时读取同根的原版骨架。
+                bone_path = result.skeleton_path(live_bone)
+                if not normalized(bone_path):gsub("^natives/stm/", ""):match("^art/model/character/.+%.fbxskel$") then
+                    return nil, "restore_baseline_unavailable"
+                end
+                local holder = component and component:call("get_RetargetRigAsset")
+                rig_path = holder and holder:call("get_ResourcePath")
+                if holder and not normalized(rig_path):gsub("^natives/stm/", ""):match("^motion/.+%.retargetrig%.?%d*$") then
+                    return nil, "restore_rig_baseline_unavailable"
+                end
+                region = services.get_component(root, "app.CharacterEditRegion")
+            else
+                return nil, "restore_baseline_unavailable"
+            end
+            -- 原版 NPC 可以有 RetargetRig 组件但不分配资源。
+            local empty = component and not rig_path and native_empty_rig(component)
+            if component and not empty and not original_path(rig_path) then
                 return nil, "restore_rig_baseline_unavailable"
             end
-            local resource = original_resource("Skeleton", actor.own_skel)
+            local resource = original_resource("Skeleton", bone_path)
             if not resource then return nil, "native_bone_resource_pending" end
-            local rig = component and not empty and original_resource("RetargetRig", actor.own_rig) or nil
+            local rig = component and not empty and original_resource("RetargetRig", rig_path) or nil
             if component and not rig and not empty then return nil, "native_rig_resource_pending" end
-            local layer = actor.region and actor.region:get_field("_SequentialPoseBlendLayer")
+            local layer = region and region:get_field("_SequentialPoseBlendLayer")
             return {root=root:get_address(), motion=motion:get_address(), skeleton=skeleton:get_address(),
                 rig_id=rig_id, bone=resource, path=resource.path, rig=rig, rig_empty=empty or nil,
-                pose_rate=actor.pose and actor.pose[2] or layer and layer:call("get_BlendRate")}
+                pose_rate=pose_rate or layer and layer:call("get_BlendRate")}
         end
 
         function result.prepare_stock(root, motion, skeleton, source, entry, body)
@@ -465,7 +488,7 @@ function Module.new(env)
             return "ready", "native_motion_ready"
         end
 
-        function result.restore_original(root, motion, skeleton, source, task)
+        function result.restore_original(root, motion, skeleton, source, task, original_input_current)
             if root:get_address() ~= source.root or motion:get_address() ~= source.motion
                 or skeleton:get_address() ~= source.skeleton then return "failed", "bone_components_changed" end
             local rig = services.get_component(root, "via.motion.RetargetRig")
@@ -488,7 +511,7 @@ function Module.new(env)
                 local region = services.get_component(root, "app.CharacterEditRegion")
                 local layer = region and region:get_field("_SequentialPoseBlendLayer")
                 if layer and source.pose_rate ~= nil then layer:call("set_BlendRate", source.pose_rate) end
-                local cleared, reason = selected.restored(root, source)
+                local cleared, reason = selected.restored(root, source, nil, original_input_current)
                 if not cleared then return "failed", reason end
                 task.backend_restore_epoch = epoch
                 skeleton:call("applyCustomJoint")

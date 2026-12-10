@@ -151,6 +151,36 @@ public:
         op.tdb = s->functions->get_tdb();
         op.component_type = retarget_type;
     }
+    template<class Lock> int release(unsigned sex, Lock acquire) {
+        // Use the same resources, verified owner, low-level setters and lock as the apply/rollback path.
+        if (!prepare(0, sex, rig_resource, rig_holder) || !prepare(1, sex, skeleton_resource, skeleton_holder))
+            return ResourceFailed;
+        auto guard = acquire();
+        if (!guard.held) return Busy;
+        if (!owner()) return BadOwner;
+        Profile current{};
+        if (!snapshot(current)) return 41;
+        if (current == native_dragon) return Applied;
+        const Handles expected{rig_resource.value, skeleton_resource.value};
+        if (current.resources != expected || current.solver != 3 || current.count != 6
+            || !(current.limit >= 0.0 && current.limit <= native_dragon.limit)) return 40;
+        credits.take(op.root);
+        credits.take(op.component);
+        try {
+            if (restore(native_dragon)) return Applied;
+        } catch (...) {}
+        try {
+            if (owner() && set(1, reinterpret_cast<uintptr_t>(skeleton_holder.value))
+                && set(0, reinterpret_cast<uintptr_t>(rig_holder.value)) && solver(current)) {
+                Profile after{};
+                if (snapshot(after) && after.limit != current.limit)
+                    set(4, std::bit_cast<uintptr_t>(current.limit));
+                if (snapshot(after) && after == current) return 44;
+            }
+        } catch (...) {}
+        return RollbackFailed;
+    }
+
     template<class Lock> int run(unsigned sex, Lock acquire, Resource ubs_rig = nullptr) {
         Profile original{};
         {
@@ -206,7 +236,8 @@ public:
 };
 
 template<class Memory, class Lock> int execute_wyverian_legs(const REFrameworkSDKData* sdk, Memory& memory,
-        uintptr_t root, uintptr_t component, unsigned sex, Lock acquire, Resource ubs_rig = nullptr) noexcept {
+        uintptr_t root, uintptr_t component, unsigned sex, Lock acquire, Resource ubs_rig = nullptr,
+        bool release = false) noexcept {
     if (!root || !component || root == component || sex > 1) return BadArguments;
     if (!available(sdk) || !sdk->managed_object->get_size) return MissingApi;
     References refs{sdk};
@@ -220,7 +251,7 @@ template<class Memory, class Lock> int execute_wyverian_legs(const REFrameworkSD
         }();
         if (!methods.enabled) return BadSignature;
         RetargetOperation<Memory> operation(sdk, memory, refs, diagnostic, root, component, methods);
-        result = operation.run(sex, acquire, ubs_rig);
+        result = release ? operation.release(sex, acquire) : operation.run(sex, acquire, ubs_rig);
     } catch (...) { result = Unexpected; }
     return refs.cleanup_failed ? CleanupFailed : result;
 }

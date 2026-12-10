@@ -239,3 +239,43 @@ for _, is_adult in ipairs({false,true}) do
         "unconfirmed derived bytes may not override the current donor")
 end
 print("PASS stock, authored and realistic donors rotate independently for both Wyverian sizes")
+
+do
+    local root, rig = {id=1}, {id=2}
+    local direct, release_result, releases = true, 0, 0
+    local env = {
+        address=function(obj) return obj and obj.id end,
+        component=function(obj,kind) assert(obj==root and kind=="via.motion.RetargetRig"); return rig end,
+        with_backend_rig=function(_,use) return use(17) end,
+        load=function(export)
+            if export=="wmp_resource_wyverian_legs" then
+                return function(_,owner,component,sex,prior)
+                    assert(owner==1 and component==2 and sex==1)
+                    return (prior==17 or direct) and 0 or 40
+                end
+            end
+            assert(export=="wmp_resource_wyverian_legs_release")
+            return function(_,owner,component,sex,prior)
+                assert(owner==1 and component==2 and sex==1 and prior==0)
+                releases=releases+1
+                return release_result
+            end
+        end,
+    }
+    local apply, release = Wyverian.new(env), Wyverian.new_release(env)
+    local status, identity, native_empty = apply(root,1,"author")
+    assert(status=="applied" and identity==2 and native_empty)
+    direct=false
+    status, identity, native_empty = apply(root,1,"author")
+    assert(status=="applied" and identity==2 and not native_empty,
+        "authored rig handoff must not grant an empty original rig receipt")
+    assert(release(root,3,1)=="ready" and releases==0,"a new component cannot inherit the previous release")
+    release_result=2
+    assert(release(root,2,1)=="pending" and releases==1)
+    release_result=40
+    status, identity = release(root,2,1)
+    assert(status=="failed" and identity=="native_rig_resource_changed" and releases==2)
+    release_result=0
+    assert(release(root,2,1)=="ready" and releases==3)
+end
+print("PASS only successful native-empty retarget applies may author a verified release receipt")

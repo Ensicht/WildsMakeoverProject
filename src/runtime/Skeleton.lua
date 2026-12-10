@@ -4605,6 +4605,7 @@ local nonhuman_ik = (function()
         end,
     }
     local apply_retarget = retarget.new(native_leg_env)
+    API.release_npc_retarget = retarget.new_release(native_leg_env)
     native_leg_env.prepare_placement = nonhuman_family.prepare_adult_placement
     local apply_adult_support = retarget.new_support(native_leg_env)
     if re and re.on_script_reset then
@@ -4957,7 +4958,7 @@ local nonhuman_ik = (function()
     local function complete(plan, candidate, motion)
         local detail = "native_setup=true; checks=" .. plan.checks
         if plan.retarget_sex then
-            local ok, result, rig = pcall(apply_retarget, candidate, plan.retarget_sex, plan.source_skeleton)
+            local ok, result, rig, native_empty = pcall(apply_retarget, candidate, plan.retarget_sex, plan.source_skeleton)
             if ok and result == "no_owned_rig" then
                 return "pending", "waiting for native leg retarget rig"
             end
@@ -4968,6 +4969,7 @@ local nonhuman_ik = (function()
             detail = detail .. "; human_leg_retarget=" .. (ok and result or "call_failed")
             plan.retarget_ready = ok and (result == "applied" or result == "existing_profile")
             plan.retarget_rig = plan.retarget_ready and rig or nil
+            if ok and native_empty then API.record_npc_retarget(candidate, rig, plan.retarget_sex) end
         end
         -- Small linked poses already watch their own construction epoch.
         if plan.profile == "RYUJIN_NML" then plan.motion_epoch = motion_epoch(motion) end
@@ -7097,6 +7099,11 @@ end
         return ik and ik.component == component_id and ik.applied == ik_key(path)
     end
 
+    function API.record_npc_retarget(root, rig, sex)
+        local original = originals[address(root)]
+        if original then original.retarget = {component=rig, sex=sex} end
+    end
+
     function API.owns_previous_npc_bone(root, state, entry)
         local original = originals[address(root)]
         return entry.npc_bone_input ~= nil and original and original.input
@@ -7118,10 +7125,11 @@ end
         local original, changed = original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
         if changed then return nil, changed end
         if API.capture_original then
+            local first_mount = original == nil and entry ~= nil and registered[tostring(entry.character)] == entry
             original = original or {motion=motion_id, skeleton=skeleton_id, input=input, unavailable=true}
             if not original.backend then
                 original.backend, original.backend_reason = protected(function()
-                    return API.capture_original(root, motion, skeleton)
+                    return API.capture_original(root, motion, skeleton, first_mount)
                 end)
             end
             original.stage_path, original.stage_epoch = path(skeleton), read(motion, "get_SkeletonConstructCount")
@@ -7418,10 +7426,40 @@ end
         set(task, "native_restored", "native_restored")
     end
 
+    local function original_input_witness(task, current)
+        local ok, equip = safe_field(current.input, "_HunterEquipData")
+        if not ok or equipped_chest(current) then return end
+        if equip then
+            local _, armor = safe_field(equip, "_ArmorData")
+            local _, slots = safe_field(armor, "_ArmorParts")
+            local got, chest = pcall(function()
+                return slots and slots:get_size() >= 2 and slots:get_element(1)
+            end)
+            if not got or not chest then return end
+            local _, instantiated = safe_field(chest, "_IsInstantiate")
+            if instantiated ~= false then return end
+        end
+        local identity = {npc_id=task.npc_id, root=task.root, input=task.input}
+        local generation = task.generation
+        return function()
+            return generation == scene_generation and not scene_transition.active and resolve(identity) ~= nil
+        end
+    end
+
     local function restore(task, current)
         local state, reason = probe_candidate_bone_state(current.root, "root")
         if not state then set(task, "restore_pending", reason); return end
         local input = address(current.input)
+        local held = originals[task.root]
+        local retarget = held and held.retarget
+        if retarget then
+            local status, detail = API.release_npc_retarget(current.root, retarget.component, retarget.sex)
+            if status ~= "ready" then
+                set(task, status == "pending" and "restore_pending" or "failed", detail)
+                return
+            end
+            held.retarget = nil
+        end
         local original, changed = original_for_input(current.root, state.motion, state.custom_skeleton,
             task.root, address(state.motion), address(state.custom_skeleton), input)
         if changed then
@@ -7441,8 +7479,9 @@ end
                 set(task, "failed", "bone_components_changed"); return
             end
             if not task.restoring then retire_restore_entry(current); task.restoring = true end
+            local witness = not task.backend_restore_epoch and original_input_witness(task, current) or nil
             local status, detail, restored_path = API.restore_original(current.root, state.motion,
-                state.custom_skeleton, original.backend, task)
+                state.custom_skeleton, original.backend, task, witness)
             if status == "ready" then
                 finish_restore(task, current, input, original, restored_path)
             else

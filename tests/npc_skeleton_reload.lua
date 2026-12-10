@@ -858,3 +858,36 @@ for _, use_ubs in ipairs({false,true}) do
     assert(f.nata.mesh.fields.materials.black and not f.nata.mesh.fields.materials.white)
 end
 print("PASS AVM material refresh and default restoration on two current NPCs through both private backends")
+
+-- Retire only the old WMP retarget before asking either backend to restore stock.
+for _, ubs in ipairs({false,true}) do
+    local f=fixture({ubs=ubs,ubs_restore=ubs})
+    local actor=f.alma
+    actor.chest.fields.name="ch03_034_0012"
+    local equip=f.request(actor,actor.chest.fields.name,1)
+    assert(f.service.npc_reload(equip)); f.tick()
+    assert(f.status(equip).status=="ready")
+    f.backend.record_npc_retarget(actor.root,19,1)
+    local calls=0
+    f.backend.release_npc_retarget=function(root,component,sex)
+        assert(root==actor.root and component==19 and sex==1)
+        calls=calls+1
+        if calls==1 then return "pending","native_rig_release_pending" end
+        return "ready"
+    end
+    local restore_original=f.backend.restore_original
+    if restore_original then
+        f.backend.restore_original=function(...)
+            assert(calls==2,"UBS tried restoring the native rig before WMP retired its own")
+            return restore_original(...)
+        end
+    end
+    actor.chest.fields.name="native_chest"
+    actor.controller.fields._VisualSetting=f.object()
+    local restore=f.request(actor,nil,2)
+    assert(f.service.npc_reload(restore)); f.tick()
+    assert(f.status(restore).reason=="native_rig_release_pending" and f.calls.restore==0)
+    f.tick(); f.tick()
+    assert(f.status(restore).status=="native_restored" and calls==2,"completed retarget release was replayed")
+end
+print("PASS CBS and UBS retire only recorded native-empty retargets before restoring stock")

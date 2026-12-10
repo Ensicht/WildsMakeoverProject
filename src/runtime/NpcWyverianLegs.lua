@@ -42,19 +42,37 @@ function Module.new(env)
         if not native then return "native_unavailable" end
         local root_id = env.address(root)
         local result = native(0x42534638, root_id, address, sex, 0, 0, 0)
+        -- A successful direct apply proves that both original native assets were empty.
+        local native_empty = result == 0
         if result == 40 and env.with_backend_rig and source_skeleton then
             local handoff = env.with_backend_rig(source_skeleton, function(resource)
                 return native(0x42534638, root_id, address, sex, resource, 0, 0)
             end)
             if handoff ~= nil then result = handoff end
         end
-        if result == 0 then return "applied", address end
+        if result == 0 then return "applied", address, native_empty end
         if result == 2 then return "scene_busy" end
         if result == 40 then
             if existing_profile(rig, sex, env.read) then return "existing_profile", address end
             return "occupied_profile"
         end
         return "native_" .. tostring(result)
+    end
+end
+
+function Module.new_release(env)
+    local native
+    return function(root, expected, sex)
+        local rig = env.component(root, "via.motion.RetargetRig")
+        local address = env.address(rig)
+        if not address then return "pending", "native_rig_component_pending" end
+        if address ~= expected then return "ready" end
+        if native == nil then native = env.load("wmp_resource_wyverian_legs_release") or false end
+        if not native then return "failed", "native_rig_release_unavailable" end
+        local result = native(0x42534638, env.address(root), address, sex, 0, 0, 0)
+        if result == 0 then return "ready" end
+        if result == 2 then return "pending", "native_rig_release_pending" end
+        return "failed", result == 40 and "native_rig_resource_changed" or "native_rig_release_" .. tostring(result)
     end
 end
 
