@@ -113,7 +113,10 @@ function Module.new(env, changed)
     local profiles = setmetatable({}, {__mode = "k"})
     local cached = setmetatable({}, {__mode = "k"})
     local aliases = setmetatable({}, {__mode = "k"})
+    local actors = setmetatable({}, {__mode = "k"})
+    local restore_helpers
     local owner, slot, original, wrapped, close_cbs_fit
+    local hide_slot, hide_original, hide_wrapped
     local observer = {}
 
     local function publish(actor, source, lbs)
@@ -173,7 +176,16 @@ function Module.new(env, changed)
                     if not key then break end
                     if key == "update_actor" and type(update) == "function"
                         and author_source(debug.getinfo(update, "S")) then
+                        local helpers = {}
+                        for i = 1, 255 do
+                            local name, helper = debug.getupvalue(update, i)
+                            if not name then break end
+                            if (name == "set_feet" or name == "clear_bind") and type(helper) == "function"
+                                and author_source(debug.getinfo(helper, "S")) then helpers[name] = helper end
+                        end
                         local function observe(actor)
+                            local row = roots[address(rawget(actor, "go"))]
+                            if row and row.id == actor.nid and row.generation == actor.ngen then actors[row] = actor end
                             local result = update(actor)
                             local source, prior = rawget(actor, "src"), cached[actor]
                             if type(source) == "table" and
@@ -188,7 +200,25 @@ function Module.new(env, changed)
                         end
                         if debug.setupvalue(info.func, index, observe) == key then
                             owner, slot, original, wrapped = info.func, index, update, observe
+                            restore_helpers = helpers.set_feet and helpers.clear_bind and helpers or nil
                             close_cbs_fit = install_cbs_fit(env, native, debug, update)
+                            local hide, hide_index = upvalue(debug, owner, "enforce_hide")
+                            if type(hide) == "function" and author_source(debug.getinfo(hide, "S")) then
+                                local function observe_hide(actor)
+                                    local row = roots[address(actor.go)]
+                                    if row and actors[row] == actor and actor.face_addr
+                                        and tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d") then
+                                        local face = actor.root and actor.root:call("getPartsObject", 935285574)
+                                        -- UBS discards its journal on a replaced Face after
+                                        -- enforcing the old spec. Do not hide that new Face.
+                                        if face and address(face) ~= actor.face_addr then return 0 end
+                                    end
+                                    return hide(actor)
+                                end
+                                if debug.setupvalue(owner, hide_index, observe_hide) == "enforce_hide" then
+                                    hide_slot, hide_original, hide_wrapped = hide_index, hide, observe_hide
+                                end
+                            end
                         end
                         return
                     end
@@ -224,17 +254,92 @@ function Module.new(env, changed)
         aliases[actor] = {original = original_path, mounted = mounted}
     end
 
+    local function current_actor(root)
+        local row = roots[address(root)]
+        local actor = row and actors[row]
+        if actor and actor.nid == row.id and actor.ngen == row.generation
+            and address(actor.go) == address(root) then return actor, row end
+    end
+
+    function observer.original(root)
+        if not restore_helpers then return nil, "ubs_restore_contract_unavailable" end
+        return current_actor(root)
+    end
+
+    local function restore_materials(actor)
+        local journal = actor.hidden
+        if not journal or not next(journal) then return end
+        local mesh_type = env.sdk.typeof("via.render.Mesh")
+        local function visit(object)
+            if object:call("get_Valid") ~= true then return end
+            local mesh = object:call("getComponent(System.Type)", mesh_type)
+            if mesh and mesh:call("get_Valid") == true then
+                for i = 0, mesh:call("get_MaterialNum") - 1 do
+                    local item = journal[address(mesh) .. ":" .. i]
+                    if item and address(item[1]) == address(mesh) and item[2] == i then
+                        if mesh:call("getMaterialsEnable", i) == false then
+                            mesh:call("setMaterialsEnable", i, true)
+                        end
+                        assert(mesh:call("getMaterialsEnable", i) == true, "native material restore readback failed")
+                    end
+                end
+            end
+            local transform = object:call("get_Transform")
+            local child = transform and transform:call("get_Child")
+            while child do
+                visit(child:call("get_GameObject"))
+                child = child:call("get_Next")
+            end
+        end
+        -- Discover live meshes from this root. Never invoke a retained journal's
+        -- mesh: it can belong to a part already destroyed by native recreation.
+        visit(actor.go)
+    end
+
+    function observer.restored(root, source, stock_body)
+        local actor, row = current_actor(root)
+        if not actor then return true end
+        if not restore_helpers then return false, "ubs_restore_contract_unavailable" end
+        restore_helpers.set_feet(actor, nil)
+        restore_helpers.clear_bind(actor)
+        -- The old watchdog can hide the new native head before this completion.
+        -- Stop it first and undo only its writes on parts still under this root.
+        actor.hide_spec, actor.tasks, actor.face_addr, actor.cook = nil, nil, nil, nil
+        restore_materials(actor)
+        actor.hidden, actor.hide_spec, actor.pose = {}, nil, nil
+        actor.tasks, actor.doStart_pending = nil, nil
+        actor.worn, actor.applied = stock_body, stock_body and ("wmp-stock|" .. stock_body)
+        actor.dirty, actor.own_skel, actor.own_rig = not stock_body, source.path, source.rig and source.rig.path
+        actor.src = {kind="own"}
+        cached[actor], aliases[actor] = nil, nil
+        local previous = profiles[row]
+        profiles[row] = nil
+        if previous and not stock_body then changed(root, previous.part, previous.data, nil) end
+        return true
+    end
+
+    function observer.restore_pending(root)
+        local actor = current_actor(root)
+        return actor and (actor.feet ~= nil or actor.feet_zero ~= nil or actor.pose ~= nil or actor.bind ~= nil) or false
+    end
+
     function observer.available() return owner ~= nil end
 
     function observer.close()
         if close_cbs_fit then close_cbs_fit(); close_cbs_fit = nil end
         if owner then
+            if hide_slot then
+                local _, current = debug.getupvalue(owner, hide_slot)
+                if current == hide_wrapped then debug.setupvalue(owner, hide_slot, hide_original) end
+            end
             local _, current = debug.getupvalue(owner, slot)
             if current == wrapped then debug.setupvalue(owner, slot, original) end
         end
         owner, slot, original, wrapped = nil, nil, nil, nil
+        hide_slot, hide_original, hide_wrapped = nil, nil, nil
         roots = {}
-        for _, cache in ipairs({profiles, cached, aliases}) do
+        restore_helpers = nil
+        for _, cache in ipairs({profiles, cached, aliases, actors}) do
             for key in pairs(cache) do cache[key] = nil end
         end
     end

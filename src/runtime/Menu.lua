@@ -17,7 +17,7 @@ local labels = {
         hunters = "联机猎人", npc = "NPC", random = "启用随机", chest = "优先匹配胸甲",
         female = "联机男猎人使用女性外观", face_sources = "捏脸数据来源",
         female_face_pool = "女性联机猎人与女性 NPC 也使用自选捏脸",
-        female_face_pool_hint = "仅用于 WMP 接管的外观。联机猎人与动态 NPC 重载后生效，静态 NPC 重启游戏后生效。",
+        female_face_pool_hint = "仅用于 WMP 接管的外观。当前场景 NPC 即时应用；联机猎人重载后生效。",
         wyverian = "龙人替换", experimental = "使用测试性的龙人替换，使龙人类 NPC 也能使用玩家外观",
         small = "小体型龙人替换", random_settings = "随机设置", mode = "随机模式",
         session = "本次启动固定", encounter = "每次相遇随机", fixed = "固定替换设置",
@@ -29,30 +29,36 @@ local labels = {
         other = "其他设置", ready = "运行正常", paused = "已关闭", starting = "初始化中",
         small_foot_pose = "小型龙人足部姿态切换", hoof_ankle = "原生蹄尖在脚踝", hoof_toe = "原生蹄尖在脚尖",
         outfit_source = "套装源", source_avm = "差分管理器配置文件", source_saved = "游戏内保存的装备外观",
-        source_pending = "（下次启动游戏时生效）", source_waiting = "（等待读取存档）",
+        source_pending = "正在准备套装来源，完成后刷新列表和 NPC。", source_waiting = "（等待读取当前角色存档）",
+        source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
+        source_ready = "套装来源已切换。",
+        source_hint = "（切换来源无需重启；两种来源各自保留规则和权重。）",
+        source_live = "保存的装备外观已接入本局即时装配。",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
         saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
-        npc_mode_hint = "（静态方案卡顿更少；动态方案无需重启就能切换外观，可用于调试）",
         small_foot_pose_hint = "（下次启动游戏时生效）",
         npc_saved_static = "已保存，NPC 重启游戏后生效", npc_saved_dynamic = "已保存，NPC 重载后生效",
         hunter_saved = "已保存，联机猎人重载后生效",
         refresh = "刷新套装列表", report = "写出报告",
-        npc_mode = "NPC替换模式", static_mode = "静态方案", dynamic_mode = "动态方案",
-        static_waiting = "NPC 静态装配等待中", static_inactive = "NPC 静态装配未激活（详见高级排障）",
-        static_detail = "NPC 静态装配状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
-        static_compensation = "静态方案（含动态补偿）", static_compensation_counts = "已核对 %d 次动态补偿装配",
+        force_runtime = "强制运行时装配（重启游戏后生效）",
+        static_waiting = "正在等待预生成 NPC 外观", static_inactive = "NPC 外观预生成未就绪（详见高级排障）",
+        static_detail = "NPC 外观预生成状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配", static_original = "NPC 保留原貌",
+        static_rebound_counts = "已用预生成外观替换 %d 次缓存输入",
         static_saved = "已保存，联机猎人重载后生效，NPC 重启游戏生效", dynamic_saved = "已保存，重载后生效",
-        mode_pending = "已保存，NPC 替换模式将于重启游戏后切换", mode_current = "已保存，继续使用当前 NPC 替换模式",
-        mode_saved = "已保存，下次启动游戏时将读取 NPC 替换模式",
+        mode_pending = "已保存，重启游戏后应用装配设置", mode_current = "已保存，当前装配方式已生效",
         saved = "已保存，等待角色下次加载", restart_saved = "已保存，下次启动游戏时生效",
         applied = "已应用", failed = "操作未完成", reported = "报告已写出",
+        reload_queued = "已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",
+        avm_presets_saved = "差分已保存，当前穿着该套装的 NPC 将刷新外观",
+        static_live = "自动装配（含即时覆盖）", static_live_count = "即时覆盖目标：%d 个 NPC",
+        reload_counts = "即时应用：排队 %d · 请求已接受 %d · 骨骼/显隐处理 %d · 已完成 %d · 失败 %d · 延后 %d · 未加载 %d",
         outfits_refreshed = "套装列表已刷新，下次重载角色时应用", rule_settings_saved = "设置已更新，下次重载角色时生效",
         weights_saved = "随机权重已保存，下次重载角色时生效",
         rules_saved = "规则已保存，下次重载角色时生效", rules_removed = "规则已移除，下次重载角色时生效",
         removed = "已移除固定规则，角色下次加载时按剩余规则处理",
-        bone = "BoneSystem处理同步给NPC", unavailable = "套装不可用",
+        bone = "NPC 的 WMP 骨架修正", unavailable = "套装不可用",
         disable_npc = "禁用所选 NPC 的替换", disabled_npc = "不替换的 NPC", enable_npc = "恢复所选 NPC 的替换",
         clerk = "大集会所无名柜员", songstress = "龙人歌姬",
         performance = "优化设置", performance_group = "性能（若卡顿严重，可调节以下选项缓解卡顿）",
@@ -64,6 +70,11 @@ local labels = {
         npc_expression_priority = "启用优先角色规则",
         npc_expression_priority_hint = "（对少数重要 NPC 保留表情，对性能影响较小）",
         npc_expression_view = "优化可视画面外 NPC 的性能开销",
+        ubs_native_unavailable = "UBS 未加载，骨架与套装显隐未接管",
+        old_bonesystem_loaded = "旧 BoneSystem 仍在运行，UBS 未接管",
+        ubs_provider_check_failed = "UBS 状态读取失败",
+        skeleton_backend_conflict = "同时检测到 BS 与 UBS，请只保留一种前置并重启游戏",
+        skeleton_detection_unavailable = "无法识别骨骼前置，请检查 WMP 原生插件",
         sync = "NPC 骨骼同步",
         sync_auto = "自动", sync_pending = "等待确认", sync_waiting = "桥接未就绪",
         sync_manual_off = "手动停用", sync_disable = "排障：停用 NPC 骨骼同步",
@@ -80,7 +91,7 @@ local labels = {
         hunters = "Remote Hunters", npc = "NPCs", random = "Random outfits", chest = "Prioritize chest armor",
         female = "Use female appearances for male hunters", face_sources = "Face data sources",
         female_face_pool = "Use selected faces for female remote hunters and NPCs",
-        female_face_pool_hint = "Applies to appearances managed by WMP. Remote hunters and dynamic NPCs update on reload. Static NPCs update on game restart.",
+        female_face_pool_hint = "Current-scene NPCs update immediately. Remote hunters update on reload. Applies to WMP-managed appearances.",
         wyverian = "Wyverian replacements", experimental = "Experimental player appearances for Wyverian NPCs",
         small = "Small Wyverian replacements", random_settings = "Random Settings", mode = "Random mode",
         session = "Fixed for this session", encounter = "Random each encounter", fixed = "Fixed Replacements",
@@ -92,32 +103,39 @@ local labels = {
         other = "Other Settings", ready = "Working normally", paused = "Disabled", starting = "Initializing",
         small_foot_pose = "Small Wyverian foot pose", hoof_ankle = "Native hoof at heel", hoof_toe = "Native hoof at toe",
         outfit_source = "Outfit source", source_avm = "Armor Variant Manager presets", source_saved = "Saved equipment appearances",
-        source_pending = "(Applies on game restart)", source_waiting = "(Waiting for save data)",
+        source_pending = "Preparing the outfit source; the list and NPCs will update when ready.", source_waiting = "(Waiting for the current character's save data)",
+        source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
+        source_ready = "Outfit source switched.",
+        source_hint = "(Source changes apply without restarting. Each source keeps its own rules and weights.)",
+        source_live = "Saved equipment appearances now use this session's immediate NPC assembly.",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
         saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
-        npc_mode_hint = "(Static reduces stutter. Dynamic changes outfits without a restart and is useful for debugging.)",
         small_foot_pose_hint = "(Applies on next game launch)",
         npc_saved_static = "Saved. NPCs update on game restart.", npc_saved_dynamic = "Saved. NPCs update on character reload.",
         hunter_saved = "Saved. Remote hunters update on character reload.",
         refresh = "Reload outfits", report = "Write report",
-        npc_mode = "NPC replacement mode", static_mode = "Static", dynamic_mode = "Dynamic",
-        static_waiting = "Waiting for static NPC assembly", static_inactive = "Static NPC assembly inactive (see diagnostics)",
-        static_detail = "Static NPC assembly status", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
-        static_compensation = "Static with dynamic compensation", static_compensation_counts = "%d dynamic compensation setups verified",
+        force_runtime = "Force runtime assembly (requires restart)",
+        static_waiting = "Waiting for NPC appearance preparation", static_inactive = "NPC appearance preparation unavailable (see diagnostics)",
+        static_detail = "NPC appearance preparation", static_counts = "%d states prepared, %d native setups verified", static_original = "NPCs retain their original appearance",
+        static_rebound_counts = "%d cached inputs replaced with prepared appearances",
         static_saved = "Saved. Remote hunters update on character reload, NPCs on game restart.",
-        dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. NPC mode changes on game restart.",
-        mode_current = "Saved. Keeping the current NPC mode.", mode_saved = "Saved. NPC mode will be read on game start.",
+        dynamic_saved = "Saved. Applies on character reload.", mode_pending = "Saved. Assembly setting applies on game restart.",
+        mode_current = "Saved. The assembly setting is already active.",
         saved = "Saved for the next character load", restart_saved = "Saved for the next game launch",
         applied = "Applied", failed = "Action incomplete", reported = "Report written",
+        reload_queued = "Saved. Current-scene NPC updates queued; remote hunters update on reload.",
+        avm_presets_saved = "Variant saved. The NPC updates when wearing this outfit.",
+        static_live = "Automatic assembly with live overrides", static_live_count = "Live overrides: %d NPCs",
+        reload_counts = "Live update: queued %d · accepted %d · finishing %d · complete %d · failed %d · deferred %d · not loaded %d",
         outfits_refreshed = "Outfit list refreshed. Used on the next character load.",
         rule_settings_saved = "Settings updated. Applies the next time the character loads.",
         weights_saved = "Random weight saved. Applies the next time the character loads.",
         rules_saved = "Rules saved. Applies the next time the character loads.",
         rules_removed = "Rules removed. Applies the next time the character loads.",
         removed = "Fixed rules removed. Remaining rules apply on the next character load.",
-        bone = "Apply BoneSystem processing to NPCs", unavailable = "Outfit unavailable",
+        bone = "WMP skeleton corrections for NPCs", unavailable = "Outfit unavailable",
         disable_npc = "Disable replacement for selected NPCs", disabled_npc = "NPCs excluded from replacement",
         enable_npc = "Restore replacement for selected NPCs",
         clerk = "Unnamed Grand Hub clerk", songstress = "Wyverian songstress",
@@ -130,6 +148,11 @@ local labels = {
         npc_expression_priority = "Enable priority NPC rules",
         npc_expression_priority_hint = "(Keeps expressions active for a few important NPCs with a small performance impact.)",
         npc_expression_view = "Reduce expression work for NPCs outside the view",
+        ubs_native_unavailable = "UBS is missing. Outfit skeletons and visibility are not managed.",
+        old_bonesystem_loaded = "The old BoneSystem is still active. UBS has not taken over.",
+        ubs_provider_check_failed = "Could not check UBS status",
+        skeleton_backend_conflict = "Both BS and UBS are installed. Keep one prerequisite and restart the game.",
+        skeleton_detection_unavailable = "Could not detect the skeleton backend. Check WMP native plugins.",
         sync = "NPC Skeleton Sync",
         sync_auto = "Automatic", sync_pending = "Awaiting confirmation", sync_waiting = "Bridge not ready",
         sync_manual_off = "Manually disabled", sync_disable = "Troubleshooting: disable NPC skeleton sync",
@@ -151,8 +174,12 @@ local common_ids = {"NPC102_00_001", "NPC101_00_004", "NPC102_00_010", "NPC101_0
     "NPC112_01_040", "NPC201_00_035", "NPC202_01_018", "NPC221_01_008"}
 
 local common_aliases = {NPC112_01_040 = "clerk", NPC202_01_018 = "songstress"}
-local compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"},
+local bs_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"},
     {"sks", "sks_optimization_enabled"}, {"bonesystem", "bonesystem_optimization_enabled"}}
+local shared_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"}, {"sks", "sks_optimization_enabled"}}
+local function compatibility_options(main)
+    return main.skeleton and main.skeleton.provider == "bonesystem" and bs_compatibility_options or shared_compatibility_options
+end
 local expression_distances = {0, 5, 10, 15, 20, 30}
 
 local function npc_name(reader, id, t)
@@ -170,9 +197,10 @@ local appearance_saves = { rules_saved=true, rule_settings_saved=true, rules_rem
 function Menu:result(ok, reason, message, effect)
     if ok and reason == "unchanged" then return true, reason end
     if type(message) == "table" then effect, message = message, nil end
-    self.message = ok and (message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
+    self.message = ok and (reason == "source_preparing" and "source_pending" or reason == "reload_queued" and "reload_queued" or message or (reason == "reported" and "reported" or reason == "immediate" and "applied"
         or reason == "next_game_start" and "restart_saved" or "saved")) or "failed"
-    if ok and reason ~= "immediate" and reason ~= "reported" and (not message or appearance_saves[message]) then
+    if ok and reason ~= "reload_queued" and reason ~= "immediate" and reason ~= "reported"
+        and (not message or appearance_saves[message]) then
         local mode = self.active_npc_mode or self.npc_mode
         local scope = effect or appearance_saves[message] and {npc=true, hunter=true}
         if scope and scope.npc then
@@ -198,8 +226,8 @@ function Menu:feedback(imgui, t, inline)
     local color
     if self.error then
         message = message .. " · " .. tostring(self.error)
-    elseif self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
-        or self.message == "mode_current" or self.message == "mode_saved" or self.message == "restart_saved"
+    elseif self.message == "reload_queued" or self.message == "static_saved" or self.message == "dynamic_saved" or self.message == "mode_pending"
+        or self.message == "mode_current" or self.message == "restart_saved"
         or self.message == "npc_saved_static" or self.message == "npc_saved_dynamic" or self.message == "hunter_saved" then
         color = 0xff46a2ff
     end
@@ -258,7 +286,7 @@ function Menu:checkbox(imgui, main, t, section, key, label, description)
     end
 end
 
-local function compact_combo(imgui, label, id, selected, choices)
+local function compact_combo(imgui, label, id, selected, choices, layout)
     local font = imgui.calc_text_size("Ag").y
     local widest = 0
     for _, choice in ipairs(choices) do
@@ -266,15 +294,34 @@ local function compact_combo(imgui, label, id, selected, choices)
     end
     -- Leave room for the combo arrow and frame padding after the longest option.
     local width = math.ceil(widest + font + math.max(font, 20))
-    local available = imgui.get_window_size().x - imgui.get_cursor_pos().x - 16
-    if imgui.calc_text_size(label).x + width + font <= available then
+    local origin = imgui.get_cursor_pos()
+    local available = imgui.get_window_size().x - origin.x - 16
+    if layout then width = math.min(layout.width, available) end
+    local label_width = layout and layout.label_width or imgui.calc_text_size(label).x
+    if label_width + width + font <= available then
         imgui.text(label)
         imgui.same_line()
+        if layout then
+            imgui.set_cursor_pos(Vector2f.new(origin.x + label_width + math.ceil(font / 2), imgui.get_cursor_pos().y))
+        end
     else
         Text.wrap(imgui, label)
     end
     imgui.set_next_item_width(width)
     return imgui.combo(id, selected, choices)
+end
+
+local function settings_layout(imgui, t)
+    local label_width, widest = 0, 0
+    for _, label in ipairs({t.outfit_source,t.wyverian_scope,t.small_foot_pose}) do
+        label_width = math.max(label_width,imgui.calc_text_size(label).x)
+    end
+    for _, choice in ipairs({t.source_avm,t.source_saved,
+        t.scope_off,t.scope_adult,t.scope_all,t.hoof_ankle,t.hoof_toe}) do
+        widest = math.max(widest,imgui.calc_text_size(choice).x)
+    end
+    local font = imgui.calc_text_size("Ag").y
+    return {label_width=label_width,width=math.ceil(widest+font+math.max(font,20))}
 end
 
 function Menu:language(imgui, main, t)
@@ -356,7 +403,7 @@ function Menu:performance(imgui, main, t, language)
     self:expression_settings(imgui, main, t)
     imgui.separator()
     Text.wrap(imgui, t.compatibility_group)
-    for _, spec in ipairs(compatibility_options) do
+    for _, spec in ipairs(compatibility_options(main)) do
         local name, key = spec[1], spec[2]
         local open = imgui.tree_node(t[name] .. "##WMPCompatibility_" .. name)
         if open then
@@ -583,10 +630,10 @@ function Menu:fixed(imgui, main, t, language)
     imgui.tree_pop()
 end
 
-function Menu:npc_pose_settings(imgui, main, t)
+function Menu:npc_pose_settings(imgui, main, t, layout)
     local settings = App.settings_view(main).npc
     local changed, choice = compact_combo(imgui, t.small_foot_pose, "##WMPFootPose",
-        settings.small_foot_pose == "toe" and 2 or 1, {t.hoof_ankle, t.hoof_toe})
+        settings.small_foot_pose == "toe" and 2 or 1, {t.hoof_ankle, t.hoof_toe}, layout)
     if changed then self:result(main:configure("npc", {small_foot_pose = choice == 2 and "toe" or "ankle"})) end
     Text.wrap(imgui, t.small_foot_pose_hint, nil, true)
 end
@@ -599,7 +646,32 @@ local function header_field(imgui, label)
     imgui.text(label)
 end
 
+local function backend_status(main, t)
+    local skeleton = main.skeleton
+    local issue = skeleton and skeleton.dependency_issue and skeleton:dependency_issue()
+    return issue and (t[issue] or t.ubs_provider_check_failed)
+end
+
+local function live_status(main)
+    local report = main.live_reload and main.live_reload:report()
+    if not report then return nil,0 end
+    local counts = {queued=0,accepted=0,finishing=0,applied=0,failed=0,deferred=0,not_loaded=0}
+    local current, overrides = false,0
+    for _, row in pairs(report.instances or {}) do
+        if row.revision == report.revision then
+            local status = row.status == "scene_changed" and "deferred" or row.status
+            if counts[status] ~= nil then counts[status],current=counts[status]+1,true end
+        end
+    end
+    for _ in pairs(report.static_overrides or {}) do overrides=overrides+1 end
+    return current and counts or nil,overrides
+end
+
 function Menu:header(imgui, main, t)
+    if self.message == "source_pending" and main.outfit_sources then
+        if main.outfit_sources.status == "ready" then self.message = "source_ready"
+        elseif main.outfit_sources.status == "failed" then self.message = "source_failed" end
+    end
     self:checkbox(imgui, main, t, "general", "enabled", "master")
     header_field(imgui, t.version:format(main.VERSION or ""))
     header_field(imgui, t.author)
@@ -607,22 +679,31 @@ function Menu:header(imgui, main, t)
     -- The header needs only the current stage and reason, even with hundreds of leased files.
     local assembly = static and main.assembly or nil
     self.assembly_status = assembly
+    local live, overrides = live_status(main)
     local status = t.ready
     if not App.settings_view(main).general.enabled then status = t.paused
     elseif main.last_error then status = t.failed
-    elseif assembly and (assembly.fallback_instances or 0) > 0 then status = t.static_compensation
+    elseif backend_status(main, t) then status = backend_status(main, t)
+    elseif static and overrides > 0 then status = t.static_live
     elseif assembly and assembly.stage == "frozen" and assembly.reason == "all_targets_retain_original" then
         status = t.static_original
-    elseif assembly and assembly.stage ~= "active" and assembly.stage ~= "published" then
+    elseif assembly and assembly.reason ~= "encounter_runtime"
+        and assembly.stage ~= "active" and assembly.stage ~= "published" then
         local waiting = assembly.stage == "selected" or assembly.stage == "deferred"
             or assembly.stage == "frozen" and not assembly.reason
         status = waiting and t.static_waiting or t.static_inactive
     end
     header_field(imgui, status)
     self:feedback(imgui, t, true)
+    if static and overrides > 0 then Text.wrap(imgui,t.static_live_count:format(overrides)) end
+    if live then
+        Text.wrap(imgui,t.reload_counts:format(live.queued,live.accepted,live.finishing,live.applied,live.failed,live.deferred,live.not_loaded))
+    end
     if assembly and assembly.saved_outfits_deferred then
         local message = t[assembly.reason]
-        if assembly.reason == "saved_outfits_restart_required" then
+        if main.outfit_sources then
+            Text.wrap(imgui, main.outfit_sources.applied and t.source_live or t.source_waiting, nil, true)
+        elseif assembly.reason == "saved_outfits_restart_required" then
             Text.wrap(imgui, message, 0xff46a2ff, true, nil, "##WMPSavedOutfitsRestart")
         else
             Text.wrap(imgui, message, nil, true)
@@ -648,15 +729,23 @@ function Menu:diagnostics(imgui, main, t, language)
         if assembly.stage == "published" then
             Text.wrap(imgui, t.static_counts:format(assembly.count or 0, assembly.verified_instances or 0))
         end
-        if (assembly.fallback_instances or 0) > 0 then
-            Text.wrap(imgui, t.static_compensation_counts:format(assembly.fallback_instances))
+        if (assembly.rebound_instances or 0) > 0 then
+            Text.wrap(imgui, t.static_rebound_counts:format(assembly.rebound_instances))
         end
     end
     local value = App.settings_view(main)
+    local mode_changed, runtime_only = imgui.checkbox(t.force_runtime .. "##WMPForceRuntimeAssembly",
+        value.npc.replacement_mode == "dynamic")
+    if mode_changed then
+        local requested = runtime_only and "dynamic" or "static"
+        local ok, why = main:configure("npc", {replacement_mode = requested})
+        if ok then self.npc_mode = requested end
+        self:result(ok, why, requested == self.active_npc_mode and "mode_current" or "mode_pending")
+    end
     local ready = main.skeleton and main.skeleton.ready == true
     local syncing = value.skeleton.enabled ~= false
     local pending = main.skeleton_configuration and main.skeleton_configuration.pending
-    imgui.text(t.sync .. ": " .. (not ready and t.sync_waiting or pending and t.sync_pending
+    imgui.text(t.sync .. ": " .. (backend_status(main, t) or not ready and t.sync_waiting or pending and t.sync_pending
         or not value.general.enabled and t.paused or syncing and t.sync_auto or t.sync_manual_off))
     local changed, disabled = imgui.checkbox(t.sync_disable .. "##WMPSkeletonOverride", not syncing)
     if changed then self:set_skeleton_enabled(main, not disabled) end
@@ -679,7 +768,7 @@ function Menu:diagnostics(imgui, main, t, language)
         imgui.table_setup_column(t.status,16|32)
         imgui.table_setup_column(t.requested,16|32)
         imgui.table_headers_row()
-        for _, spec in ipairs(compatibility_options) do
+        for _, spec in ipairs(compatibility_options(main)) do
             local name, key = spec[1], spec[2]
             imgui.table_next_row(0,0)
             imgui.table_set_column_index(0)
@@ -758,48 +847,39 @@ function Menu:settings(imgui, main, t, language)
         self.diagnostics_open = false
         return
     end
-    local chosen = App.settings_view(main).outfit_source
+    local layout = settings_layout(imgui,t)
+    local chosen = main.outfit_sources and main.outfit_sources:requested() or App.settings_view(main).outfit_source
     if main.store.outfit_source then
         local changed, choice = compact_combo(imgui, t.outfit_source, "##WMPOutfitSource",
-            chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved})
+            chosen == "saved" and 2 or 1, {t.source_avm, t.source_saved}, layout)
         if changed then self:result(main:set_outfit_source(choice == 2 and "saved" or "avm")) end
         local _, _, index = App.catalog_view(main)
-        if App.settings_view(main).outfit_source ~= main.store.outfit_source then
+        local source = main.outfit_sources and main.outfit_sources:report()
+        Text.wrap(imgui, t.source_hint, nil, true)
+        if source and source.status == "failed" then
+            Text.wrap(imgui, t.source_failed, nil, true)
+        elseif source and source.pending then
             Text.wrap(imgui, t.source_pending, nil, true)
         elseif chosen == "saved" and index and index.pending
             and not (main.assembly and main.assembly.saved_outfits_deferred) then
             Text.wrap(imgui, t.source_waiting, nil, true)
         end
     end
-    local npc_settings = App.settings_view(main).npc
-    local changed_mode, selected_mode = compact_combo(imgui, t.npc_mode, "##WMPNpcMode",
-        npc_settings.replacement_mode == "dynamic" and 2 or 1, {t.static_mode, t.dynamic_mode})
-    if changed_mode then
-        local selected = selected_mode == 2 and "dynamic" or "static"
-        local ok, why = main:configure("npc", {replacement_mode = selected})
-        if ok then self.npc_mode = selected end
-        -- The saved choice may cancel a prior switch before the next game launch.
-        local message = "mode_saved"
-        if self.active_npc_mode then
-            message = selected == self.active_npc_mode and "mode_current" or "mode_pending"
-        end
-        self:result(ok, why, message)
-    end
-    Text.wrap(imgui, t.npc_mode_hint, nil, true)
     if self.replacement then
-        self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end)
+        self.replacement:draw_behavior(imgui,main,language,function(...) return self:result(...) end,
+            function(label,id,selected,choices) return compact_combo(imgui,label,id,selected,choices,layout) end)
     end
     local npc = App.settings_view(main).npc
     local mode = not npc.wyverian_enabled and 1 or npc.small_wyverian_enabled and 3 or 2
     local changed, choice = compact_combo(imgui, t.wyverian_scope, "##WMPWyverianScope", mode,
-        {t.scope_off, t.scope_adult, t.scope_all})
+        {t.scope_off, t.scope_adult, t.scope_all}, layout)
     if changed then
         local settings = {wyverian_enabled=choice ~= 1}
         if choice ~= 1 then settings.small_wyverian_enabled = choice == 3 end
         self:result(main:configure("npc", settings))
     end
     npc = App.settings_view(main).npc
-    if npc.wyverian_enabled and npc.small_wyverian_enabled then self:npc_pose_settings(imgui,main,t) end
+    if npc.wyverian_enabled and npc.small_wyverian_enabled then self:npc_pose_settings(imgui,main,t,layout) end
 
     reset_category(self,imgui,main,t,"behavior")
     self:diagnostics(imgui, main, t, language)

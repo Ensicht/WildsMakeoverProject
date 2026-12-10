@@ -82,6 +82,7 @@ function Assembly.open(env, store, saved_outfits)
         ext.rules, ext.rows = ext.rules or {}, ext.rows or {}
         ext.index = External.index(ext.rules)
         self.index = External.compile(self.settings.replacement, ext)
+        self.frozen_settings, self.frozen_index = self.settings, self.index
         self.admission = {npc=self.settings.npc, general=self.settings.general, disabled=self.index.npc.disabled}
         if state.plan then
             step = "decode_frozen_plan"
@@ -223,8 +224,7 @@ local function sealed_publication(self, bytes, coverage, materials)
         and type(published.states) == "table" and type(published.published) == "number",
         "native_publication_plan_changed")
     local pending, verified, count, faces_pending = {}, {}, 0, 0
-    local choices, fallback = {}, {}
-    for _, row in ipairs(self.plan.states) do choices[resource_key(row.asset)] = row end
+    local setup_inputs = {}
     local face_states, face_index, staged, binding_rejections = {}, {}, {}, {}
     for _, row in ipairs(self.face_states or {}) do staged[resource_key(row.asset)] = row end
     for key, row in pairs(materials) do pending[key] = row end
@@ -262,13 +262,15 @@ local function sealed_publication(self, bytes, coverage, materials)
                 for _, id in ipairs(self.plan.face_sources or {}) do
                     if id == record.face_source then selected = true; break end
                 end
-                local proof = face_state and record.face_publication == "private_verified_before_redirect"
+                local proof = face_state and (record.face_publication == "private_verified_before_redirect"
+                        or record.face_publication == "private_verified_for_setup" and record.public_entrance_closed)
                     or not face_state and record.before_first_lookup == true
                 assert(selected and proof
                     and resource_key(record.private_face) == resource_key(row.private_face)
                     and type(record.face_sha256) == "string" and #record.face_sha256 == 64
                     and record.face_sha256:match("^[0-9a-f]+$"), "publication_face_changed")
                 row.face = resource_key(row.private_face)
+                row.face_source = record.face_source
                 local typename = record.face_selected_appearance_type or record.face_selected_stock_type
                 if typename or row.independent_full_stock_donor or row.shared_full_stock_donor
                     or row.retained_native_age and row.retained_native_age.selected_face then
@@ -302,6 +304,21 @@ local function sealed_publication(self, bytes, coverage, materials)
                     faces_pending = faces_pending + 1
                     if instance_key ~= key then face_index[key], face_index[instance_key] = nil, face_state end
                 end
+                if record.setup_visual then
+                    local setup_key = resource_key(record.setup_visual)
+                    local alias = row.equipment:gsub("_equip%.user$", "_input.user")
+                    assert(setup_key and (setup_key == instance_key and row.relay_fixed_id
+                        or setup_key == alias and alias ~= row.equipment)
+                        and (not verified[setup_key] or verified[setup_key] == row), "private_setup_visual_changed")
+                    row.setup_visual = setup_key
+                    row.setup_source = resource_key(row.source_visual or row.asset)
+                    row.setup_warmup = record.public_entrance_closed ~= nil or record.route == "owned_shared_catalog_relay"
+                    setup_inputs[row.npc .. ":" .. row.setup_source] = row
+                    verified[setup_key], face_index[setup_key] = row, face_state
+                    if record.public_entrance_closed and instance_key ~= setup_key then
+                        verified[instance_key] = nil
+                    end
+                end
             else
                 -- Native files are already leased. Keep their journal for cleanup
                 -- and reject only the registration whose actor path did not match.
@@ -316,19 +333,6 @@ local function sealed_publication(self, bytes, coverage, materials)
                 face_state.status, face_state.reason = "blocked", record.reason
                 face_state.preparation_reason = staged[key] and staged[key].reason
             end
-        end
-        -- Only a frozen, materialized choice can compensate for a late lookup.
-        -- Conflicts and unsupported material stay blocked by the native publisher.
-        local choice = choices[key]
-        local late = record.reason and record.reason:find("lookup_already_observed", 1, true)
-        if (record.status == "leased" or late) and choice and choice.outfit
-            and not choice.material_source and not row.legacy_native_route and not row.small_wyverian then
-            local profile = {body_id=row.body_id, gender=choice.gender, parts={}}
-            for i, name in ipairs(Armor.parts) do
-                profile.parts[name] = {id=choice.slots[i][1], sub_id=choice.slots[i][2]}
-            end
-            fallback[row.npc .. ":" .. resource_key(choice.source_visual or choice.asset)] = {
-                choice=choice, profile=profile, reason=record.reason or "static_input_not_adopted"}
         end
     end
     assert(published.published == count + #binding_rejections and not next(pending) and
@@ -346,33 +350,92 @@ local function sealed_publication(self, bytes, coverage, materials)
     self.reason = self.binding_rejections and "partial_instance_binding" or
         (published.published == 0 and (published.reason or "no_files_leased") or nil)
     self.accepted, self.count, self.prepared = verified, count-faces_pending, true
-    self.fallback_states = fallback
+    self.setup_inputs = setup_inputs
     if #face_states > 0 then self.face_states, self.face_index = face_states, face_index end
 end
 
--- A native setup input can still point at the original USER after files were
--- leased. Reuse that input's frozen state, without consulting current menu rules.
-function Assembly:fallback(driver, info, origin)
-    if self.mode ~= "static" or not self.prepared or not info.input_event
-        or (self.stage ~= "published" and self.stage ~= "frozen") then return nil end
-    local uri = origin and origin.info.source_uri or info.source_uri
-    local key = resource_key(uri)
-    local state = key and self.fallback_states and self.fallback_states[info.npc_id .. ":" .. key]
-    if not state or not driver.native:valid(info) then return nil end
-    local choice = state.choice
-    local customized = choice.hunter_face_required or choice.female_face_pool
-    if customized and not state.face then
-        local faces, reason = self.face_service.prepare_faces(self)
-        local receipt
-        if faces then receipt, reason = faces:freeze(info.npc_id, not choice.hunter_face_required) end
-        if not receipt then return nil, reason or "static_fallback_face_unavailable" end
-        state.face = {receipt=receipt, customize=true}
+-- USER deserialization can finish after create_userdata_global returns. Poll
+-- the same engine object so the setup callback can use its whole native graph.
+function Assembly:setup_input(row)
+    local input = row.setup_root
+    if not input then
+        local create = self.sdk and self.sdk.create_userdata_global
+        if not create then return nil, "static_userdata_loader_unavailable" end
+        input = create("app.user_data.NpcVisualSetting", row.setup_visual)
+        row.setup_root = input
     end
-    return state
+    local equip = input and input:get_field("_HunterEquipData")
+    local armor = equip and equip:get_field("_ArmorData")
+    local face = row.face and input and input:get_field("_CharacterEditAppearance")
+    if not input or not input:get_field("_ModelData") or not armor or not armor:get_field("_ArmorParts")
+        or row.face and (not face or not face:get_field("_Appearance")) then
+        return nil, "static_userdata_pending"
+    end
+    return input
 end
 
-function Assembly:fallback_verified()
-    self.fallback_instances = (self.fallback_instances or 0) + 1
+function Assembly:warm_setup_inputs()
+    for _, row in pairs(self.setup_inputs or {}) do
+        if row.setup_warmup then
+            pcall(self.setup_input, self, row)
+        end
+    end
+end
+
+-- Menu overrides use original data from a distinct resource path. The frozen
+-- publication and its already-held inputs remain immutable.
+function Assembly:live_source(asset)
+    if not self.api or type(self.api.baseline) ~= "function" then return nil, "baseline_api_unavailable" end
+    local key = resource_key(asset)
+    if not key then return nil, "baseline_unknown_asset" end
+    local row = self.accepted[key]
+    if row and key == row.setup_visual then key = row.setup_source end
+    local path, original = self.api.baseline("natives/STM/" .. key .. ".3")
+    if not path then return nil, original end
+    self.live_sources = self.live_sources or {}
+    local source = self.live_sources[path]
+    if not source then
+        source = self.sdk.create_userdata("app.user_data.NpcVisualSetting", path)
+        if not source then return nil, "baseline_pending" end
+        source:add_ref()
+        self.live_sources[path] = source
+    end
+    if not source:get_field("_ModelData") or (source:get_field("_Gender") ~= 0 and source:get_field("_Gender") ~= 1) then
+        return nil, "baseline_pending"
+    end
+    return source, original
+end
+
+function Assembly:retained_original(id, uri)
+    local key = resource_key(uri)
+    if not key then return false end
+    for _, row in ipairs(self.plan and self.plan.states or {}) do
+        if row.npc == id and not row.outfit
+            and (resource_key(row.asset) == key or resource_key(row.source_visual) == key) then return true end
+    end
+    return false
+end
+
+function Assembly:encounter_input(id, uri)
+    local key = resource_key(uri)
+    return key and self.encounter_inputs and self.encounter_inputs[id .. ":" .. key] == true
+end
+
+function Assembly:live_profile(id, uri)
+    local key = resource_key(uri)
+    for _, row in ipairs(self.plan and self.plan.states or {}) do
+        if row.npc == id and (resource_key(row.asset) == key or resource_key(row.source_visual) == key) then
+            if not row.outfit then return nil, "random_disabled" end
+            local body = row.slots[2]
+            local profile = {gender=row.gender, resources_validated=true, parts={},
+                body_id=string.format("ch0%d_%03d_%03d2", row.gender+2, body[1], body[2])}
+            for i, name in ipairs(Armor.parts) do
+                profile.parts[name] = {id=row.slots[i][1], sub_id=row.slots[i][2]}
+            end
+            return profile, "static_live_face"
+        end
+    end
+    return nil, "static_state_unavailable"
 end
 
 local function private_face_path(row)
@@ -550,6 +613,14 @@ function Assembly:prepare(resolve_catalog, inventory, compatibility, publisher, 
         local coverage = assert(self.json.load_string(bytes), "invalid_materialization_report")
         local bindings, counts = verified_rows(self.plan, coverage)
         self.coverage = counts
+        -- Only a planned encounter draw can enter the live selector here.
+        -- A refused static publication keeps its original input.
+        for _, row in ipairs(self.plan.states) do
+            if row.reason == "encounter_random" and not row.outfit then
+                self.encounter_inputs = self.encounter_inputs or {}
+                self.encounter_inputs[row.npc .. ":" .. resource_key(row.source_visual or row.asset)] = true
+            end
+        end
         step = "restore_publication"
         local snapshot = self.api.peek()
         self.native_materialization_us = snapshot.materialization_us
@@ -569,7 +640,8 @@ function Assembly:prepare(resolve_catalog, inventory, compatibility, publisher, 
         self.face_states = #diagnostics > 0 and diagnostics or nil
         if counts.materialized == 0 then
             self.prepared = true
-            self.reason = counts.unsupported > 0 and "unsupported_target_states" or "all_targets_retain_original"
+            self.reason = counts.unsupported > 0 and "unsupported_target_states"
+                or self.encounter_inputs and "encounter_runtime" or "all_targets_retain_original"
             return
         end
         -- Generating bytes is insufficient to register a live instance. Only
@@ -653,14 +725,16 @@ local function registered_actor(info, row, reader, fixed_id)
     end
     local witness = resource_key(info.state_actor_uri)
     local expected = resource_key(row.instance_visual or row.asset)
-    if not witness or resource_key(info.source_uri) ~= expected
-        or (witness ~= expected and witness ~= resource_key(row.asset)) then return false end
+    local source = resource_key(info.source_uri)
+    if not witness or not source or (source ~= expected and source ~= row.setup_source and source ~= row.setup_visual)
+        or (witness ~= expected and witness ~= resource_key(row.asset)
+            and witness ~= row.setup_source and witness ~= row.setup_visual) then return false end
     local actor = witness:match("^gamedesign/npc/character/wmpstatic/private/([^/]+)/")
         or witness:match("^gamedesign/npc/character/[^/]+/([^/]+)/data/")
     return actor == row.npc:lower()
 end
 
-local function verify_process_face(assembly, row, input, native, info)
+local function verify_process_face(assembly, row, input, native, info, visual)
     if info.route ~= "setup" and info.route ~= "recreate"
         and info.route ~= "creator" and info.route ~= "event" then
         return nil, "native_face_setup_unverified"
@@ -668,7 +742,7 @@ local function verify_process_face(assembly, row, input, native, info)
     if not registered_actor(info, row, native.reader, row.face_fixed_id) then
         return nil, "native_face_receiver_unverified"
     end
-    if resource_key(input:call("get_URI")) ~= resource_key(row.instance_visual or row.asset)
+    if resource_key(input:call("get_URI")) ~= resource_key(visual)
         or input:get_field("_Gender") ~= row.gender or input:get_field("_ParamPackOwCategory") ~= row.native_core then
         return nil, "native_face_visual_readback_mismatch"
     end
@@ -731,7 +805,7 @@ local function verify_process_face(assembly, row, input, native, info)
             return nil, "native_equipment_slot_readback_mismatch"
         end
     end
-    local phase = assembly.face_index and assembly.face_index[resource_key(row.instance_visual or row.asset)]
+    local phase = assembly.face_index and assembly.face_index[resource_key(visual)]
     local service = assembly.face_service
     if phase and service and type(service.verify_instance_identity) == "function" then
         local accepted, reason, matched = service.verify_instance_identity(assembly, row, phase, appearance, native.sdk)
@@ -745,16 +819,9 @@ local function verify_process_face(assembly, row, input, native, info)
     return true
 end
 
--- The engine has consumed the native static input. Verify its equipment once
--- per instance before handing it to the same skeleton and visibility consumers.
-function Assembly:observe(driver, info)
-    if (self.stage ~= "active" and self.stage ~= "published") or not info.input_event then return nil end
-    local key = resource_key(info.source_uri)
-    local row = self.accepted[key]
+-- The same readback qualifies a resource delivered by a relay or by setup.
+local function observe_input(self, driver, info, row, input, key)
     local old = driver.entries[info.key]
-    if not row and not old then return nil end
-    if not driver.native:valid(info) then return nil end
-    if not row or row.npc ~= info.npc_id then return retire_after_setup(driver, info, old) end
     local function reject(reason)
         self.readback = self.readback or {}
         self.readback[key] = reason
@@ -762,8 +829,10 @@ function Assembly:observe(driver, info)
         if state then state.last_instance_reason = reason end
         return retire_after_setup(driver, info, old)
     end
-    local root = driver.api.identity(info.source)
-    local expected_visual = row.instance_visual or row.asset
+    local root = driver.api.identity(input)
+    local expected_visual = key == row.setup_visual and row.setup_visual or row.instance_visual or row.asset
+    local rebound = not driver.native:same(info.source, input)
+    if rebound and resource_key(input:call("get_URI")) ~= key then return reject("private_setup_uri_mismatch") end
     local body_id = row.body_id or row.outfit
     if row.relay_fixed_id then
         local reader = driver.native.reader
@@ -776,12 +845,12 @@ function Assembly:observe(driver, info)
         and old.info.actor_key == info.actor_key and old.outfit == body_id and old.visual_asset == expected_visual
     local entry = old
     if row.face_generation then
-        local ok, validated, reason = pcall(verify_process_face, self, row, info.source, driver.native, info)
+        local ok, validated, reason = pcall(verify_process_face, self, row, input, driver.native, info, expected_visual)
         if not ok or not validated then return reject(ok and reason or "native_face_readback_failed") end
     end
     if row.legacy_native_route then
         local ok, retained = pcall(function()
-            local source, reader = info.source, driver.native.reader
+            local source, reader = input, driver.native.reader
             local model = source:get_field("_ModelData")
             local face = model and model:get_field("_FaceInfo")
             local prefab = face and face:get_field("_Prefab")
@@ -794,7 +863,7 @@ function Assembly:observe(driver, info)
     end
     if not reused and row.face_route == "preserve_native_opposite_core" then
         local ok, retained = pcall(function()
-            local source, reader = info.source, driver.native.reader
+            local source, reader = input, driver.native.reader
             local model = source:get_field("_ModelData")
             local face = model and model:get_field("_FaceInfo")
             local prefab = face and face:get_field("_Prefab")
@@ -824,7 +893,7 @@ function Assembly:observe(driver, info)
     end
     if not reused and row.body_assembly == "retained_author_helper" then
         local ok, matched = pcall(function()
-            local source, reader = info.source, driver.native.reader
+            local source, reader = input, driver.native.reader
             local model = source:get_field("_ModelData")
             local body = model and model:get_field("_ModelInfo")
             local prefab = body and body:get_field("_Prefab")
@@ -840,12 +909,12 @@ function Assembly:observe(driver, info)
     end
     if not reused then
         if not old and driver.count + #driver.cleanup >= driver.max_entries then return nil end
-        if info.source:get_field("_Gender") ~= row.gender then return reject("native_gender_readback_mismatch") end
+        if input:get_field("_Gender") ~= row.gender then return reject("native_gender_readback_mismatch") end
         if row.face and not row.face_generation then
-            local face = info.source:get_field("_CharacterEditAppearance")
+            local face = input:get_field("_CharacterEditAppearance")
             if not face or resource_key(face:call("get_URI")) ~= row.face then return reject("native_face_readback_mismatch") end
         end
-        local equip = info.source:get_field("_HunterEquipData")
+        local equip = input:get_field("_HunterEquipData")
         if not equip or resource_key(equip:call("get_URI")) ~= row.equipment
             or equip:get_field("_IsUnique") ~= (row.expected_unique == true) then
             return reject("native_equipment_readback_mismatch")
@@ -885,20 +954,44 @@ function Assembly:observe(driver, info)
                 return reject("author_native_armament_readback_mismatch")
             end
         end
-        entry = {key=info.key, life_key=info.life_key, info=info, replacement=info.source,
-            source=info.source, root_key=root, outfit=body_id, visual_asset=expected_visual,
+        entry = {key=info.key, life_key=info.life_key, info=info, replacement=input,
+            source=input, root_key=root, outfit=body_id, visual_asset=expected_visual,
             outfit_rule=row.outfit ~= body_id and row.outfit or nil,
-            reason="static_native", static_input=true, face_generation=row.face_generation,
+            reason=rebound and "static_prepared_input" or "static_native", static_input=true,
+            static_rebound=rebound or nil, face_generation=row.face_generation, face_template=row.face_source,
             size_plan=row.runtime_size, core_category=row.runtime_size and row.native_core, retained_native_age=row.retained_native_age,
             small_wyverian=row.small_wyverian}
         if driver.outfit_policy then
             entry.hide_native_face, entry.hide_native_hair = driver.outfit_policy:visibility(body_id)
         end
-        assert(driver.api.retain(info.source) == true, "static_source_retain_failed")
+        assert(driver.api.retain(input) == true, "static_source_retain_failed")
         entry.source_held = true
     end
-    return {info=info, replacement=info.source, entry=entry, previous=old, reused=reused,
-        passthrough=true, acknowledges_rule=false, generation=driver.generation}
+    return {info=info, replacement=input, entry=entry, previous=old, reused=reused,
+        passthrough=not rebound, rebound=rebound, acknowledges_rule=false, generation=driver.generation}
+end
+
+function Assembly:observe(driver, info)
+    if (self.stage ~= "active" and self.stage ~= "published") or not info.input_event then return nil end
+    local key = resource_key(info.source_uri)
+    local row = self.accepted[key]
+    local setup = key and self.setup_inputs and self.setup_inputs[info.npc_id .. ":" .. key]
+    local old = driver.entries[info.key]
+    if not row and not setup and not old then return nil end
+    if not driver.native:valid(info) then return nil end
+    local observed
+    if row and row.npc == info.npc_id then
+        observed = observe_input(self, driver, info, row, info.source, key)
+        if observed and observed.entry then return observed end
+    end
+    if setup then
+        local input, reason = self:setup_input(setup)
+        if input then return observe_input(self, driver, info, setup, input, setup.setup_visual) end
+        self.readback = self.readback or {}
+        self.readback[setup.setup_visual] = reason
+        return observed or retire_after_setup(driver, info, old), reason
+    end
+    return observed or retire_after_setup(driver, info, old)
 end
 
 function Assembly:face_received(entry, info, driver)
@@ -911,7 +1004,7 @@ function Assembly:face_received(entry, info, driver)
         return false
     end
     local ok, result, reason, matched = pcall(function()
-        return verify_process_face(self, row, info.owner:get_field("_VisualSetting"), driver.native, info)
+        return verify_process_face(self, row, info.owner:get_field("_VisualSetting"), driver.native, info, entry.visual_asset)
     end)
     if not ok or not result then
         state.last_instance_reason = ok and reason or "native_face_readback_failed"
@@ -1060,6 +1153,7 @@ function Assembly:instance_verified(entry)
             state.instances = (state.instances or 0) + 1
         end
         self.verified_instances = (self.verified_instances or 0) + 1
+        if entry.static_rebound then self.rebound_instances = (self.rebound_instances or 0) + 1 end
     end
 end
 
@@ -1075,7 +1169,7 @@ function Assembly:report(include_files)
         native_bindings=self.count, face_states=self.face_states, publication=publication,
         author_states=self.author_states, binding_rejections=self.binding_rejections,
         verified_instances=self.verified_instances or 0, readback=self.readback, failure_stage=self.failure_stage,
-        dynamic_compensation_instances=self.fallback_instances or 0,
+        rebound_instances=self.rebound_instances or 0,
         early_catalog=self.early_catalog, materialization_us=self.native_materialization_us,
         retained_reasons=self.plan and self.plan.retained_reasons}
 end

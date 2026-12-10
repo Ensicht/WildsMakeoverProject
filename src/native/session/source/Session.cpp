@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_set>
+#include "GlobalFrameScope.hpp"
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
 #include "AlmaTemplates.generated.hpp"
 #include "EmbeddedAlma.generated.hpp"
@@ -29,6 +30,7 @@
 #include "PublicationStartup.hpp"
 #include "OfficialPakInventory.generated.hpp"
 #include "PackedFootGeometry.hpp"
+#include "BaselineResources.hpp"
 #include "EarlyArmorCatalog.hpp"
 #include "SharedCatalogRelays.generated.hpp"
 #include "SettlementPrefabs.generated.hpp"
@@ -103,6 +105,7 @@ struct Session {
     std::array<std::unique_ptr<const LegacyStage>, global_templates.size()> staged_legacy;
     std::array<std::unique_ptr<const author_graph::Material>, global_templates.size()> staged_authors;
     std::unique_ptr<publication::ProcessResourcePublisher> publisher;
+    baseline::Resources baselines;
     std::string publication;
     const char* publication_failure = nullptr;
     std::string startup_timing;
@@ -112,6 +115,7 @@ struct Session {
 };
 Session session;
 const REFrameworkPluginFunctions* ref = nullptr;
+const REFrameworkSDKData* sdk = nullptr;
 constexpr size_t max_plan_bytes = 8 * 1024 * 1024;
 constexpr const char* stages[] = {"empty", "selected", "frozen", "active", "failed"
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
@@ -1348,6 +1352,11 @@ struct CompositeRelaySelection {
     uint8_t bit{};
 };
 
+bool supports_prepared_setup(size_t index) {
+    const auto& materials = *session.materials;
+    return !materials.legacy[index] && !materials.authors[index] && !materials.small[index];
+}
+
 const composite_relay::Variant* composite_variant(const composite_relay::Cohort& route, unsigned mask) {
     if (!mask || mask > route.variants.size() || route.variants[mask - 1].mask != mask) return nullptr;
     return &route.variants[mask - 1];
@@ -1356,7 +1365,8 @@ const composite_relay::Variant* composite_variant(const composite_relay::Cohort&
 std::vector<CompositeRelaySelection> composite_relay_picks(
         const publication::StartupAccess& startup, bool initial,
         std::span<const face_material::Generated* const> selected_faces,
-        std::vector<const char*>& withheld, publication::StoredRangeCache& stock) {
+        std::vector<const char*>& withheld, std::vector<const char*>& closed_entrances,
+        std::vector<std::vector<std::string_view>>& setup_dependencies, publication::StoredRangeCache& stock) {
     using publication::normalized_path;
     std::vector<CompositeRelaySelection> picks(global_templates.size());
     for (const auto& route : composite_relay::routes) {
@@ -1392,10 +1402,7 @@ std::vector<CompositeRelaySelection> composite_relay_picks(
                 continue;
             }
             if (preserve && (!preserve->keep_native_head || preserve->fixed_id != route.fixed_id)) continue;
-            if (!initial) withheld[i] = "composite_parent_relay_initial_preparation_closed";
-            else if (common_lookup || (state.partner && partner_lookup) || observed(state.asset) || observed(state.visual))
-                withheld[i] = "composite_parent_relay_lookup_already_observed";
-            else if (entry->npc != route.npc || entry->original_visual_digest != state.stock_visual ||
+            if (entry->npc != route.npc || entry->original_visual_digest != state.stock_visual ||
                      entry->private_equipment != state.equipment || !entry->source_visual.empty() ||
                      !entry->parents.empty() || (session.materials->authors[i] &&
                          session.materials->authors[i]->fixed_id != route.fixed_id))
@@ -1408,7 +1415,17 @@ std::vector<CompositeRelaySelection> composite_relay_picks(
                     stock_verified = stock.verify(route.stock, paths);
                 }
                 if (!*stock_verified) withheld[i] = "composite_parent_relay_stock_unverified";
-                else picks[i] = {&route, &state, static_cast<uint8_t>(1u << n)};
+                else if (!initial || common_lookup || (state.partner && partner_lookup) ||
+                         observed(state.asset) || observed(state.visual)) {
+                    const auto* reason = initial ? "composite_parent_relay_lookup_already_observed" :
+                        "composite_parent_relay_initial_preparation_closed";
+                    if (!supports_prepared_setup(i)) withheld[i] = reason;
+                    else {
+                        closed_entrances[i] = reason;
+                        for (const auto path : route.stock_paths)
+                            if (path != state.asset) setup_dependencies[i].push_back(path);
+                    }
+                } else picks[i] = {&route, &state, static_cast<uint8_t>(1u << n)};
             }
         }
     }
@@ -1539,8 +1556,10 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
     std::vector<std::vector<std::string_view>> author_source_paths(global_templates.size());
     std::vector<std::vector<std::string_view>> author_dependencies(global_templates.size());
     std::vector<std::vector<std::string_view>> size_relay_dependencies(global_templates.size());
+    std::vector<std::vector<std::string_view>> setup_dependencies(global_templates.size());
     std::vector<size_t> registry_to_request(global_templates.size(), std::string_view::npos);
     std::vector<const char*> withheld(global_templates.size());
+    std::vector<const char*> closed_entrances(global_templates.size());
     requests.reserve(session.materials->count);
     std::optional<bool> legacy_native_inputs;
     std::map<Digest, std::optional<face_material::PublishedFace>> prepared_faces;
@@ -1562,7 +1581,8 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
         }
         selected_faces[i] = &*candidate;
     }
-    const auto composite = composite_relay_picks(startup, initial_preparation, selected_faces, withheld, stock);
+    const auto composite = composite_relay_picks(startup, initial_preparation, selected_faces, withheld,
+        closed_entrances, setup_dependencies, stock);
     author_graph::DependencyCache author_sources;
     const auto& author_reads = author_sources.reads;
     for (size_t i = 0; i < global_templates.size(); ++i) {
@@ -1573,14 +1593,23 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
         const auto* preserve = session.materials->preserved[i];
         const auto* author = session.materials->authors[i];
         const auto& group = composite[i];
+        const bool setup_input = supports_prepared_setup(i);
+        const auto close_entrance = [&](const char* reason) {
+            if (setup_input) {
+                if (!closed_entrances[i]) closed_entrances[i] = reason;
+                return false;
+            }
+            withheld[i] = reason;
+            return true;
+        };
         const auto* catalog = shared_catalog::find(item.asset);
         if (catalog) {
             catalog_relays[i] = catalog;
             if (!initial_preparation || std::any_of(catalog->lookups.begin(), catalog->lookups.end(), [&](const auto key) {
                     return startup.observed.contains(normalized_path(key));
                 })) {
-                withheld[i] = initial_preparation ? "shared_catalog_lookup_already_observed" : "shared_catalog_initial_preparation_closed";
-                continue;
+                if (close_entrance(initial_preparation ? "shared_catalog_lookup_already_observed" :
+                        "shared_catalog_initial_preparation_closed")) continue;
             }
             const auto* authored_face = (face || preserve) ? find_shared_actor_face(item) : nullptr;
             // A hunter-head variant is generated from the same sealed actor
@@ -1600,7 +1629,7 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
                 continue;
             }
         }
-        const auto* route = group.route ? nullptr : relay_for(item.asset);
+        const auto* route = (group.route || closed_entrances[i]) ? nullptr : relay_for(item.asset);
         if (face && route && (route->variant >= 0 || !item.source_visual.empty())) route = nullptr;
         if (route) {
             const auto public_parent = (startup.root / std::filesystem::path(item.asset)).parent_path();
@@ -1617,8 +1646,12 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
             if (!initial_preparation || startup.observed.contains(normalized_path(route->parent)) ||
                 startup.observed.contains(normalized_path(route->visual)) ||
                 (face && startup.observed.contains(normalized_path(route->asset)))) {
-                withheld[i] = initial_preparation ? "parent_relay_lookup_already_observed" : "parent_relay_initial_preparation_closed";
-                continue;
+                if (startup.observed.contains(normalized_path(route->visual))) {
+                    withheld[i] = "private_visual_lookup_already_observed";
+                    continue;
+                }
+                if (close_entrance(initial_preparation ? "parent_relay_lookup_already_observed" :
+                        "parent_relay_initial_preparation_closed")) continue;
             }
             std::vector<std::string_view> paths{route->asset, route->visual, route->parent};
             paths.insert(paths.end(), route->sources.begin(), route->sources.end());
@@ -1666,19 +1699,26 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
                 continue;
             }
         }
-        if ((!face && startup.observed.contains(normalized_path(item.asset))) ||
-            startup.observed.contains(normalized_path(face ? std::string_view(face->equipment) :
+        if (startup.observed.contains(normalized_path(item.asset))) {
+            if (!item.source_visual.empty()) {
+                withheld[i] = "private_visual_lookup_already_observed";
+                continue;
+            }
+            if ((!face || setup_input) && close_entrance("target_lookup_already_observed")) continue;
+        }
+        if (startup.observed.contains(normalized_path(face ? std::string_view(face->equipment) :
                                                     small ? small->equipment : item.private_equipment)) ||
             (face && startup.observed.contains(normalized_path(face->face))) ||
             (legacy && std::any_of(legacy->auxiliary.begin(), legacy->auxiliary.end(), [&](const auto& file) {
                 return startup.observed.contains(normalized_path(file.path));
-            })) || std::any_of(item.parents.begin(), item.parents.end(), [&](const auto& parent) {
-                return startup.observed.contains(normalized_path(parent.source)) ||
-                       startup.observed.contains(normalized_path(parent.destination));
-            })) {
+            }))) {
             withheld[i] = "target_lookup_already_observed";
             continue;
         }
+        if (std::any_of(item.parents.begin(), item.parents.end(), [&](const auto& parent) {
+                return startup.observed.contains(normalized_path(parent.source)) ||
+                       startup.observed.contains(normalized_path(parent.destination));
+            }) && close_entrance("target_lookup_already_observed")) continue;
         if (preserve) {
             if (!initial_preparation) {
                 withheld[i] = "preserved_native_initial_preparation_closed";
@@ -1792,9 +1832,17 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
                             equipment[i], face ? face->visual_digest : legacy ? legacy->visual_digest :
                                           author ? author->visual_digest : preserve ? preserve->visual_digest :
                                           size ? size->visual_digest : small ? small->visual_digest : item.visual_digest, *digest});
+        requests.back().setup_input = setup_input;
+        requests.back().setup_only = closed_entrances[i] != nullptr;
         if (preserve && !face) requests.back().required_stock = preserve->effective_sources;
         if (size) requests.back().required_stock = retained_size_sources;
         if (small && !face) requests.back().required_stock = small->dependencies;
+        if (!setup_dependencies[i].empty()) {
+            auto& dependencies = setup_dependencies[i];
+            const auto required = requests.back().required_stock;
+            dependencies.insert(dependencies.end(), required.begin(), required.end());
+            requests.back().required_stock = dependencies;
+        }
         if (author) {
             for (const auto& file : author->files) companions[i].push_back({file.path,file.bytes,file.digest});
             for (const auto& path : author->original_paths) author_source_paths[i].push_back(path);
@@ -1853,7 +1901,7 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
             [&](const auto& resource) { return resource.visual_path == route.state; });
         if (request == requests.end()) {
             entry["status"] = "owner_not_selected";
-        } else if (!initial_preparation || startup.observed.contains(normalized_path(route.path))) {
+        } else if (request->setup_only || !initial_preparation || startup.observed.contains(normalized_path(route.path))) {
             entry["status"] = "prefab_lookup_closed";
         } else if (route.selector_digest && std::none_of(request->parents.begin(), request->parents.end(), [&](const auto& parent) {
                        return parent.private_owned && parent.asset.path == route.target && parent.asset.digest == *route.selector_digest;
@@ -1905,6 +1953,12 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
         }
         row["status"] = reason ? "blocked" : "leased";
         if (reason) row["reason"] = reason;
+        if (!reason && req < requests.size() && requests[req].setup_input) {
+            const auto& request = requests[req];
+            row["setup_visual"] = request.shared_original.empty() ?
+                detail::setup_visual_alias(request.equipment_path) : std::string(request.visual_path);
+            if (closed_entrances[i]) row["public_entrance_closed"] = closed_entrances[i];
+        }
         if (const auto& group = composite[i]; group.route) {
             const auto mask = req < outcome.relay_cohort_masks.size() ? outcome.relay_cohort_masks[req] : 0;
             const auto* variant = composite_variant(*group.route, mask);
@@ -1955,7 +2009,8 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
                 if (!staged.appearance_type.empty()) row["face_selected_appearance_type"] = staged.appearance_type;
                 if (staged.source_observed_at) row["face_source_observed_at"] = *staged.source_observed_at;
                 if (staged.source_role_slot) row["face_source_role_slot"] = *staged.source_role_slot;
-                row["face_publication"] = "private_verified_before_redirect";
+                row["face_publication"] = requests[req].setup_only ?
+                    "private_verified_for_setup" : "private_verified_before_redirect";
             }
         }
         rows.push_back(std::move(row));
@@ -2625,14 +2680,67 @@ int packed_foot_mesh(lua_State* state) {
     return 1;
 }
 
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+int baseline_resource(lua_State* state) {
+    const auto requested = argument(state, 1);
+    if (lua_gettop(state) != 1 || requested.empty()) return error_result(state, "asset_string_required");
+    const auto key = asset_key(std::string(requested));
+    if (key.empty()) return error_result(state, "baseline_unknown_asset");
+    try {
+        wchar_t image[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr, image, MAX_PATH);
+        if (!length || length >= MAX_PATH) return error_result(state, "baseline_game_path_unavailable");
+        const std::filesystem::path executable{std::wstring_view(image, length)};
+        if (_wcsicmp(executable.filename().c_str(), L"MonsterHunterWilds.exe") != 0)
+            return error_result(state, "baseline_game_path_unavailable");
+        std::lock_guard<std::mutex> guard(session.mutex);
+        const auto* item = find_template(key);
+        if (!item) {
+            for (const auto& candidate : global_templates) {
+                if (!candidate.source_visual.empty() && asset_key(std::string(candidate.source_visual)) == key) {
+                    item = &candidate;
+                    break;
+                }
+            }
+        }
+        if (!item) {
+            if (const auto index = session.baselines.source_index(key)) item = &global_templates[*index];
+        }
+        if (!item) return error_result(state, "baseline_unknown_asset");
+        const auto source = item->source_visual.empty() ? item->asset : item->source_visual;
+        const auto result = session.baselines.get(executable.parent_path(),
+            static_cast<size_t>(item - global_templates.data()), source, item->original_visual_digest);
+        if (result.reason) return error_result(state, result.reason);
+        lua_pushlstring(state, result.path.data(), result.path.size());
+        lua_pushlstring(state, source.data(), source.size());
+        return 2;
+    } catch (...) {
+        return error_result(state, "baseline_read_failed");
+    }
+}
+#endif
+
+int with_global_frame(lua_State* state) {
+    if (!sdk || !sdk->functions || !sdk->functions->get_vm_context)
+        return error_result(state, "native_global_frame_sdk_unavailable");
+    static const auto functions = wmp::global_frame::resolve(GetModuleHandleW(nullptr));
+    return wmp::global_frame::call(state, functions,
+        []() -> void* { return sdk->functions->get_vm_context(); },
+        [](std::uint32_t before, std::uint32_t during, std::uint32_t after, int status) {
+            if (ref && ref->log_info)
+                ref->log_info("[WMPStaticSession] Explicit NPC global frame before=%u during=%u after=%u status=%d",
+                              before, during, after, status);
+        });
+}
+
 int open_library(lua_State* state) {
     static const luaL_Reg methods[] = {{"start",start},{"outfit_source",outfit_source},
                                        {"skeleton_installed",skeleton_installed},{"peek",peek},{"inputs",inputs},{"publish",publish},{"materialize",materialize},
-                                       {"material",material},{"finish",finish},
+                                       {"material",material},{"finish",finish},{"with_global_frame",with_global_frame},
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
                                        {"lease_alma",lease_alma},
 #else
-                                       {"activate",activate},{"face",face},{"sha256",hash_bytes},
+                                       {"activate",activate},{"face",face},{"sha256",hash_bytes},{"baseline",baseline_resource},
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},
                                        {"personal_cache_full_version",personal_cache_full_version},{"stage_personal_whole_face",stage_personal_whole_face},
@@ -2708,7 +2816,7 @@ bool uses_game_plugin_directory(const std::filesystem::path& root) {
         && std::filesystem::equivalent(installed.parent_path(), root / L"reframework/plugins", error);
 }
 
-void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkSDKData* sdk) noexcept {
+void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkSDKData* sdk_data) noexcept {
     const auto started = std::chrono::steady_clock::now();
     if (ref->log_info) ref->log_info("WMP_STOCK_REF_EARLY begin");
     const char* status = "deferred";
@@ -2716,9 +2824,9 @@ void try_stock_ref_startup(const std::filesystem::path& root, const REFrameworkS
     try {
         if (!uses_game_plugin_directory(root)) {
             reason = "plugin_outside_game_directory";
-        } else if (!wmp::early_static::metadata_available(sdk)) {
+        } else if (!wmp::early_static::metadata_available(sdk_data)) {
             reason = "public_sdk_metadata_unavailable";
-        } else if (wmp::early_static::run(root, sdk, open_library, activate, startup_clock_us, store_startup_timing)) {
+        } else if (wmp::early_static::run(root, sdk_data, open_library, activate, startup_clock_us, store_startup_timing)) {
             status = "published";
             reason = "ok";
         }
@@ -2742,6 +2850,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         !init->functions->lock_lua || !init->functions->unlock_lua || !init->functions->on_lua_state_created)
         return false;
     ref = init->functions;
+    sdk = init->sdk;
     if (ref->on_lua_state_created(state_created)) {
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
         // Native plug-in initialization precedes autorun, including SKS scans.
@@ -2760,5 +2869,6 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         return true;
     }
     ref = nullptr;
+    sdk = nullptr;
     return false;
 }

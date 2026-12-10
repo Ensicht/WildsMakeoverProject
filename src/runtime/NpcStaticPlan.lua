@@ -45,6 +45,15 @@ local function material_source(scope, event)
     return {kind="author_graph", sha256=origin.sha256}, origin.slots
 end
 
+local function draws_on_encounter(policy, event)
+    local config = policy.config
+    if config.random_mode ~= "load" or policy:disabled_reason(event) then return false end
+    local group, _, blocked = Rules.for_npc(config.rule_scope, event)
+    if blocked then return false end
+    if group then return group.direct == nil end
+    return config.random_enabled
+end
+
 -- Inventory contains actual resource states (including aliases), not just a list
 -- of actors observed in one scene. Reject conflicting source ownership up front.
 function Plan.compile(settings, index, catalog, compatibility, states, seed)
@@ -68,12 +77,8 @@ function Plan.compile(settings, index, catalog, compatibility, states, seed)
     pool:set_compatibility(compatibility)
     pool:configure_replacement(index.npc, settings.replacement.weights)
     pool.catalog = catalog
-    -- This new policy owns its own choices even if the interactive selector
-    -- uses 'load'. 外置规则仍可以按原胸甲区分同一角色的不同状态。
-    local config = Schema.npc(settings, index)
-    config.random_mode = "session"
     local policy = Policy.new(pool)
-    policy:configure(config)
+    policy:configure(Schema.npc(settings, index))
     policy:begin_generation(1)
     local rows, retained_reasons, replaced = {}, {}, 0
     local matching = settings.face_matching and FaceRules.compile(settings.face_matching)
@@ -86,6 +91,8 @@ function Plan.compile(settings, index, catalog, compatibility, states, seed)
             original_body=source.original_body, source_gender=source.gender, life_key=item.key}
         if not Policy.eligible(event) then
             row.reason = "unsupported_npc"
+        elseif draws_on_encounter(policy, event) then
+            row.reason = "encounter_random"
         else
             local id, reason, _, profile = policy:choose(event)
             row.reason = reason

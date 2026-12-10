@@ -99,6 +99,8 @@ function Bridge.start(private)
                 response.ok, response.reason = self.host.admission(command.settings)
             elseif command.operation == "performance" then
                 response.ok, response.reason = self.host.performance(command.settings)
+            elseif command.operation == "npc_reload" or command.operation == "npc_reload_status" then
+                response.ok, response.reason, response.npc_reload = self.host[command.operation](command.settings)
             elseif command.operation == "compatibility" then
                 response.ok, response.reason, response.compatibility = self.host.compatibility(command.settings)
             elseif command.operation == "report" then

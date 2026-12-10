@@ -3,6 +3,7 @@ local Values = require("WildsMakeoverProject.Config.Values")
 local App = {}
 local copy = Values.copy
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 
 function App.failure_text(value)
     local ok, text = pcall(tostring, value)
@@ -60,6 +61,32 @@ function App:retry_skeleton()
     return self:apply_skeleton()
 end
 
+function App:complete_npc_reload(id, token, revision, submitted)
+    local request = {npc_id=id, root=token.actor, input=token.input, outfit=token.outfit,
+        revision=revision, variant_only=token.variant_only}
+    local response, failure = self.skeleton:request(submitted and "npc_reload_status" or "npc_reload",request)
+    local reason = failure or response and response.reason
+    if not response or response.ok ~= true then
+        return (reason == "skeleton_busy" or reason == "busy") and "retry" or "failed",reason or "npc_backend_unavailable"
+    end
+    local receipt = response.npc_reload
+    if type(receipt) ~= "table" then return "failed","npc_reload_receipt_missing" end
+    local status = receipt.status
+    if status == "ready" or status == "native_restored" or status == "native_unmodified" then
+        if token.outfit and not token.variant_only and self.visibility then
+            local accepted, reason = self.visibility:backend_ready(token)
+            if accepted ~= true then return "failed", reason end
+            local ready, reason = self.visibility:reload_status(token)
+            if ready ~= true then return ready == false and "pending" or "failed",reason end
+        end
+        return "ready"
+    end
+    if status == "queued" or status == "bone_pending" or status == "restore_pending" or status == "variant_pending" then
+        return "pending",receipt.reason or status
+    end
+    return "failed",receipt.reason or status or "npc_reload_receipt_invalid"
+end
+
 function App:apply_performance()
     if not self.store or self.closed then return false, "not_ready" end
     local value = self.store.value
@@ -103,7 +130,14 @@ function App:bind_replacement()
             local runtime = self.hunters.runtime
             return not runtime.catalog_dirty and runtime.catalog or nil
         end,
-        changed = function(before,old_index,value,index)
+        avm_presets = function(body)
+            local runtime = self.hunters.runtime
+            local variants = runtime.index and runtime.index.avm_presets
+            if variants and runtime.catalog and not runtime.catalog_dirty and runtime.catalog.by_id[body] then
+                return variants[body]
+            end
+        end,
+        changed = function(before,old_index,value,index,catalog_changed)
             local old, new = before.replacement, value.replacement
             local faces_changed = before.general.face_sources ~= value.general.face_sources
                 and not Values.same(before.general.face_sources, value.general.face_sources)
@@ -131,6 +165,11 @@ function App:bind_replacement()
             end
             if before.performance ~= value.performance then return self:apply_performance() end
             if master then self:apply_performance() end
+            local change = ReloadChanges.compare(before,old_index,value,index)
+            if catalog_changed then change.outfits = true end
+            if self.live_reload and self.live_reload:configure(change) then
+                return true, (change.outfits or change.faces) and "reload_queued" or "avm_presets_saved"
+            end
             return true, before.compatibility ~= value.compatibility and "immediate" or "next_load"
         end,
     })
@@ -144,7 +183,19 @@ end
 
 function App:configure_admission(npc, general, disabled)
     local frozen = self.assembly and self.assembly.admission
-    if frozen then npc, general, disabled = frozen.npc, frozen.general, frozen.disabled end
+    if frozen then
+        if self.live_reload then
+            -- Admit both the frozen actors still on screen and newly enabled
+            -- selections. Accepted driver inputs decide which outfit is owned.
+            local blocked = {}
+            for id in pairs(frozen.disabled or {}) do
+                if (disabled or npc.disabled_ids or {})[id] then blocked[id] = true end
+            end
+            npc = {wyverian_enabled=frozen.npc.wyverian_enabled or npc.wyverian_enabled,
+                small_wyverian_enabled=frozen.npc.small_wyverian_enabled or npc.small_wyverian_enabled}
+            general, disabled = {enabled=frozen.general.enabled or general.enabled}, blocked
+        else npc, general, disabled = frozen.npc, frozen.general, frozen.disabled end
+    end
     local response, reason = self.skeleton:request("admission", {
         enabled = general.enabled, wyverian_enabled = npc.wyverian_enabled,
         small_wyverian_enabled = npc.small_wyverian_enabled,
@@ -221,10 +272,7 @@ end
 function App:set_outfit_source(source)
     if not self.ready or self.closed then return false, "not_ready" end
     if source ~= "avm" and source ~= "saved" then return false, "invalid_outfit_source" end
-    local ok, reason = self.store:set_section("outfit_source",source)
-    if not ok or reason == "unchanged" then return ok, reason end
-    if source == "saved" then self:watch_saved_outfits() end
-    return true, self.store.outfit_source ~= source and "next_game_start" or "unchanged"
+    return self.outfit_sources:request(source)
 end
 
 function App:catalog_view()
@@ -263,6 +311,7 @@ function App:resolve_catalog()
 end
 
 function App:refresh_catalog_index()
+    if self.outfit_sources then return self.outfit_sources:refresh() end
     local runtime = self.hunters.runtime
     local ok, reason = runtime:refresh_index()
     if ok and runtime.env and runtime.env.saved_outfits and runtime:queue_catalog_warmup() then self.hunters:wake() end

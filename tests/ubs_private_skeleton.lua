@@ -11,12 +11,13 @@ stub("UbsSelectedOutfit", {new=function() return {close=function() end} end})
 
 local body = "BoneSystem/TS_Eku.fbxskel"
 local private = "WMPSkeleton/WMP_AdultLeg1_07e1da070b2289af.fbxskel"
+local next_private = "WMPSkeleton/WMP_AdultLeg1_17e1da070b2289af.fbxskel"
 local holder_name = "via.motion.SkeletonResourceHolder"
 local function type_def(name, size)
     return {get_full_name=function() return name end, get_size=function() return size end}
 end
 
-local Adapter = assert(loadfile("variants/UBS/src/runtime/UbsSkeleton.lua"))()
+local Adapter = assert(loadfile("src/runtime/UbsSkeleton.lua"))()
 local function fixture(options)
     local tests = {sets=0, applied=0, path_queries=0, refs=0}
     local function make_holder(address)
@@ -42,11 +43,11 @@ local function fixture(options)
         find_type_definition=function(name) assert(name == holder_name); return via_type end,
         create_resource=function(kind, path)
             assert(kind == "via.motion.SkeletonResource")
-            local address = assert(({[body]=32, [private]=64})[path], path)
+            local address = assert(({[body]=32, [private]=64, [next_private]=160})[path], path)
             return {
                 get_address=function() return address end,
                 create_holder_global=function(_, name)
-                    assert(name == holder_name and path == private)
+                    assert(name == holder_name and (path == private or path == next_private))
                     return make_holder(options.bad_witness and 96 or address)
                 end,
             }
@@ -83,6 +84,23 @@ local api, actor, seen = verify({native_resource=32}, true, "wmp_special_skeleto
 local reused, why = api.apply_outfit(actor, {FbxPath=private}, body, false)
 assert(reused and why == "outfit_skeleton_ready" and seen.sets == 1 and seen.path_queries == 0)
 
+local pending, reason = api.apply_outfit(actor, {FbxPath=next_private, FixBone=true}, body, false)
+assert(not pending and reason == "waiting_for_ubs_outfit_skeleton" and seen.sets == 1,
+    "another outfit's private skeleton was accepted as the new author source")
+actor.address = 32 -- UBS has committed the new outfit's author skeleton.
+local changed, detail = api.apply_outfit(actor, {FbxPath=next_private, FixBone=true}, body, false)
+assert(changed and detail == "wmp_special_skeleton_applied" and actor.address == 160
+    and seen.sets == 2 and seen.applied == 2)
+actor.address = 64
+
+assert(api.skeleton_path(actor) == private and seen.path_queries == 0,
+    "shared reload read the private holder path instead of its resource identity")
+actor.address = 32
+assert(api.skeleton_path(actor) == body and seen.path_queries == 1,
+    "shared reload retained a private path after the resource changed")
+actor.address = 128
+assert(api.skeleton_path(actor) == "BoneSystem/Other.fbxskel" and seen.path_queries == 2)
+
 verify({native_resource=128}, false, "waiting_for_ubs_outfit_skeleton", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, bad_witness=true}, false, "wmp_skeleton_holder_unavailable", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, setter_ignored=true}, false, "wmp_skeleton_readback_mismatch", {sets=1, applied=0, path_queries=0})
@@ -90,4 +108,9 @@ verify({fallback=true}, true, "wmp_special_skeleton_applied", {sets=1, applied=1
 verify({native_resource=32, unknown_layout=true}, false, "wmp_skeleton_holder_layout_unavailable",
     {sets=0, applied=0, path_queries=0})
 verify({native_resource=32,author_path=true}, true, "outfit_skeleton_ready", {sets=0, applied=0, path_queries=1}, body)
+local stock, receiver, counts=fixture({native_resource=128})
+stock.initialize_skeleton({measure_root=function(_, callback, ...) return pcall(callback, ...) end})
+local ready, why=stock.apply_skeleton(nil,nil,receiver,{stock_fallback={}}, {FbxPath=private}, body,nil,{})
+assert(ready and why=='wmp_special_skeleton_applied' and receiver.address==64
+    and counts.sets==1 and counts.applied==1, 'ordinary stock target waited for a nonexistent author skeleton')
 print("PASS UBS private skeleton identity, stale assignment, source, layout, fallback, and ordinary outfit")

@@ -62,12 +62,12 @@ class Index {
     std::vector<Archive> archives;
     bool ready = false;
 
-    static Result extract(const Archive& archive, const pak::PackedEntry& entry) {
+    static Result extract(const Archive& archive, const pak::PackedEntry& entry, std::string_view magic) {
         constexpr std::uint64_t max_mesh = 32 * 1024 * 1024;
         const auto codec = entry.flags & 15;
         if ((entry.flags & 0x1000000) || (entry.flags & 0x00ff0000) ||
             (codec != 0 && codec != 2) || entry.bytes == 0 || entry.bytes > max_mesh ||
-            entry.expanded < 160 || entry.expanded > max_mesh ||
+            entry.expanded < (magic == "MESH" ? 160u : 48u) || entry.expanded > max_mesh ||
             (codec == 0 && entry.bytes != entry.expanded)) return {};
         std::ifstream file(archive.path, std::ios::binary | std::ios::ate);
         const auto length = file.tellg();
@@ -84,7 +84,7 @@ class Index {
             const auto written = ZSTD_decompress(bytes.data(),bytes.size(),stored.data(),stored.size());
             if (ZSTD_isError(written) || written != bytes.size()) return {};
         }
-        if (!bytes.starts_with("MESH")) return {};
+        if (!bytes.starts_with(magic)) return {};
         return {std::move(bytes), archive.path.filename().string()};
     }
 
@@ -122,8 +122,9 @@ public:
         ready = true;
     }
 
-    Result read(std::string_view path) const {
-        if (!ready || !mesh_path(path)) return {};
+private:
+    Result read_resource(std::string_view path, std::string_view magic) const {
+        if (!ready) return {};
         const auto key = pak::key("natives/STM/" + std::string(path));
         const auto same_entry = [](const pak::PackedEntry& a,const pak::PackedEntry& b) {
             return a.offset == b.offset && a.bytes == b.bytes && a.flags == b.flags && a.expanded == b.expanded;
@@ -142,7 +143,16 @@ public:
             found = &archive;
             selected = &lower->second;
         }
-        return found ? extract(*found,*selected) : Result{};
+        return found ? extract(*found,*selected,magic) : Result{};
+    }
+
+public:
+    Result read(std::string_view path) const {
+        return mesh_path(path) ? read_resource(path, "MESH") : Result{};
+    }
+
+    Result read_user(std::string_view path) const {
+        return path.ends_with(".user.3") ? read_resource(path, {"USR\0", 4}) : Result{};
     }
 };
 

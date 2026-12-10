@@ -266,6 +266,8 @@ function Native.new(sdk, shared, owner_native, options)
         self.go_valid = method("via.GameObject", "get_Valid()", {}, "System.Boolean") -- 756453
         self.comp_valid = method("via.Component", "get_Valid()", {}, "System.Boolean") -- 1669
         self.comp_go = method("via.Component", "get_GameObject()", {}, "via.GameObject") -- 1668
+        self.transform = method("via.GameObject", "get_Transform()", {}, "via.Transform")
+        self.parent = method("via.Transform", "get_Parent()", {}, "via.Transform")
         for _, n in ipairs({ "via.Component[]", "via.GameObject[]", "System.UInt32[]",
             P .. ".cAttachCreator[]", H .. ".cArmorCreator[]", H .. ".cWeaponCreator[]" }) do
             if n == "System.UInt32[]" then fields(HASH) end
@@ -540,6 +542,7 @@ function Adapter:_verify_claim(ctx, c)
         need(self:_call(tx, self.comp_valid, target.root) == true
             and self:_same(self:_call(tx, self.component, r.object, self.runtime_root), target.root)
             and self:_same(self:_call(tx, self.part, target.root, math.tointeger(target.hash)), target.object), "native region registration changed")
+        if target.direct_face_parent then self:_face_parent(tx, c.creator, target.object) end
     elseif target.component then
         if (r.event_setupper or r.input_creator) and target.claim.role == "eyewear" then
             self:_registered_eyewear(tx, r, c.creator, target.object, c.mesh, target.component, target.setting)
@@ -754,16 +757,21 @@ function Adapter:_hashes(tx)
     self.hashes = out; return out
 end
 -- Wake routing can see the registered Hair before its mesh is ready.
-function Adapter:registered_hair(object)
+function Adapter:registered_head_parts(object)
     return safe(function()
         local tx = { calls = 0 }
         local root = self:_call(tx, self.component, object, self.runtime_root)
         if not self:_is(root, ROOT) then return end
         local ok, hashes = pcall(self._hashes, self, tx)
         if not ok then return root end
-        local hair = self:_call(tx, self.part, root, math.tointeger(hashes.hair))
-        if hair and self:_call(tx, self.go_valid, hair) then return root, hair end
-        return root
+        local parts = {}
+        local function registered(hash)
+            local part = self:_call(tx, self.part, root, math.tointeger(hash))
+            if part and self:_call(tx, self.go_valid, part) == true then parts[#parts+1] = part; return part end
+        end
+        registered(hashes.hair)
+        for hash in pairs(hashes.face_hair) do registered(hash) end
+        return root, parts
     end)
 end
 
@@ -771,7 +779,18 @@ function Adapter:is_hair_region(region)
     if not self.hashes or not self:_is(region, REGION) then return false end
     local tx = { calls = 0 }
     local name = self:_read(tx, region, REGION, "_RegionNameHash")
-    return name ~= nil and self:_read(tx, name, "app.cNameHash", "_Hash") == self.hashes.hair
+    local hash = name and self:_read(tx, name, "app.cNameHash", "_Hash")
+    return hash ~= nil and (hash == self.hashes.hair or self.hashes.face_hair[hash] == true)
+end
+
+function Adapter:_face_parent(tx, creator, object)
+    local face = self:_read(tx, creator, C, "_Object")
+    need(face and self:_call(tx, self.go_valid, face) == true, "current Face object invalid")
+    local transform = self:_call(tx, self.transform, object)
+    need(transform and self:_call(tx, self.comp_valid, transform) == true, "head part Transform missing")
+    local parent = self:_call(tx, self.parent, transform)
+    need(parent and self:_call(tx, self.comp_valid, parent) == true
+        and self:_same(self:_call(tx, self.comp_go, parent), face), "head part is not a direct child of current Face")
 end
 
 function Adapter:_reject(batch, key, role, err)
@@ -789,7 +808,7 @@ function Adapter:_candidate(tx, r, batch, next_targets, key, role, creator, obje
     need(self:_call(tx, self.creator_ready, creator) == true, "creator not ready")
     need(object ~= nil, "native object not ready")
     local all, mesh, region, component, setting = self:_components(tx, object)
-    local component_kind, garment_registration
+    local component_kind, garment_registration, direct_face_parent
     if role == "native_face" or role == "native_hair" then
         for i = 1, all.count do if self:_is(all[i], REGION) then need(not region, "multiple native regions"); region = all[i] end end
         need(region and self:_is(root, ROOT), "native region/root missing")
@@ -811,6 +830,11 @@ function Adapter:_candidate(tx, r, batch, next_targets, key, role, creator, obje
         setting = self:_read(tx, region, REGION, "_MeshSetting", guards)
         mesh = setting and self:_call(tx, self.setting_mesh, setting)
         need(mesh and (not expected_mesh or self:_same(mesh, expected_mesh)), "region/creator mesh mismatch")
+        if role == "native_hair" and hash == self:_hashes(tx).hair and not self.detached_hair then
+            local children, registered = self:_children(tx, creator, guards), false
+            for i = 1, children.count do if self:_same(children[i], object) then registered = true end end
+            if not registered then self:_face_parent(tx, creator, object); direct_face_parent = true end
+        end
     else
         local detached_accessory = (r.event_setupper ~= nil or r.input_creator ~= nil)
             and (role == "eyewear" or role == "clothing" and attachment ~= nil)
@@ -894,6 +918,7 @@ function Adapter:_candidate(tx, r, batch, next_targets, key, role, creator, obje
     next_targets[key].setting = setting
     next_targets[key].attachment = attachment
     next_targets[key].component_kind, next_targets[key].garment_registration = component_kind, garment_registration
+    next_targets[key].direct_face_parent = direct_face_parent
     batch.targets[#batch.targets + 1] = public_claim(claim)
 end
 function Adapter:_collect_garment(tx, r, batch, targets, attempt, attach_array, descriptor, category, discovery_guards)
@@ -1014,12 +1039,6 @@ function Adapter:_collect(r)
             if hair == nil or self:_same(hair, self:_read(tx, face, C, "_Object", g)) then
                 self:_reject_absent(batch, "hair", "native_hair", "independent hair not ready", g)
                 return
-            end
-            -- UBS 可先收到独立 Hair 槽登记；双向区域校验已确认其归属。
-            if not self.detached_hair then
-                local children, registered = self:_children(tx, face, g), false
-                for i = 1, children.count do if self:_same(children[i], hair) then registered = true end end
-                need(registered, "hair absent from creator registered children")
             end
             self:_candidate(tx, r, batch, targets, "hair", "native_hair", face, hair, nil, g, root, hashes.hair)
         end)

@@ -107,3 +107,32 @@ assert(starts == 1 and index_reads == 0 and publishes == 1)
 
 print("early static startup policy: 6 cases passed")
 
+
+-- Load the isolated actual module graph too: the native early host has no
+-- global package table or ordinary autorun module search path.
+do
+    local sandbox, loaded = {}, {}
+    for _, name in ipairs({"assert", "error", "ipairs", "next", "pairs", "pcall", "rawget", "rawset",
+        "select", "setmetatable", "getmetatable", "tonumber", "tostring", "type", "xpcall",
+        "math", "string", "table", "utf8", "_VERSION"}) do sandbox[name] = _G[name] end
+    sandbox._G, sandbox.os = sandbox, {clock=os.clock, time=os.time}
+    sandbox.debug = {getinfo=function() return {source="@" .. path} end}
+    sandbox.loadfile = function(filename) return loadfile(filename, "t", sandbox) end
+    sandbox.require = function(name)
+        if loaded[name] then return loaded[name] end
+        local relative = assert(name:match("^WildsMakeoverProject%.(.+)$")):gsub("%.", "/") .. ".lua"
+        local loader = assert(loadfile("src/runtime/" .. relative, "t", sandbox))
+        local value = loader()
+        loaded[name] = value == nil and true or value
+        return loaded[name]
+    end
+    local actual = sandbox.require("WildsMakeoverProject.EarlyStaticStartup")
+    local result = actual.run({WMPStaticSession={
+        peek=function() return {mode="static", stage="published"} end,
+        activate=function() error("early session was republished") end,
+        outfit_source=function() error("early settings were reselected") end,
+    }})
+    assert(result.status == "already_started" and result.stage == "published", result.detail or result.reason)
+    assert(loaded["WildsMakeoverProject.NpcAssembly"] and sandbox.package == nil)
+end
+print("PASS unified early module graph and already-published session under isolated globals")

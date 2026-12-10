@@ -2,10 +2,6 @@
   "LifetimeGuard": {
     "archive": "LifetimeGuard_v1.0.0.zip",
     "sha256": "5e6e46a40433ae6ac60aa7d246ef23b362eeff4eff1bb8493b821bd91b0592e8",
-    "backends": [
-      "BoneSystem",
-      "UBS"
-    ],
     "runtime": [
       "reframework/plugins/DStorageFileLifetimeGuard.dll"
     ]
@@ -13,9 +9,6 @@
   "BoneSystemLookupFix": {
     "archive": "BoneSystemLookupFix_v1.0.0.zip",
     "sha256": "39de0800c2c6482d8865c90598cb46ee09ae0cba94888bba070a0928cefed2c9",
-    "backends": [
-      "BoneSystem"
-    ],
     "runtime": [
       "reframework/autorun/BoneSystemLookupFix.lua",
       "reframework/autorun/BoneSystemLookupFix/Lookup.lua",
@@ -26,10 +19,6 @@
   "WMPSKSCompatibility": {
     "archive": "WMPSKSCompatibility_v1.1.0.zip",
     "sha256": "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5",
-    "backends": [
-      "BoneSystem",
-      "UBS"
-    ],
     "runtime": [
       "reframework/data/ShapeKeySystem/wmp-binding-root.marker",
       "reframework/plugins/WMPSKSCompatibility.dll",

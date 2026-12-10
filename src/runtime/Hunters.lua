@@ -131,6 +131,7 @@ function Hunters:snapshot()
         stats = r.stats, driver_stats = r.driver.stats,
         selection_stats = r.selection.stats,
         conversion_stats = r.state.appearance and r.state.appearance.stats,
+        pending_work = self.pending_work == true, last_error = self.last_error,
     }
 end
 

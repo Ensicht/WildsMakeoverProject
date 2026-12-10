@@ -1,6 +1,7 @@
 -- File reads and native resource validation are supplied by the runtime adapter.
 local Catalog = {}
 local parts = require("WildsMakeoverProject.ArmorProfile").parts
+local Avm = require("WildsMakeoverProject.AvmPresets")
 local model_digits = { "3", "2", "1", "5", "4" }
 
 -- Startup metadata only. No singleton, static value, native invocation or buffer.
@@ -101,10 +102,11 @@ local function checked_profile(body_id, value)
     return profile
 end
 
-function Catalog.read_index(paths, read_json, native_only)
+function Catalog.read_index(paths, read_json, native_only, include_presets)
     assert(type(read_json) == "function", "missing config provider")
     if type(paths) ~= "table" then return nil, { scan_error = "invalid_file_list" } end
     local result = { valid = {}, labels = {}, rejected = {}, ignored = 0 }
+    if include_presets then result.avm_presets = {} end
     local files = {}
     for _, path in pairs(paths) do
         if type(path) ~= "string" then return nil, { scan_error = "invalid_file_list_entry" } end
@@ -127,6 +129,7 @@ function Catalog.read_index(paths, read_json, native_only)
             result.rejected[id] = ok and "no_saved_variants" or "config_read_failed"
         else
             result.valid[id] = files[id]
+            if include_presets then result.avm_presets[id] = Avm.describe(config) end
             local label = config.default_preset
             if type(label) == "string" and label:find("%S") and #label <= 512 and utf8.len(label) then
                 result.labels[id] = label:gsub("[%c]", " ")

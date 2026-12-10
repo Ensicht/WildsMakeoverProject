@@ -8,8 +8,13 @@ local copy = require("WildsMakeoverProject.Config.Values").copy
 local Main = setmetatable({}, { __index = App })
 local FaceRules = require("WildsMakeoverProject.FaceRules")
 local NpcSkinTint = require("WildsMakeoverProject.NpcSkinTint")
+local NpcHeadAppearance = require("WildsMakeoverProject.NpcHeadAppearance")
+local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
+local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
+local OutfitSource = require("WildsMakeoverProject.OutfitSource")
+local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 Main.__index = Main
-Main.VERSION = "1.2.3"
+Main.VERSION = "1.2.4"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -41,6 +46,11 @@ function Main:error(stage, failure)
     if self.env.log then pcall(self.env.log.error, "[WildsMakeoverProject] " .. stage .. ": " .. entry.message) end
 end
 
+function Main:variant_outfits(id)
+    local settings = self.store.value
+    if settings.general.enabled then return AvmPresets.active_choices(settings,id) end
+end
+
 function Main:refresh_personal_faces(ids, force)
     local runtime = self.hunters and self.hunters.runtime
     if self.personal_faces and runtime and self.personal_faces:arm(ids, runtime.state.appearance, runtime.now(), force) then
@@ -64,45 +74,13 @@ function Main:configure_face_sources(ids, matching, saved)
     self:refresh_personal_faces(ids, not saved)
 end
 
-function Main:arm_saved_outfits()
-    if self.closed or not self.saved_outfits then return end
-    self.saved_outfits_job = {due=0, attempts=0}
-    self.hunters:wake()
-end
-
-local function uses_saved_outfits(store)
-    return store.outfit_source == "saved" or store.value.outfit_source == "saved"
-end
-
 function Main:watch_saved_outfits()
-    if self.closed or not self.saved_outfits or not uses_saved_outfits(self.store) then return end
+    if self.closed or not self.saved_outfits then return end
     self.saved_outfits:watch(function()
-        if uses_saved_outfits(self.store) then
-            self:arm_saved_outfits()
+        if self.outfit_sources and self.outfit_sources:requested() == "saved" then
+            self.outfit_sources:refresh()
         end
     end)
-    self:arm_saved_outfits()
-end
-
-function Main:work_saved_outfits(runtime, now)
-    local job = self.saved_outfits_job
-    if not job then return false end
-    if now < job.due then return true end
-    local ready
-    if runtime.env.saved_outfits then
-        ready = runtime:refresh_index()
-        if ready then runtime:queue_catalog_warmup() end
-    else ready = self.saved_outfits:refresh() end
-    if self.assembly:update_saved_outfit_state(self.saved_outfits) then
-        self:write_startup_receipt(self.startup_timing, false, true)
-    end
-    job.attempts = job.attempts + 1
-    if ready and not self.saved_outfits.write_failed or job.attempts >= 5 then
-        self.saved_outfits_job = nil
-        return false
-    end
-    job.due = now + 0.5
-    return true
 end
 
 function Main:install(entry_us)
@@ -194,7 +172,8 @@ function Main:install(entry_us)
         self.pool.resolve_catalog = function()
             -- Remote publishes the resolved catalog to both actor routes.
             if not runtime:resolve_catalog() then return false end
-            if self.assembly.mode ~= "static" and dynamic_index ~= runtime.index then
+            if (self.assembly.mode ~= "static" or self.live_reload and next(self.live_reload.overrides))
+                and dynamic_index ~= runtime.index then
                 dynamic_index, dynamic_authors = runtime.index, author_candidates(self.store.index)
             end
             if dynamic_authors and #dynamic_authors > 0 and not runtime.catalog.author_by_id
@@ -204,6 +183,7 @@ function Main:install(entry_us)
             return true
         end
         self.hunters:set_listener(function(generation)
+            if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end
             if self.expression_policy then self.expression_policy:scene() end
             if self.personal_faces then self.personal_faces.job = nil end
@@ -221,8 +201,8 @@ function Main:install(entry_us)
             local value = self.store.value
             self:refresh_personal_faces(value.face_matching and FaceRules.references(value.face_matching)
                 or value.general.face_sources)
-            if self.saved_outfits and uses_saved_outfits(self.store) and self.saved_outfits.live_role == nil then
-                self:arm_saved_outfits()
+            if self.outfit_sources and self.outfit_sources:requested() == "saved" then
+                self.outfit_sources:refresh()
             end
             if runtime:queue_catalog_warmup() then self.hunters:wake() end
         end)
@@ -244,6 +224,7 @@ function Main:install(entry_us)
         end
         local early_block, late_catalog_attempt, prepared_index = nil, {}, nil
         local function prepare_static(late)
+            if self.outfit_sources and self.outfit_sources.overridden then return false end
             if not early_catalog or assembly.prepared or assembly.stage == "failed" then return false end
             if not assembly.plan and runtime.index and runtime.index.pending then
                 assembly.reason = "waiting_for_saved_outfits"
@@ -280,6 +261,7 @@ function Main:install(entry_us)
                     early_reason=reason, late_reason=waiting, registration=registration, profiles=late and #late.profiles or nil}
                 return late, waiting or reason
             end, function() return inventory end, compatibility, self.options.static_publisher, runtime.state.appearance, timing, not late)
+            assembly:warm_setup_inputs()
             return not assembly.prepared and assembly.stage == "selected"
         end
         pending_static = prepare_static(false)
@@ -298,10 +280,11 @@ function Main:install(entry_us)
             expression_policy = self.expression_policy })
         self.compatibility:configure(self.store.value.compatibility, self.store.value.general.enabled)
         local native = m.NpcNative.new(env.sdk, api, reader, m.NpcBinding.new(env.sdk), m.NpcHumanSize.new(env.sdk),
-            self.hunters.runtime.state.appearance)
+            self.hunters.runtime.state.appearance, assembly.api and assembly.api.with_global_frame)
         local visibility, visibility_error = m.NpcVisibilityRuntime.new({ sdk = env.sdk, api = api, native = native,
             policy = m.NpcVisibility, adapter = m.NpcVisibilityNative, generation = 0, restore = false,
             detached_hair = self.skeleton.detached_hair == true,
+            head = NpcHeadAppearance.new(env.sdk, native, api.identity),
             skin = NpcSkinTint.new(env.sdk, api.identity, Vector4f and Vector4f.new) })
         self.visibility = visibility
         if not visibility then self:error("npc_visibility", visibility_error) end
@@ -322,6 +305,23 @@ function Main:install(entry_us)
             owned_wyverian = env.package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") })
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
+        self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
+            variant_outfits=function(id) return self:variant_outfits(id) end,
+            ready=function() return not (self.outfit_sources and self.outfit_sources.job)
+                and not runtime.event_loading and not runtime.wait_fade
+                and not runtime.driver.faulted and not native:loading() end,
+            complete=function(id,token,revision,submitted)
+                return self:complete_npc_reload(id,token,revision,submitted)
+            end,
+            wake=self.driver.wake})
+        self.driver.live_reload = self.live_reload
+        if self.store.outfit_source then
+            self.outfit_sources = OutfitSource.new(self)
+            local frozen = assembly.frozen_settings
+            if self.store.outfit_source == "saved" or frozen and frozen.outfit_source ~= self.store.outfit_source then
+                self.outfit_sources:refresh()
+            end
+        end
         if visibility then visibility.wake = self.driver.wake end
         self.hunters:set_work(function()
             if self.closed then return false end
@@ -330,7 +330,7 @@ function Main:install(entry_us)
             self.hunter_lookup:update()
             local lookup_work = self.hunter_lookup:has_work()
                 or (api and api.hunter_lookup_has_work and api:hunter_lookup_has_work()) == true
-            local saved_work = self.saved_outfits_job and self:work_saved_outfits(runtime, clock())
+            local source_work = self.outfit_sources and self.outfit_sources:work()
             if pending_static then
                 local now = clock()
                 if now >= next_static_check then
@@ -370,7 +370,8 @@ function Main:install(entry_us)
             end
             -- Waiting for a face or visibility retry leaves room for a catalog slice.
             if prepare_catalog then catalog_work = runtime:work_catalog_warmup() end
-            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or saved_work
+            local reload_work = self.live_reload:work()
+            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or source_work or reload_work
         end)
         self:watch_saved_outfits()
         if pending_static then self.hunters:wake() end
@@ -378,6 +379,10 @@ function Main:install(entry_us)
         if generation > self.driver.generation then self.driver:scene(generation) end
         self.hooks = m.NpcHooks.new(env.sdk, env.thread, self.driver)
         self.hooks:install()
+        if assembly.frozen_settings then
+            self.live_reload:configure(ReloadChanges.compare(assembly.frozen_settings,assembly.frozen_index,
+                self.store.value,self.store.index))
+        end
         if timing then timing:advance("menu_setup") end
         self.menu = m.Menu.new(env.sdk)
         self.ready, self.status = true, "ready"
@@ -440,15 +445,17 @@ function Main:snapshot(full, startup)
     local state = self.store and self:skeleton_state()
     return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
         npc = self.driver and self.driver:report() or nil,
+        npc_live_reload = self.live_reload and self.live_reload:report() or nil,
         npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
         outfit_source = self.saved_outfits and {active=self.store.outfit_source,
-            selected=self.store.value.outfit_source, saved_status=self.saved_outfits.status,
+            selected=self.outfit_sources and self.outfit_sources:requested() or self.store.value.outfit_source,
+            switch=self.outfit_sources and self.outfit_sources:report(), saved_status=self.saved_outfits.status,
             cached_at_start=self.saved_outfits.cached_at_start,
             saved_role=self.saved_outfits.snapshot and self.saved_outfits.snapshot.role,
             saved_count=self.saved_outfits.snapshot and #self.saved_outfits.snapshot.rows} or nil,
         personal_face_cache = self.personal_faces and self.personal_faces:report(self.assembly.personal_face_initial)
             or self.assembly and self.assembly.personal_face_initial,
-        npc_configuration = full and self.service and { application = self.active_npc_mode == "static" and "next_game_process" or "next_natural_load",
+        npc_configuration = full and self.service and { application = "immediate_when_ready",
             saved = copy(self.store.value.npc), pending = copy(self.service.pending),
             pending_revisions = copy(self.service.pending_revisions), revision = self.service.policy.revision } or nil,
         visibility = self.visibility and self.visibility:snapshot(full) or { available = false },

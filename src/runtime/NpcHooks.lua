@@ -79,8 +79,7 @@ function Hooks:install()
     assert(not self.attempted, "NPC hooks already attempted")
     self.attempted = true
     local methods = {}
-    -- Static adoption and late-lookup compensation both use the two actual
-    -- controller inputs and their destruction; no package discovery is needed.
+    -- Static resources enter through the controller's input or its native relay.
     local static = self.driver.assembly and self.driver.assembly.mode == "static"
     for _, spec in ipairs(definitions) do
         if not static or spec.phase == "input" or spec.phase == "destroy" then
@@ -145,7 +144,9 @@ function Hooks:install()
                     args[3] = replacement
                     argument_changed = true
                     local stats = self.driver.stats
-                    if stats then stats.dynamic_input_rewrites = stats.dynamic_input_rewrites + 1 end
+                    if stats and not transaction.rebound then
+                        stats.dynamic_input_rewrites = stats.dynamic_input_rewrites + 1
+                    end
                 end
             end)
             if not ok then
