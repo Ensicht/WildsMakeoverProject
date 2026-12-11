@@ -13,7 +13,7 @@ end
 function Queue:add(identity)
     assert(type(identity.slot) == "number" and identity.slot % 1 == 0 and identity.slot >= 0, "invalid player slot")
     assert(type(identity.hunter_id) == "string" and type(identity.control_key) == "string", "missing expected identity")
-    local key = identity.control_key .. ":" .. identity.hunter_id
+    local key = identity.control_key .. ":" .. identity.hunter_id .. ":" .. identity.slot
     if self.keys[key] then return false end
     -- Repeated UI requests cannot create unbounded work in a 100-person lobby.
     if self:count() >= 512 then return false end

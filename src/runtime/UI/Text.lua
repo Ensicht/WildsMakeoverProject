@@ -1,4 +1,4 @@
-local Text = {}
+local Text = {feedback_color = 0xff46a2ff}
 local cache = { values = {} }
 
 -- Keep user-provided names as unformatted text.
@@ -8,25 +8,28 @@ function Text.colored(imgui,value,color)
     else imgui.text(value) end
 end
 
-function Text.bold(imgui, value, id, width, height, color)
+function Text.bold(imgui, value, color, frame_padding)
     color = color or 0xffeeeeee
-    local list = imgui.get_window_draw_list and imgui.get_window_draw_list()
-    if list and list.add_text and imgui.invisible_button and imgui.get_cursor_screen_pos then
-        local position = imgui.get_cursor_screen_pos()
-        -- Only one item contributes to layout, so the next control stays on this row.
-        imgui.invisible_button(id, Vector2f.new(width, height))
-        list:add_text(position, color, value)
-        list:add_text(Vector2f.new(position.x + 1, position.y), (color & 0x00ffffff) | 0xc0000000, value)
-    else
-        Text.colored(imgui, value, color)
+    local origin = imgui.get_cursor_pos and imgui.set_cursor_pos and imgui.same_line and imgui.get_cursor_pos()
+    if origin and frame_padding and imgui.item_size then
+        -- 行首的标签先登记同排复选框的边框内距，建立 ImGui 的基线。
+        imgui.item_size(origin, origin, frame_padding)
+        imgui.same_line()
+        imgui.set_cursor_pos(origin)
+    end
+    Text.colored(imgui, value, color)
+    if origin then
+        -- ImGui 沿用当前行的文字基线，两次绘制只在水平方向错开一像素。
+        imgui.same_line()
+        imgui.set_cursor_pos(Vector2f.new(origin.x + 1, origin.y))
+        Text.colored(imgui, value, (color & 0x00ffffff) | 0xc0000000)
     end
 end
 
-function Text.heading(imgui, value, id)
+function Text.heading(imgui, value)
     local scalable = imgui.push_font_size and imgui.pop_font_size
     if scalable then imgui.push_font_size(imgui.calc_text_size("Ag").y * 1.35) end
-    local size = imgui.calc_text_size(value)
-    Text.bold(imgui, value, id, size.x + 1, size.y)
+    Text.bold(imgui, value)
     if scalable then imgui.pop_font_size() end
 end
 
@@ -35,7 +38,7 @@ local function available_width(imgui)
         and imgui.get_window_size().x - imgui.get_cursor_pos().x - 32 or 400
 end
 
-function Text.wrap(imgui,value,color,inline,limit,bold_id)
+function Text.wrap(imgui,value,color,inline,limit,bold)
     if inline then
         imgui.same_line()
         if available_width(imgui) < 100 then imgui.new_line() end
@@ -56,11 +59,16 @@ function Text.wrap(imgui,value,color,inline,limit,bold_id)
         end
         cache.values[value]=display
     end
-    if bold_id and imgui.calc_text_size then
-        local size = imgui.calc_text_size(display)
-        Text.bold(imgui, display, bold_id, size.x + 1, size.y, color)
+    if bold then Text.bold(imgui, display, color)
+    else Text.colored(imgui, display, color) end
+end
+
+function Text.feedback(imgui, value, inline)
+    if inline then
+        imgui.same_line()
+        Text.bold(imgui, value, Text.feedback_color)
     else
-        Text.colored(imgui,display,color)
+        Text.wrap(imgui, value, Text.feedback_color, false, nil, true)
     end
 end
 

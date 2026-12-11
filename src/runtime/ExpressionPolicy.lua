@@ -118,7 +118,7 @@ function Policy:is_priority_npc(subject)
     return record.kind == "npc" and self:_is_priority(record, now) == true
 end
 
-function Policy:_allow(subject, sks, parked)
+function Policy:_allow(subject, sks, parked, skip_distance)
     if not self.enabled or subject == nil then return nil end
     local now, recital
     if self.options.recital_target then
@@ -144,6 +144,7 @@ function Policy:_allow(subject, sks, parked)
     if self:_is_priority(record, now) then return true end
     if sks and self.disable_sks then return false end
     if not sks and self:_quest_paused(record, now) then return false end
+    if skip_distance then return true end
     local allowed = self:_allow_distance(record, subject, now)
     -- Only a proven NPC coordinate miss may delay a parked admission. Other
     -- callers keep the fail-open result for incomplete or exceptional reads.
@@ -205,6 +206,34 @@ function Policy:allow_dynamic_sks(subject, screen_enabled, native_hidden)
         return view:allow(actor, record.npc_root, now)
     end
     return true
+end
+
+-- SKS keeps admitted rigs registered across a soft pause. The initial
+-- admission still honors the explicit no-SKS rule for ordinary NPCs.
+function Policy:allow_native_sks_admission(subject)
+    return self:_allow(subject, true, false, true)
+end
+
+-- nil leaves the rig to SKS (player, unknown owner, previews and cutscenes).
+-- A soft pause keeps existing expression weights. Stop also suppresses the
+-- first automatic frame and is independent of the distance/view settings.
+function Policy:native_sks_mode(subject, screen_enabled)
+    if not self.enabled or subject == nil then return nil end
+    local now = self.now()
+    local recital = self.options.recital_target and self.options.recital_target(now)
+    if not recital and self:_context() ~= "gameplay" then return nil end
+    local record, actor = self:_actor_record(subject, now)
+    if record.kind ~= "npc" or not record.npc_root then return nil end
+    local priority = self:_is_priority(record, now) == true
+    if recital then
+        return record.npc_root == recital and (priority or not self.disable_sks) and "run" or "stop"
+    end
+    if not priority and (self.disable_sks or self:_quest_paused(record, now)) then return "stop" end
+    if not priority and self:_allow_distance(record, actor, now) == false then return "pause" end
+    local view = screen_enabled and self.screen_optimization and self.options.view
+    if view and (not priority or self:_quest_state(now) ~= true)
+        and view:allow(actor, record.npc_root, now) == false then return "pause" end
+    return "run"
 end
 
 function Policy:allow_expression(subject) return self:_allow(subject, false) end

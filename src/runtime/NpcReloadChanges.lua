@@ -16,18 +16,18 @@ local function group(value)
         state_key=value.state_key, origin=value.origin}
 end
 
-local function outfit_scope(scope, id)
+local function outfit_scope(scope, id, kind)
     local assigned, excluded = Rules.for_actor(scope, id)
     return {assigned=group(assigned), excluded=excluded, disabled=Rules.disabled(scope,id),
-        states=Rules.npc_state(scope,id)}
+        states=kind == "npc" and Rules.npc_state(scope,id) or nil}
 end
 
-local function outfit_targets(old, current)
+local function outfit_targets(old, current, kind)
     local ids = {}
     local function collect(scope)
         for _, source in ipairs({scope, scope.external or empty}) do
             for _, field in ipairs({"assigned", "excluded", "disabled", "states"}) do
-                for id in pairs(source[field] or empty) do ids[Identity.rule_id(id)] = true end
+                for id in pairs(source[field] or empty) do ids[Rules.target_id(kind,id)] = true end
             end
         end
     end
@@ -35,25 +35,30 @@ local function outfit_targets(old, current)
     collect(current)
     local changed = {}
     for id in pairs(ids) do
-        if not Values.same(outfit_scope(old,id),outfit_scope(current,id)) then changed[id] = true end
+        if not Values.same(outfit_scope(old,id,kind),outfit_scope(current,id,kind)) then changed[id] = true end
     end
     return next(changed) and changed or nil
 end
 
-local function outfits(before, old_index, value, index)
-    local old, current = old_index.npc, index.npc
+local function outfits(before, old_index, value, index, kind)
+    local old, current = old_index[kind], index[kind]
+    if not old or not current then return nil end
     local global = before.general.enabled ~= value.general.enabled
         or before.outfit_source ~= value.outfit_source
         or before.replacement.random_mode ~= value.replacement.random_mode
         or not Values.same(before.replacement.weights,value.replacement.weights)
         or not Values.same(group(old.category_assignment),group(current.category_assignment))
         or not Values.same(old.category_excluded,current.category_excluded)
-    for _, field in ipairs({"random_enabled", "male_to_female", "wyverian_enabled", "small_wyverian_enabled"}) do
-        global = global or before.npc[field] ~= value.npc[field]
+    local section = kind == "hunter" and "hunters" or "npc"
+    local left, right = before[section], value[section]
+    global = global or left.random_enabled ~= right.random_enabled or left.male_to_female ~= right.male_to_female
+    if kind == "npc" then
+        global = global or left.wyverian_enabled ~= right.wyverian_enabled
+            or left.small_wyverian_enabled ~= right.small_wyverian_enabled
     end
     if global then return true end
     if old == current then return nil end
-    return outfit_targets(old,current)
+    return outfit_targets(old,current,kind)
 end
 
 local function pool(value)
@@ -70,25 +75,32 @@ local function personal_face(value)
     return selected and {pool=selected} or nil
 end
 
-local function faces(before, value)
+local function faces(before, value, kind)
+    if before.face_matching == value.face_matching and (before.face_matching or before.general == value.general) then
+        return nil
+    end
     local old = FaceRules.compile(FaceRules.from_settings(before))
     local current = FaceRules.compile(FaceRules.from_settings(value))
     local old_default = #old.default.ids > 0 and old.default or old.stock
     local new_default = #current.default.ids > 0 and current.default or current.stock
-    if old.keep_original.npc ~= current.keep_original.npc
+    if old.keep_original[kind] ~= current.keep_original[kind]
         or not Values.same(pool(old_default),pool(new_default)) then return true end
     local ids = {}
     for _, source in ipairs({old.by_actor,current.by_actor}) do
         for actor in pairs(source) do
-            local id = actor:match("^npc/(.+)$")
+            local id = actor:match("^" .. kind .. "/(.+)$")
             if id then ids[id] = true end
         end
     end
     local changed = {}
     for id in pairs(ids) do
-        local key = FaceRules.actor("npc",id)
+        local key = FaceRules.actor(kind,id)
         if not Values.same(personal_face(old.by_actor[key]),personal_face(current.by_actor[key])) then
-            for _, member in ipairs(Identity.author_members(id)) do changed[Identity.rule_id(member)] = true end
+            if kind == "npc" then
+                for _, member in ipairs(Identity.author_members(id)) do changed[Identity.rule_id(member)] = true end
+            else
+                changed[id] = true
+            end
         end
     end
     return next(changed) and changed or nil
@@ -115,7 +127,12 @@ local function variants(before, value)
 end
 
 function Changes.compare(before, old_index, value, index)
-    return {outfits=outfits(before,old_index,value,index), faces=faces(before,value), variants=variants(before,value)}
+    return {outfits=outfits(before,old_index,value,index,"npc"), faces=faces(before,value,"npc"),
+        variants=variants(before,value)}
+end
+
+function Changes.hunters(before, old_index, value, index)
+    return {outfits=outfits(before,old_index,value,index,"hunter"), faces=faces(before,value,"hunter")}
 end
 
 return Changes

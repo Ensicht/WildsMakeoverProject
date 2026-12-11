@@ -288,7 +288,7 @@ local function same_input_receiver(entry, info)
     return not (entry.info.input_event and info.input_event) or entry.info.actor_key == info.actor_key
 end
 
-function Driver:prepare(event, owner, incoming, accessor)
+function Driver:prepare(event, owner, incoming, accessor, publication)
     if not self:needs_inputs() then return nil end
     self.stats.events = self.stats.events + 1
     local generation = self.generation
@@ -342,9 +342,23 @@ function Driver:prepare(event, owner, incoming, accessor)
             end
         end
     end
-    self:actor_life(info)
     local source = info.source
     if not source then return nil end
+    if publication then
+        -- 此次只补交已经封存的静态外观，不能进入实时抽选或克隆路径。
+        if info.npc_id ~= publication.id or info.key ~= publication.owner
+            or info.actor_key ~= publication.actor or self.api.identity(source) ~= publication.input
+            or not info.context or not info.input_event or self.entries[info.key]
+            or self.live_reload:owns(info.npc_id)
+            or not self.assembly:closed_setup(info.npc_id,info.source_uri)
+            or policy and policy.disabled_reason and policy:disabled_reason(info)
+            or not self.native:owns_input(info,source) or generation ~= self.generation then
+            return nil, "static_revisit_not_current"
+        end
+        self:actor_life(info)
+        return self.assembly:observe(self,info)
+    end
+    self:actor_life(info)
     if self.live_reload and self.live_reload.observe_variant then
         self.live_reload:observe_variant(info,self.api.identity(source))
     end
@@ -728,7 +742,7 @@ end
 
 -- Construct before asking the game to destroy any model. The normal input hook
 -- consumes this transaction when the entity schedules its visual controller.
-function Driver:reload(id, prepared, still_queued)
+function Driver:reload(id, prepared, still_queued, edit_face)
     if self.explicit_reload then return false, nil, "npc_busy" end
     local generation = self.generation
     local function is_current()
@@ -737,18 +751,29 @@ function Driver:reload(id, prepared, still_queued)
     local target, reason = self.native:reload_target(id)
     if not target then return false, nil, reason end
     if not is_current() then return false, nil, "reload_owner_changed" end
-    if prepared and (self.api.identity(target.owner) ~= prepared.owner or target.actor ~= prepared.actor
-        or self.api.identity(target.source) ~= prepared.input or self.live_reload:owns(id)) then
-        return false, nil, "reload_owner_changed"
+    local publication = prepared and prepared.late_publication and prepared
+    if prepared then
+        local owner, input = self.native:key(target.owner), self.api.identity(target.source)
+        if publication and not prepared.owner then
+            prepared.id, prepared.owner, prepared.actor, prepared.input = id, owner, target.actor, input
+        end
+        if owner ~= prepared.owner or target.actor ~= prepared.actor or input ~= prepared.input
+            or self.live_reload:owns(id) then
+            return false, nil, "reload_owner_changed"
+        end
     end
     local frame = self.native.with_global_frame
     if type(frame) ~= "function" then return false, nil, "native_global_frame_unavailable" end
     -- Appearance factories return native temporaries before Lua can retain
     -- them. Keep deferred releases suspended through the complete prebuild.
-    local tx, why, unchanged = frame(function() return self:prepare("recreate",target.owner,target.source) end)
+    local tx, why, unchanged = frame(function() return self:prepare("recreate",target.owner,target.source,nil,publication) end)
     if not is_current() then
         if tx then self:finish(tx, false) end
         return false, nil, "reload_owner_changed"
+    end
+    if publication and (not tx or not tx.rebound or not tx.entry) then
+        if tx then self:finish(tx, false) end
+        return false, nil, why or "static_revisit_not_current"
     end
     if not tx and why == "native_unmodified" then
         return true, {owner=unchanged.key, actor=unchanged.actor_key,
@@ -769,7 +794,7 @@ function Driver:reload(id, prepared, still_queued)
     tx.is_current = is_current
     self.explicit_reload = tx
     local called, failure = pcall(self.native.request_reload,self.native,target,tx.replacement,
-        tx.previous and tx.previous.replacement,function() return tx.accepted == true end,is_current)
+        tx.previous and tx.previous.replacement,function() return tx.accepted == true end,is_current,edit_face)
     if self.explicit_reload == tx then self.explicit_reload = nil end
     tx.is_current = nil
     if not tx.finished then self:finish(tx,false) end
@@ -777,7 +802,8 @@ function Driver:reload(id, prepared, still_queued)
         return false, nil, not called and tostring(failure) or "reload_not_accepted"
     end
     local token = {owner=tx.info.key, actor=tx.info.actor_key, input=self.api.identity(tx.replacement),
-        outfit=tx.entry and tx.entry.outfit}
+        outfit=tx.entry and tx.entry.outfit, edit_face=edit_face,
+        selected_face=edit_face and tx.entry and tx.entry.ticket and tx.entry.ticket.face_template ~= nil}
     return true, token
 end
 

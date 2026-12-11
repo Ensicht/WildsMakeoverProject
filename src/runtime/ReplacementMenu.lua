@@ -77,6 +77,63 @@ local function name_of(main, id, t)
     return t[common_names[id]] or line(App.npc_name(main, id)) or id
 end
 
+-- 两张规则表共用按 ID 查到的玩家资料。姓名只用于显示。
+local function hunter_display_owner(panel)
+    return panel.face_editor and panel.category_peer or panel
+end
+
+function Panel:hunter_display_revision()
+    return hunter_display_owner(self).hunter_label_revision
+end
+
+function Panel:remember_hunter_rows(rows)
+    local owner = hunter_display_owner(self)
+    for _, row in ipairs(rows) do
+        local id = Rules.target_id("hunter", row.hunter_id)
+        if id then
+            local known = owner.hunter_labels or {}
+            local identity = Rules.target_id("hunter", row.identity)
+            if not Rules.native_hunter_id(identity) then identity = nil end
+            if Rules.native_hunter_id(id) then identity = identity or id end
+            local previous = known[identity or id]
+            identity = identity or previous and previous.identity
+            local short = not Rules.native_hunter_id(id) and id or previous and previous.short
+            local name = line(row.name) or previous and previous.name
+            if not previous or previous.identity ~= identity or previous.short ~= short or previous.name ~= name then
+                local profile = {identity=identity, short=short, name=name}
+                known[id] = profile
+                if identity then known[identity] = profile end
+                if short then known[short] = profile end
+                owner.hunter_labels = known
+                owner.hunter_label_revision = (owner.hunter_label_revision or 0) + 1
+            end
+        end
+    end
+end
+
+function Panel:role_display(main, t, kind, id, info)
+    local name = info and line(info.name)
+    if kind == "npc" then return name or name_of(main,id,t), id end
+
+    local names = App.settings_view(main).hunters.names or empty
+    local known = hunter_display_owner(self).hunter_labels
+    local profile = known and known[id]
+    local display_id = profile and profile.short or id
+    if Rules.native_hunter_id(display_id) then
+        display_id = display_id:sub(1,6) .. "…" .. display_id:sub(-4)
+    end
+    name = name or profile and profile.name or line(names[id])
+        or profile and (line(names[profile.short]) or line(names[profile.identity]))
+    return name or display_id, display_id, name
+end
+
+function Panel:target_label(main, t, target)
+    local kind, id = target.kind, target.id
+    if not id then return t["scope_" .. kind] end
+    local name, display_id = self:role_display(main,t,kind,id)
+    return t[kind] .. ": " .. name .. (name ~= display_id and " (" .. display_id .. ")" or "")
+end
+
 function Panel.new(display)
     local roles, outfits, rules = Table.new(), Table.new(), Table.new()
     roles.reserved_height = true
@@ -109,7 +166,11 @@ function Panel:nearby(main)
     self.hunters = empty
     self.hunter_generation = App.hunter_generation(main)
     local ok, rows, reason = pcall(App.nearby_hunters, main)
-    if ok and type(rows) == "table" then self.hunters = rows; return true end
+    if ok and type(rows) == "table" then
+        self.hunters = rows
+        self:remember_hunter_rows(rows)
+        return true
+    end
     return false, not ok and tostring(rows) or reason or "hunter_search_unavailable"
 end
 
@@ -165,20 +226,26 @@ function Panel:role_rows(main, t)
     elseif self.hunter_generation == App.hunter_generation(main) then source = self.hunters end
     source = source or empty
     local prefilled = self.prefilled_role
+    local names, identity_revision
+    if self.kind == "hunter" then
+        if self.source == "lookup" and self.role_source ~= source then self:remember_hunter_rows(source) end
+        names, identity_revision = App.settings_view(main).hunters.names, self:hunter_display_revision()
+    end
     if self.role_source == source and self.role_language == t and self.role_kind == self.kind
-        and self.role_prefill == prefilled then return end
+        and self.role_prefill == prefilled and self.role_names == names and self.role_identity_revision == identity_revision then return end
     self.role_source, self.role_language, self.role_kind, self.role_prefill = source, t, self.kind, prefilled
+    self.role_names, self.role_identity_revision = names, identity_revision
     local rows, seen = {}, {}
     local function add(row)
         local raw = type(row) == "string" and row or row.npc_id or row.hunter_id
         local key = self.role_id and self:role_id(raw, type(row) == "table" and row) or Rules.target_id(self.kind, raw)
         if key and not seen[key] then
             local info = type(row) == "table" and row or empty
-            local name = line(info.name) or (self.kind == "npc" and name_of(main,key,t)) or key
+            local name, display_id, known_name = self:role_display(main,t,self.kind,key,info)
             local distance = type(info.distance) == "number" and info.distance == info.distance
                 and info.distance >= 0 and info.distance < math.huge and info.distance or nil
-            rows[#rows+1] = {id=key,name=name,cells={name,key,distance and string.format("%.1f m",distance) or ""},
-                sort={[3]=distance or false}, search=(name .. " " .. key .. " " .. (info.identity or "")):lower(),
+            rows[#rows+1] = {id=key,name=name,known_name=known_name,cells={name,display_id,distance and string.format("%.1f m",distance) or ""},
+                sort={[3]=distance or false}, search=(name .. " " .. display_id .. " " .. key .. " " .. (info.identity or "")):lower(),
                 gender=info.gender or info.source_gender, identity=info.identity}
             seen[key] = true
         end
@@ -298,20 +365,17 @@ end
 
 function Panel:rule_rows(main, t)
     local value = App.settings_view(main)
-    local weights = value.replacement.weights
+    local weights, identity_revision = value.replacement.weights, self:hunter_display_revision()
     local source, names = value.replacement.rules, value.hunters.names
     local external = App.external_rule_rows(main)
     if self.rule_external ~= external or self.rule_source ~= source or self.rule_catalog ~= self.outfit_by_id or self.rule_language ~= t
-        or self.rule_names ~= names or self.rule_weights ~= weights then
+        or self.rule_names ~= names or self.rule_weights ~= weights or self.rule_identity_revision ~= identity_revision then
         self.rule_source, self.rule_catalog, self.rule_language = source, self.outfit_by_id, t
         self.rule_names, self.rule_weights, self.rule_external = names, weights, external
+        self.rule_identity_revision = identity_revision
         local rows, groups = {}, {}
         local function append(key, target, records, entry)
-            local label = t["scope_" .. target.kind]
-            if target.id then
-                local name = target.kind == "npc" and name_of(main,target.id,t) or line(names[target.id]) or target.id
-                label = t[target.kind] .. ": " .. name .. (name ~= target.id and " (" .. target.id .. ")" or "")
-            end
+            local label = self:target_label(main,t,target)
             local statuses, details = {}, {}
             if entry then
                 label = t.external .. " · " .. label
@@ -349,7 +413,7 @@ function Panel:rule_rows(main, t)
                 details[1] = t.prefill_hint
             end
             local status = table.concat(statuses," · ")
-            local search = {label,status}
+            local search = {label,status,target.id}
             local assigned = outfit_summary(records.assign,self.outfit_by_id,t,search)
             local excluded = outfit_summary(records.exclude or records.skip,self.outfit_by_id,t,search)
             if records.assign then search[#search+1] = t.assign end
@@ -431,7 +495,7 @@ function Panel:select_rule(main, t, row, column)
     local target, id = record.target, record.target.id
     if target.kind ~= "both" then self:set_category(main,target.kind,false) end
     self.prefilled_role = id and (target.kind == "npc" and {npc_id=id}
-        or {hunter_id=id,name=App.settings_view(main).hunters.names[id]})
+        or {hunter_id=id})
     self.roles:clear()
     self.roles:search("")
     self:role_rows(main,t)

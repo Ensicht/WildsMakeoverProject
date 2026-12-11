@@ -299,18 +299,21 @@ local function weighted_order(pools, seed, actor)
     return out
 end
 
-function Sources:choose(actor, prefer_ready, capture_private, native_female, alias)
+function Sources:choose(actor, prefer_ready, capture_private, native_female, alias, wait_for_preferred)
     assert(type(actor) == "string" and actor ~= "", "missing face recipient")
-    local pools, original
+    local pools, original, personal_key
     if self.matching then
         local canonical
-        pools, original, canonical = self.matching:layers(actor, native_female == true, alias)
+        pools, original, canonical, personal_key = self.matching:layers(actor, native_female == true, alias)
         if original and #pools == 0 then return nil, "original_face" end
         actor = canonical or actor
         -- A role's female and male recipients can have different eligibility.
         if native_female then actor = actor .. "/female" end
     end
-    local chosen = self.chosen[actor]
+    -- 网络对象先可按原生 ID 读取，短 ID 可能稍后到达。默认池之前
+    -- 的结果只在无个人规则时沿用，不能盖过后来解析出的个人规则。
+    local choice_key = self.matching and (#actor .. ":" .. actor .. (personal_key or "")) or actor
+    local chosen = self.chosen[choice_key]
     if chosen and not capture_private then
         local face, proof = cached_source(self, chosen)
         if face then return face, chosen, proof end
@@ -381,7 +384,7 @@ function Sources:choose(actor, prefer_ready, capture_private, native_female, ali
                     error=snapshot_error}
                 -- NPC setup needs a ready source at the native input boundary.
                 -- Once chosen, only that source can be refreshed for this actor.
-                if chosen or not (prefer_ready or self.previous_personal_faces or self.matching) then
+                if chosen or wait_for_preferred or not (prefer_ready or self.previous_personal_faces or self.matching) then
                     return nil, "face_sources_pending", detail
                 end
                 pending = pending or detail
@@ -392,7 +395,7 @@ function Sources:choose(actor, prefer_ready, capture_private, native_female, ali
         if face then
             -- Retry a temporarily unreadable preferred source on the next
             -- natural input. Static publication still consumes one receipt.
-            if not (self.matching and pending and not self.snapshot) then self.chosen[actor] = id end
+            if not (self.matching and pending and not self.snapshot) then self.chosen[choice_key] = id end
             -- An NPC projection owns its wrapper. Only detached donor templates
             -- and frozen graph values are reusable.
             if not capture_private then self.snapshots[id], self.proofs[id] = face, proof end

@@ -49,6 +49,7 @@ local words = {
     policy_active = {"NPC 距离策略生效", "NPC distance policy active"}, policy_bound = {"NPC 策略已绑定", "NPC policy bound"},
     companion = {"SKS 配套模块", "SKS companion"}, lazy_playback = {"回放监听按需启用", "On-demand playback listeners"},
     streaming_cleanup = {"移除角色清理中的强制完整回收", "Skip forced full collection during rig cleanup"},
+    already_released = {"引用已释放", "References already released"},
     skipped_full_gc = {"已跳过强制完整回收", "Forced full collections skipped"},
     original_calls = {"保留原清理调用", "Original cleanup calls retained"},
     cleanup_reason = {"清理优化详情", "Cleanup optimization detail"},
@@ -143,6 +144,7 @@ local messages = {
     private_bridge_response_missing = {"缺少私有桥接回执", "Private bridge receipt missing"},
     validation_failed = {"校验失败", "Validation failed"},
     collect_only_verified = {"已确认仅包含强制完整回收，实际引用清理保持原样", "Collect-only function verified; actual reference cleanup unchanged"},
+    held_collect_verified = {"已接入原生引用释放状态，跳过同步完整回收", "Native release state retained; synchronous full collection skipped"},
     cleanup_module_unavailable = {"清理优化模块不可用，保留原路径", "Cleanup optimization module unavailable; original path retained"},
     not_checked = {"尚未检查清理入口", "Cleanup entry not yet checked"},
     original_before_invoke_only = {"仅在调用前回退原路径", "Original-path fallback before invocation only"},
@@ -250,7 +252,7 @@ local function describe(name, record, language, write)
             else line(key, words.missing[index]) end
         end
         if type(companion.streaming_cleanup) == "table" then
-            for _, key in ipairs({"skipped_full_gc", "original_calls"}) do field(key, companion.streaming_cleanup) end
+            for _, key in ipairs({"skipped_full_gc", "already_released", "original_calls"}) do field(key, companion.streaming_cleanup) end
             if companion.streaming_cleanup.reason then
                 line("cleanup_reason", localized(companion.streaming_cleanup.reason, index, messages))
             end

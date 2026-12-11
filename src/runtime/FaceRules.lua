@@ -130,14 +130,15 @@ function Match:layers(actor, female, alias)
     local kind, id = actor:match("^(%a+)/(.+)$")
     local key = Rules.actor(kind, id)
     local alternate = alias and Rules.actor(kind, alias)
-    local personal = self.by_actor[key] or (alternate and self.by_actor[alternate])
-    if female and personal and personal.action == "keep_original" then return {}, true, key end
+    local personal_key = self.by_actor[key] and key or alternate and self.by_actor[alternate] and alternate
+    local personal = personal_key and self.by_actor[personal_key]
+    if female and personal and personal.action == "keep_original" then return {}, true, key, personal_key end
     local pools = {}
     if personal and personal.pool and #personal.pool.ids > 0 then pools[#pools+1] = personal.pool end
-    if female and self.keep_original[kind] then return pools, true, key end
+    if female and self.keep_original[kind] then return pools, true, key, personal_key end
     if #self.default.ids > 0 then pools[#pools+1] = self.default end
     pools[#pools+1] = self.stock
-    return pools, false, key
+    return pools, false, key, personal_key
 end
 
 function Match:customizes_female(kind, id)

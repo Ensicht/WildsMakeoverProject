@@ -36,12 +36,12 @@ function HookDriver:failed(stage, error_text, detail)
     pcall(self.report, stage, tostring(error_text):sub(1, 512), detail)
 end
 
-function HookDriver:before(kind, control, incoming, thread_id)
+function HookDriver:before(kind, control, incoming, thread_id, live)
     if self.faulted then return nil, "faulted" end
     self.stats.events = self.stats.events + 1
     local event_number = self.stats.events
     self.stats.by_event[kind] = (self.stats.by_event[kind] or 0) + 1
-    if kind == "reload" and not self.state.selection.enabled then
+    if not live and kind == "reload" and not self.state.selection.enabled then
         self.stats.ignored = self.stats.ignored + 1
         self.stats.skipped.native_pending_passthrough = (self.stats.skipped.native_pending_passthrough or 0) + 1
         return nil, "native_pending_passthrough"
@@ -50,6 +50,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
     local generation = self.state.selection.generation
     local checkpoint = "control_address"
     local diagnostic_owner, control_key, source_body_id, target_body_id, scene_stage, scene_rule
+    local appearance_plan
     local ok, reason = xpcall(function()
         local key = tostring(control:get_address())
         control_key = key
@@ -63,7 +64,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
         self.busy[busy_key], self.preparing[key] = frame, frame
         local paused = self.state.records[key]
         local reload_source
-        if kind == "reload" and paused and not paused.suspended and paused.applied then
+        if not live and kind == "reload" and paused and not paused.suspended and paused.applied then
             checkpoint = "reload_source"
             reload_source = self.api:source(incoming)
             local incoming_gender = reload_source and reload_source.gender
@@ -102,6 +103,12 @@ function HookDriver:before(kind, control, incoming, thread_id)
         if not owner then
             if why == "player_departing" then self.state:forget(key) end
             return why
+        end
+        if live then
+            if owner.hunter_id ~= live.hunter_id or owner.control_key ~= live.control_key then
+                return "live_owner_changed"
+            end
+            owner.assignment_id = owner.assignment_id or live.assignment_id
         end
         diagnostic_owner = owner
         local participates, disabled_reason = true, nil
@@ -181,7 +188,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
             elseif kind == "create" then
                 plan, why = self.state:create(owner, current)
                 frame.creation_receipt = self.state:creation_receipt(owner)
-            else plan, why = self.state:reload(owner, current) end
+            else plan, why = self.state:reload(owner, current, live and not live.outfit) end
             if not plan and self.state.appearance
                 and (current.gender == "male" and not self.state.male_to_female
                     or current.gender == "female" and self.state.appearance.has_owned_face
@@ -194,6 +201,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
         end
         if not plan then return why or "no_plan" end
         if plan.record.source.gender ~= current.gender then return "source_gender_changed" end
+        plan.live_face = live and live.face or nil
         target_body_id = plan.body_id
         -- A bounded scalar trail survives later recovery; it is not a render
         -- completion log and never retains a character or creation packet.
@@ -208,6 +216,7 @@ function HookDriver:before(kind, control, incoming, thread_id)
         if self.state.appearance then
             checkpoint = "gender_appearance"
             frame.trace.phase = checkpoint
+            appearance_plan = plan
             local converted, conversion_reason, failure = self.state.appearance:apply(owner, original, frame.replacement, plan, self.state, kind)
             if not converted then
                 if self.state:is_current(plan) then plan.record.appearance_failure = failure end
@@ -219,9 +228,16 @@ function HookDriver:before(kind, control, incoming, thread_id)
                 local restore = kind ~= "request" and unavailable_face[conversion_reason]
                     and self.state:restore_plan(owner, current)
                 if not restore then return conversion_reason end
+                checkpoint = "clone_with_slots"
                 frame.replacement = self.api:clone_with_slots(original, restore.wanted)
-                local restored, restore_reason = self.state.appearance:apply(owner, original, frame.replacement, restore, self.state, kind)
-                if not restored then frame.replacement = nil; return restore_reason end
+                checkpoint, appearance_plan = "gender_appearance", restore
+                local restored, restore_reason, restore_failure = self.state.appearance:apply(
+                    owner, original, frame.replacement, restore, self.state, kind)
+                if not restored then
+                    if self.state:is_current(restore) then restore.record.appearance_failure = restore_failure end
+                    frame.replacement = nil
+                    return restore_reason
+                end
                 frame.restoring, plan = true, restore
                 frame.trace.face_status, frame.trace.target_gender = conversion_reason, restore.target_gender
             end
@@ -271,6 +287,18 @@ function HookDriver:before(kind, control, incoming, thread_id)
         if frame.context then pcall(self.api.restore_context, self.api, frame.context) end
         if frame.busy_key and self.busy[frame.busy_key] == frame then self.busy[frame.busy_key] = nil end
         local captured = type(reason) == "table" and reason or capture_failure(reason)
+        -- 私有外观副本尚未交给引擎。此处的失败不应停用其他角色的入口。
+        if checkpoint == "gender_appearance" and appearance_plan and frame.replacement and not frame.context then
+            local label = "native_appearance_prepare_failed"
+            if self.state:is_current(appearance_plan) then
+                appearance_plan.record.appearance_failure = {
+                    step=checkpoint, reason=captured.message, traceback=captured.traceback}
+            end
+            frame.trace.face_status = label
+            self.stats.ignored = self.stats.ignored + 1
+            self.stats.skipped[label] = (self.stats.skipped[label] or 0) + 1
+            return nil, label, captured.message
+        end
         self:failed(kind .. "_pre", captured.message, {
             checkpoint=checkpoint, traceback=captured.traceback, event=kind,
             event_number=event_number, generation=generation, thread_id=thread_id,
@@ -344,6 +372,26 @@ function HookDriver:lifecycle(kind, control)
         if kind == "unbind" then self.state:unbind(key) else self.state:forget(key) end
     end)
     if not ok then self:failed("lifecycle", err) end
+end
+
+function HookDriver:submit_live(control, ticket, thread_id, request, is_current)
+    local frame, reason, detail = self:before("reload", control, ticket.original, thread_id, request)
+    if not frame or not frame.plan then return nil, reason, detail end
+    -- The prepared frame already owns the matching control/thread. A nested
+    -- native request on this control must consume the submitted input as-is.
+    local called, receipt, native_reason = pcall(self.api.request_reload, self.api, control, ticket, frame.replacement,
+        function()
+            return is_current() and self.state:is_current(frame.plan)
+                and (frame.plan.face_source_revision == nil
+                    or frame.plan.face_source_revision == self.state.appearance.face_source_revision)
+        end)
+    if called and receipt then
+        receipt.face_source = (frame.restoring or frame.plan.restore_female_face) and "original"
+            or frame.plan.face_source_revision and frame.plan.record.template_kind or nil
+    end
+    self:after(frame, not called or not receipt)
+    if not called then return nil, "native_reload_failed", tostring(receipt):sub(1, 256) end
+    return receipt, native_reason
 end
 
 function HookDriver:with_bypass(control, thread_id, operation)

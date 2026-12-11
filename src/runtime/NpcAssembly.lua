@@ -242,7 +242,7 @@ local function sealed_publication(self, bytes, coverage, materials)
         and type(published.states) == "table" and type(published.published) == "number",
         "native_publication_plan_changed")
     local pending, verified, count, faces_pending = {}, {}, 0, 0
-    local setup_inputs = {}
+    local setup_inputs, closed_setup_ids = {}, {}
     local face_states, face_index, staged, binding_rejections = {}, {}, {}, {}
     for _, row in ipairs(self.face_states or {}) do staged[resource_key(row.asset)] = row end
     for key, row in pairs(materials) do pending[key] = row end
@@ -335,6 +335,10 @@ local function sealed_publication(self, bytes, coverage, materials)
                     row.setup_visual, row.setup_source, row.setup_native_id = setup_key, setup_source, setup_native_id
                     row.setup_warmup = record.public_entrance_closed ~= nil or record.route == "owned_shared_catalog_relay"
                     setup_inputs[row.npc .. ":" .. row.setup_source] = row
+                    if record.public_entrance_closed then
+                        row.setup_public_closed = true
+                        closed_setup_ids[row.npc] = true
+                    end
                     verified[setup_key], face_index[setup_key] = row, face_state
                     if record.public_entrance_closed and instance_key ~= setup_key then
                         verified[instance_key] = nil
@@ -370,7 +374,7 @@ local function sealed_publication(self, bytes, coverage, materials)
     self.reason = self.binding_rejections and "partial_instance_binding" or
         (published.published == 0 and (published.reason or "no_files_leased") or nil)
     self.accepted, self.count, self.prepared = verified, count-faces_pending, true
-    self.setup_inputs = setup_inputs
+    self.setup_inputs, self.closed_setup_ids = setup_inputs, closed_setup_ids
     if #face_states > 0 then self.face_states, self.face_index = face_states, face_index end
 end
 
@@ -404,6 +408,12 @@ end
 
 -- Menu overrides use original data from a distinct resource path. The frozen
 -- publication and its already-held inputs remain immutable.
+function Assembly:closed_setup(id, uri)
+    local key = resource_key(uri)
+    local row = key and self.setup_inputs and self.setup_inputs[id .. ":" .. key]
+    return row and row.setup_public_closed == true
+end
+
 function Assembly:live_source(asset, family, reader)
     if not self.api or type(self.api.baseline) ~= "function" then return nil, "baseline_api_unavailable" end
     local key = resource_key(asset)

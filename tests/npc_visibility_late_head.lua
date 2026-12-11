@@ -336,3 +336,37 @@ do
     assert(calls==count,"retired head adapter was called again")
 end
 print("PASS ordinary helmet adaptation shares late head scheduling and completion without hiding the face")
+
+do
+    local env=fixture(false)
+    local runtime, entry, creator=env.runtime,env.entry,env.creator
+    local revision=runtime:sks_face_revision()
+    assert(revision>0 and runtime:sks_faces()[1]==env.face.transform,"ordinary ready Face is not inventoried")
+    assert(#runtime:sks_faces()==1 and runtime:sks_face_revision()==revision,"query must not wake SKS")
+    assert(runtime:accepted(entry) and runtime:sks_face_revision()==revision,"unchanged creator woke SKS")
+    creator.fields._VisualSetting=entry.source
+    assert(#runtime:sks_faces()==0,"old creator VisualSetting supplied a Face")
+    creator.fields._VisualSetting=entry.replacement
+    creator.ready=false
+    assert(#runtime:sks_faces()==0,"unfinished creator supplied a Face")
+    creator.ready=true
+    local own=env.face.transform.parent
+    env.face.transform.parent=go().transform
+    assert(#runtime:sks_faces()==0,"face from another actor's hierarchy was supplied")
+    env.face.transform.parent=own
+
+    local next_face=env.part(FACE,entry.info.object)
+    creator.fields._Object,creator.fields._Mesh=next_face.object,next_face.mesh
+    env.root.parts[FACE]=next_face.object
+    assert(#runtime:sks_faces()==0,"unregistered replacement leaked into the inventory")
+    assert(runtime:accepted(entry))
+    assert(runtime:sks_faces()[1]==next_face.object.transform and runtime:sks_face_revision()==revision+1,
+        "current recreated Face was not registered once")
+    assert(runtime:retire(entry) and #runtime:sks_faces()==0 and runtime:sks_face_revision()==revision+2,
+        "retired Face retained its SKS slot")
+
+    local another=fixture(false)
+    assert(another.runtime:scene(1) and #another.runtime:sks_faces()==0,
+        "face inventory carried an actor into the next generation")
+end
+print("PASS SKS inventory uses current ordinary Face identity and increments only on mount or retirement")

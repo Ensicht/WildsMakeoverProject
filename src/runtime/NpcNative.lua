@@ -1,8 +1,10 @@
 local Armor = require("WildsMakeoverProject.ArmorProfile")
+local FaceCodec = require("WildsMakeoverProject.StaticFaceCodec")
 
 local Native = {}
 Native.__index = Native
 local event_proof
+local armor_creator_array = "app.mcNpcVisualController.cHunterEquipCreator.cArmorCreator[]"
 local adult_female = { [1] = 5, [2] = 6, [3] = 7, [4] = 8 }
 local adult_male = { [5] = 1, [6] = 2, [7] = 3, [8] = 4 }
 local sized_humans = { [9] = true, [10] = true, [11] = true, [13] = true }
@@ -96,12 +98,27 @@ function Native:reload_target(id)
         actor=self.api.identity(root), access=access}
 end
 
+function Native:armor_creators(owner)
+    local equip = owner:get_field("_HunterEquipCreator")
+    local creators = equip and equip:get_field("_ArmorCreator")
+    local definition = creators and creators:get_type_definition()
+    if not definition or definition:get_full_name():gsub("%+", ".") ~= armor_creator_array then return nil end
+    -- 装备列表可能以普通托管对象返回，通过原生数组方法读回。
+    if not self.armor_creator_at then
+        local array = self.sdk.find_type_definition("System.Array")
+        local length = array and array:get_method("GetLength(System.Int32)")
+        local get = definition:get_method("Get(System.Int32)")
+        if not length or not get then return nil end
+        self.armor_creator_length, self.armor_creator_at = length, get
+    end
+    return creators, self.armor_creator_length:call(creators, 0)
+end
+
 function Native:variant_target(id, outfits)
     local target, reason = self:reload_target(id)
     if not target then return false, nil, reason end
-    local equip = target.owner:get_field("_HunterEquipCreator")
-    local creators = equip and equip:get_field("_ArmorCreator")
-    local chest = creators and creators:get_size() >= 2 and creators:get_element(1)
+    local creators, count = self:armor_creators(target.owner)
+    local chest = count and count >= 2 and self.armor_creator_at:call(creators, 1)
     local object = chest and chest:get_field("_Object")
     if not object or object:call("get_Valid") ~= true then
         local expected, instantiated = self:source_body_id(target.source,true)
@@ -152,7 +169,7 @@ local function check_reload_scope(native, target, is_current)
     if loading then error("reload_scene_pending", 0) end
 end
 
-function Native:request_reload(target, replacement, owned_input, is_accepted, is_current)
+function Native:request_reload(target, replacement, owned_input, is_accepted, is_current, edit_face)
     if type(self.with_global_frame) ~= "function" then error("native_global_frame_unavailable",0) end
     local character, controller, appearance, unapplicable, root, cleared, held
     local function rollback_appearance()
@@ -189,9 +206,11 @@ function Native:request_reload(target, replacement, owned_input, is_accepted, is
                 error("reload_owner_changed", 0)
             end
             check_reload_scope(self, target, is_current)
-            if replacement and owned_input and self:same(owned_input,target.source)
-                and target.source:get_field("_CharacterEditAppearance") ~= nil
-                and replacement:get_field("_CharacterEditAppearance") == nil then
+            local previous_face = owned_input and self:same(owned_input, target.source)
+                and owned_input:get_field("_CharacterEditAppearance")
+            local replacement_face = replacement and replacement:get_field("_CharacterEditAppearance")
+            if replacement and previous_face
+                and (replacement_face == nil or edit_face and not self:same(previous_face, replacement_face)) then
                 assert(type(is_accepted)=="function","NPC appearance acceptance unavailable")
                 root=target.owner:get_field("_Owner")
                 assert(self:same(target.owner:get_field("_VisualSetting"),target.source)
@@ -206,9 +225,8 @@ function Native:request_reload(target, replacement, owned_input, is_accepted, is
                     assert(self.api.retain(appearance)==true,"NPC appearance snapshot retain failed")
                     held=true
                     cleared=true
-                    -- setAppearance(nil) retains this copied appearance; the head
-                    -- joints callback can still apply its player editing parts.
-                    -- REF's typed reference setter retains/exchanges/releases.
+                    -- 原生入口可保留旧捏脸。清除或更换已接管的捏脸时，
+                    -- 先撤掉旧数据，再让本次原生重建初始化脸部。
                     controller:set_field("_Appearance",nil)
                     controller:set_field("IsUnapplicable",true)
                     assert(controller:get_field("_Appearance")==nil
@@ -227,20 +245,61 @@ function Native:request_reload(target, replacement, owned_input, is_accepted, is
     end
 end
 
+function Native:reload_face_status(target, token, appearance, chara)
+    local model = target.source:get_field("_ModelData")
+    local head = model and model:get_field("_FaceInfo")
+    local creator = target.owner:get_field("_FaceCreator")
+    -- 已完成的脸部创建器必须使用本次输入和脸部资料。原生会复制 Prefab。
+    if not head or not creator or not head:get_field("_Prefab") or not creator:get_field("_Prefab")
+        or not self:same(creator:get_field("_VisualSetting"),target.source)
+        or not self:same(creator:get_field("_ModelInfo"),head) or creator:call("get_IsReady") ~= true then
+        return false, "face_creator_pending"
+    end
+    local face, mesh = creator:get_field("_Object"), creator:get_field("_Mesh")
+    if not face or face:call("get_Valid") ~= true or not mesh
+        or not self:same(self:component(face,"via.render.Mesh"),mesh)
+        or not self:same(mesh:call("get_GameObject"),face)
+        or mesh:call("get_MeshReady()") ~= true or mesh:call("get_MaterialReady()") ~= true then
+        return false, "face_mesh_pending"
+    end
+    if token.selected_face then
+        local expected = appearance and appearance:get_field("_Appearance")
+        local applied = chara and chara:get_field("_Appearance")
+        local style = expected and expected:call("get_PhysiqueStyle")
+        if math.type(style) ~= "integer" or style <= 0 or not applied or applied:call("get_PhysiqueStyle") ~= style then
+            return false, "face_appearance_pending"
+        end
+        if not self:same(expected,applied) then
+            -- 只比较脸部字段。游戏可按接收者调整身体、语音和装备。
+            local requested = FaceCodec.capture_live_face(self.sdk,expected)
+            local actual = requested and FaceCodec.capture_live_face(self.sdk,applied)
+            if not actual or not FaceCodec.same_live_face(requested,actual) then
+                return false,"face_appearance_pending"
+            end
+        end
+    end
+    if self.api.identity(target.owner:get_field("_Owner")) ~= target.actor
+        or not self:same(target.owner:get_field("_VisualSetting"),target.source)
+        or not self:same(target.owner:get_field("_FaceCreator"),creator) then
+        return false, "reload_owner_changed"
+    end
+    return true
+end
+
 function Native:reload_status(id, token)
     local target, reason = self:reload_target(id)
     if not target then return false, reason == "npc_busy" and "model_pending" or reason end
     if self:key(target.owner) ~= token.owner or target.actor ~= token.actor
         or self.api.identity(target.source) ~= token.input then return false, "reload_owner_changed" end
+    -- 原生角色未被修改时，已经核对当前模型与输入，无需读取游戏原脸的编辑控制器。
+    if token.unchanged and not token.needs_restore then return true end
     if token.outfit and not token.variant_only then
-        local equip = target.owner:get_field("_HunterEquipCreator")
-        local creators = equip and equip:get_field("_ArmorCreator")
-        if not creators then return false, "armor_pending" end
-        local count = creators:get_size()
+        local creators, count = self:armor_creators(target.owner)
+        if not count or count < 5 then return false, "armor_pending" end
         -- WMP outfit inputs instantiate the first five armor slots. The
         -- independent sixth slot can remain absent on the original actor.
         for i=0,4 do
-            local creator = i < count and creators:get_element(i)
+            local creator = self.armor_creator_at:call(creators, i)
             if not creator or creator:call("get_IsReady()") ~= true
                 or not self:same(creator:get_field("_VisualSetting"), target.source) then
                 return false, "armor_pending"
@@ -252,16 +311,19 @@ function Native:reload_status(id, token)
             end
         end
     end
-    if target.source:get_field("_CharacterEditAppearance") then
+    local appearance = target.source:get_field("_CharacterEditAppearance")
+    local chara
+    if appearance then
         local character = target.access and target.access:call("get_Character")
         local root = character and character:call("get_GameObject")
-        local chara = root and self.api.identity(root) == target.actor and character:call("get_CharaMakeController")
+        chara = root and self.api.identity(root) == target.actor and character:call("get_CharaMakeController")
         -- Body meshes can be ready while editing parts are still being built.
         -- The native finish getter short-circuits for an unapplicable source.
         if not chara or chara:get_field("IsUnapplicable") ~= false or chara:call("isFinishPartsSetup()") ~= true then
             return false,"head_parts_pending"
         end
     end
+    if token.edit_face then return self:reload_face_status(target,token,appearance,chara) end
     return true
 end
 

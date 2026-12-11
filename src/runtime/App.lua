@@ -3,6 +3,7 @@ local Values = require("WildsMakeoverProject.Config.Values")
 local App = {}
 local copy = Values.copy
 local FaceRules = require("WildsMakeoverProject.FaceRules")
+local Rules = require("WildsMakeoverProject.ReplacementRules")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 
 function App.failure_text(value)
@@ -118,6 +119,15 @@ function App:configure_face_sources(ids, matching)
         self.face_sources = appearance:configure_face_sources(require("WildsMakeoverProject.Remote.FaceSources"),
             ids, self.pool.seed)
         if self.face_sources and matching then self.face_sources.matching = FaceRules.compile(matching) end
+        local needs_alias = false
+        for _, rule in ipairs(matching and matching.rules or {}) do
+            local target = rule.target
+            if target.kind == "hunter" and not Rules.native_hunter_id(target.id) then
+                needs_alias = true
+                break
+            end
+        end
+        if runtime.api then runtime.api.needs_face_assignment_id = needs_alias end
     end
 end
 
@@ -149,7 +159,7 @@ function App:bind_replacement()
             local old, new = before.replacement, value.replacement
             local faces_changed = before.general.face_sources ~= value.general.face_sources
                 and not Values.same(before.general.face_sources, value.general.face_sources)
-            if value.face_matching and before.face_matching ~= value.face_matching then
+            if value.face_matching and not Values.same(before.face_matching,value.face_matching) then
                 self:configure_face_sources(FaceRules.references(value.face_matching), value.face_matching, true)
             elseif not value.face_matching and faces_changed then
                 self:configure_face_sources(value.general.face_sources)
@@ -175,8 +185,12 @@ function App:bind_replacement()
             if master then self:apply_performance() end
             local change = ReloadChanges.compare(before,old_index,value,index)
             if catalog_changed then change.outfits = true end
-            if self.live_reload and self.live_reload:configure(change) then
-                return true, (change.outfits or change.faces) and "reload_queued" or "avm_presets_saved"
+            local hunter_changes = ReloadChanges.hunters(before,old_index,value,index)
+            if catalog_changed then hunter_changes.outfits = true end
+            local hunter_queued = self.hunters.runtime:request_live(hunter_changes)
+            local npc_queued = self.live_reload and self.live_reload:configure(change)
+            if hunter_queued or npc_queued then
+                return true, (hunter_queued or change.outfits or change.faces) and "reload_queued" or "avm_presets_saved"
             end
             return true, before.compatibility ~= value.compatibility and "immediate" or "next_load"
         end,

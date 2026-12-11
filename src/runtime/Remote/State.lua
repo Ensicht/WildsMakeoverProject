@@ -100,6 +100,7 @@ function State:suspend(owner, reason, kind)
         record.pause_serial = (record.pause_serial or 0) + 1
         -- Forget stale input, not the hunter's encounter choice.
         record.source, record.source_revision, record.applied = nil, nil, nil
+        record.applied_body_id, record.applied_outfit_id = nil, nil
         record.created, record.precreate_request, record.deferred_request = false, nil, nil
     end
     -- A skipped native packet supersedes the saved source. A creation event can
@@ -191,10 +192,11 @@ function State:create(owner, current)
     return self:select(record)
 end
 
-function State:reload(owner, current)
+function State:reload(owner, current, preserve_outfit)
     local record = self:record(owner)
     local mapped = record.applied and record.source and record.source.gender == current.gender
         and self.slots.same(current.slots, record.applied)
+    local same_source = record.source and signature(current) == record.source_revision
     if not record.source then
         local saved = self.history[owner.hunter_id]
         if saved and saved.source.gender == current.gender and self.slots.same(current.slots, saved.applied) then
@@ -203,13 +205,20 @@ function State:reload(owner, current)
             self:save_source(record, current)
         end
         record.load_sequence = record.load_sequence + 1
-    elseif not mapped and signature(current) ~= record.source_revision then
+    elseif not mapped and not same_source then
         self:save_source(record, current)
         record.load_sequence = record.load_sequence + 1
     elseif record.deferred_request or record.load_sequence == 0 then
         record.load_sequence = record.load_sequence + 1
     end
     record.deferred_request = nil
+    if preserve_outfit and record.applied and (mapped or same_source) then
+        return {wanted=copy_slots(record.applied), body_id=record.applied_body_id, outfit_id=record.applied_outfit_id,
+            reason="face_only", record=record, target_gender=record.target_gender,
+            generation=self.selection.generation, source_revision=record.source_revision,
+            load_sequence=record.load_sequence, selection_revision=self.selection.revision,
+            encounter_serial=self.selection.encounters[record.hunter_id].serial}
+    end
     return self:select(record)
 end
 
@@ -228,6 +237,7 @@ function State:accepted(plan)
     if not self:is_current(plan) then return false end
     local record = plan.record
     record.applied = copy_slots(plan.wanted)
+    record.applied_body_id, record.applied_outfit_id = plan.body_id, plan.outfit_id
     record.target_gender = plan.target_gender or record.source.gender
     self.history[record.hunter_id] = { source = { gender = record.source.gender, body_id = record.source.body_id,
         slots = copy_slots(record.source.slots) }, applied = copy_slots(plan.wanted) }
@@ -264,6 +274,7 @@ function State:leave(control_key)
     self.selection:forget_instance(record.instance_key, self.selection.generation)
     record.pause_serial = (record.pause_serial or 0) + 1
     record.source, record.source_revision, record.applied = nil, nil, nil
+    record.applied_body_id, record.applied_outfit_id = nil, nil
     record.created, record.precreate_request, record.deferred_request = false, nil, nil
     record.suspended, record.suspended_reason = true, "different_stage"
 end
@@ -303,6 +314,7 @@ function State:restored(plan)
     if not self:is_current(plan) then return false end
     local record = plan.record
     record.applied = nil
+    record.applied_body_id, record.applied_outfit_id = nil, nil
     record.target_gender, record.template_kind, record.face_source_revision = record.source.gender, nil, nil
     if self.appearance then self.appearance:forget(record.key, true, record.hunter_id) end
     self.history[record.hunter_id] = nil

@@ -173,7 +173,7 @@ function Appearance:repaired_edit_field(name, node)
         return self.empty_edits
     end
     local empty_hash = empty_edit_hash(self)
-    if not Codec.has_unnamed_edit(values, empty_hash) then return node end
+    if not Codec.has_unnamed_edit(self.sdk, values, empty_hash) then return node end
     for _, id in ipairs(stock_edit_layouts) do
         local reference = self:fixed_face(id)
         local field = reference and reference:get_field(name)
@@ -574,16 +574,16 @@ end
 
 -- A native donor can still have a valid managed root after its edit data
 -- becomes unreadable. Refresh that snapshot once in the current native event.
-local function remote_face_copy(self, hunter_id, alias)
+local function remote_face_copy(self, hunter_id, alias, wait_for_preferred)
     local sources, actor = self.face_sources, "hunter/" .. tostring(hunter_id)
-    local donor, id = sources:choose(actor, true, nil, false, alias)
+    local donor, id = sources:choose(actor, true, nil, false, alias, wait_for_preferred)
     if not donor then return nil, id end
     local ok, target = pcall(self.copy, self, donor, false)
     if ok then return target, id end
     local failure = {step="selected_face_snapshot", source=id, reason=tostring(target):sub(1, 256)}
     if sources:discard_snapshot(id, donor) then
         self.stats.snapshot_retries = self.stats.snapshot_retries + 1
-        donor, id = sources:choose(actor, true, nil, false, alias)
+        donor, id = sources:choose(actor, true, nil, false, alias, wait_for_preferred)
         if donor then
             ok, target = pcall(self.copy, self, donor, false)
             if ok then
@@ -599,9 +599,9 @@ local function remote_face_copy(self, hunter_id, alias)
     return nil, "face_sources_pending", failure
 end
 
-function Appearance:template(hunter_id, voice, alias)
+function Appearance:template(hunter_id, voice, alias, wait_for_preferred)
     if self.face_sources and hunter_id then
-        local target, kind, failure = remote_face_copy(self, hunter_id, alias)
+        local target, kind, failure = remote_face_copy(self, hunter_id, alias, wait_for_preferred)
         if not target then
             -- Scene creation can precede face-source readiness. The last
             -- accepted template is private and contains no current equipment.
@@ -789,7 +789,7 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
     if not pool and not entry and not saved then return true end
     local key, record, revision = owner.control_key, plan.record, self.face_source_revision
     local assigned = false
-    local ok, accepted = pcall(function()
+    local ok, accepted, pending = pcall(function()
         local input = assert(original:call("get_Appearance"), "remote appearance unavailable")
         local owned = owns(entry, input) and entry or owns(saved, input) and saved
         if pool and self.face_compatibility then
@@ -800,12 +800,22 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
 
         local target, source
         if pool and (entry or self.count < 128) then
-            target, source = pool:choose("hunter/" .. tostring(owner.hunter_id), true, function(_, donor)
+            target, source = pool:choose("hunter/" .. tostring(owner.hunter_id), true, function(_, donor, _, id)
+                -- Fixed donors arrive as an ID so NPC graphs can stay detached.
+                -- A remote hunter's private edit input needs the managed donor here.
+                if not donor then
+                    local reason
+                    donor, reason = self:fixed_face(id)
+                    if not donor then return nil, "pending", reason end
+                end
                 return self:face_on_female(input, donor, true)
-            end, true, owner.assignment_id)
+            end, true, owner.assignment_id, plan.live_face)
         end
         -- The clone still carries its incoming appearance. A pending face
         -- source should not remove cosmetics already submitted for this hunter.
+        if not target and source == "face_sources_pending" and plan.live_face then
+            return false, source
+        end
         if not target and (not owned or source == "face_sources_pending") then return true end
         local original_face = owned and owned.original or self:copy(input)
         if not target then
@@ -834,11 +844,15 @@ function Appearance:apply_female(owner, original, replacement, plan, state, kind
         end
         return true
     end)
-    if ok then return accepted, not accepted and "superseded_female_face" or nil end
+    if ok then return accepted, pending or (not accepted and "superseded_female_face" or nil) end
     self:failed(accepted)
     -- A missing optional face can keep the outfit. Any failed assignment is
     -- discarded by the caller along with the private create-info clone.
-    return not assigned, assigned and "female_face_assignment_failed" or nil
+    if assigned or plan.live_face then
+        return false, assigned and "female_face_assignment_failed" or "female_face_prepare_failed",
+            {step="female_face", reason=tostring(accepted):sub(1, 256)}
+    end
+    return true
 end
 
 -- Factory-created XX nodes receive only cosmetic data. Equipment nodes retain the packet's values.
@@ -880,7 +894,7 @@ local function apply_selected_appearance(self, owner, original, replacement, pla
             step = "selected_face_template"
             local failure
             template, template_kind, local_hunter, local_input, voice, failure = self:template(
-                owner.hunter_id, voice, owner.assignment_id)
+                owner.hunter_id, voice, owner.assignment_id, plan.live_face)
             if not template then return false, template_kind, failure end
         end
         assert(not local_hunter or address(owner.hunter) ~= local_hunter,
@@ -986,7 +1000,7 @@ end
 
 -- 仅换装的来包仍持有原脸。需要补键时，将独立的外观随本次
 -- 装备请求交给引擎。已由 WMP 完成捏脸装配的输入已核对过键。
-function Appearance:repair_unchanged_input(original, replacement)
+local function repair_unchanged_input(self, original, replacement)
     local source = original:call("get_Appearance")
     if not source or address(source) ~= address(replacement:call("get_Appearance")) then return true end
     local ready, repaired = self:prepare_edit_input(source, incoming_edit_fields)
@@ -998,6 +1012,17 @@ function Appearance:repair_unchanged_input(original, replacement)
     end
     if repaired then self.stats.repaired_inputs = (self.stats.repaired_inputs or 0) + 1 end
     return true
+end
+
+function Appearance:repair_unchanged_input(original, replacement)
+    assert(address(original) ~= address(replacement), "appearance input clone is not independent")
+    -- 读取或写入私有副本失败时，当前请求退回原始输入。
+    local ok, ready, reason = pcall(repair_unchanged_input, self, original, replacement)
+    if not ok then
+        local message = type(ready) == "table" and ready.message or ready
+        return false, "native_edit_input_read_failed", {step="incoming_edit", reason=tostring(message):sub(1, 256)}
+    end
+    return ready, reason
 end
 
 function Appearance:apply(owner, original, replacement, plan, state, kind)

@@ -3,34 +3,49 @@ table.insert(package.searchers,1,function(name)
     local path=name:match("^WildsMakeoverProject%.(.+)$")
     if path then return assert(loadfile("src/runtime/"..path:gsub("%.","/")..".lua")) end
 end)
-local nata,alma = "NPC101_00_004","NPC102_00_001"
 local expected = {
-    zh={queued="已保存，当前场景 NPC 正在即时应用；联机猎人重载后生效",live="自动装配（含即时覆盖）",
-        count="即时覆盖目标：2 个 NPC",
-        summary="即时应用：排队 1 · 请求已接受 1 · 骨骼/显隐处理 1 · 已完成 1 · 失败 1 · 延后 2 · 未加载 1",
-        unloaded="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 0 · 未加载 1",
-        accepted="即时应用：排队 0 · 请求已接受 1 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 0 · 未加载 0",
-        finishing="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 1 · 已完成 0 · 失败 0 · 延后 0 · 未加载 0",
-        complete="即时应用：排队 0 · 请求已接受 0 · 骨骼/显隐处理 0 · 已完成 1 · 失败 0 · 延后 0 · 未加载 0"},
-    en={queued="Saved. Current-scene NPC updates queued; remote hunters update on reload.",live="Automatic assembly with live overrides",
-        count="Live overrides: 2 NPCs",
-        summary="Live update: queued 1 · accepted 1 · finishing 1 · complete 1 · failed 1 · deferred 2 · not loaded 1",
-        unloaded="Live update: queued 0 · accepted 0 · finishing 0 · complete 0 · failed 0 · deferred 0 · not loaded 1",
-        accepted="Live update: queued 0 · accepted 1 · finishing 0 · complete 0 · failed 0 · deferred 0 · not loaded 0",
-        finishing="Live update: queued 0 · accepted 0 · finishing 1 · complete 0 · failed 0 · deferred 0 · not loaded 0",
-        complete="Live update: queued 0 · accepted 0 · finishing 0 · complete 1 · failed 0 · deferred 0 · not loaded 0"},
+    zh={saved="已保存",ready="运行正常",live="正在应用外观",failed="部分外观更新失败",
+        summary="NPC：排队 1 · 请求已接受 1 · 骨骼/显隐处理 1 · 已完成 1 · 失败 1 · 延后 2 · 未加载 1",
+        hunter_summary="联机猎人：排队 0 · 请求已接受 1 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 0 · 未加载 2",
+        unloaded="NPC：排队 0 · 请求已接受 0 · 骨骼/显隐处理 0 · 已完成 0 · 失败 0 · 延后 1 · 未加载 1"},
+    en={saved="Saved",ready="Working normally",live="Applying appearances",failed="Some appearance updates failed",
+        summary="NPCs: queued 1 · accepted 1 · finishing 1 · complete 1 · failed 1 · deferred 2 · not loaded 1",
+        hunter_summary="Remote Hunters: queued 0 · accepted 1 · finishing 0 · complete 0 · failed 0 · deferred 0 · not loaded 2",
+        unloaded="NPCs: queued 0 · accepted 0 · finishing 0 · complete 0 · failed 0 · deferred 1 · not loaded 1"},
 }
-local report = {revision=3,pending=true,static_overrides={[nata]={},[alma]={}},instances={
+local report = {revision=3,instances={
     old={revision=2,status="failed"},
     a={revision=3,status="queued"}, b={revision=3,status="accepted"}, c={revision=3,status="applied"},
     d={revision=3,status="failed",reason="reload_rejected"}, e={revision=3,status="deferred"},
     f={revision=3,status="not_loaded"}, g={revision=3,status="scene_changed"},
-    h={revision=3,status="finishing",model_ready=true}, old_finishing={revision=2,status="finishing",model_ready=true},
+    h={revision=3,status="finishing"}, old_finishing={revision=2,status="finishing"},
 }}
+Vector2f={new=function(x,y) return {x=x,y=y} end}
+local orange, white = 0xff46a2ff, 0xffffffff
 local function fixture(Menu, language, receipt)
-    local printed,calls = {},0
+    local printed, tips, last, hover, reports, styles = {}, {}, nil, nil, 0, {}
+    local color, overlay
     local imgui={same_line=function() end,tree_pop=function() end,
-        text=function(value) printed[#printed+1]=value end,
+        calc_text_size=function(value) return {x=#value,y=16} end,
+        get_cursor_pos=function() return {x=14,y=20} end,
+        set_cursor_pos=function(position)
+            assert(position.x == 15 and position.y == 20)
+            overlay = true
+        end,
+        push_style_color=function(index,paint) assert(index==0); color=paint end,
+        pop_style_color=function(count) assert(count==1); color=nil end,
+        text=function(value)
+            if overlay then
+                assert(last==value and color == ((styles[value].color & 0xffffff) | 0xc0000000))
+                styles[value].passes=styles[value].passes+1
+                overlay=false
+            else
+                printed[#printed+1],last=value,value
+                styles[value]={color=color, passes=1}
+            end
+        end,
+        is_item_hovered=function() return last == hover end,
+        set_tooltip=function(value) tips[#tips+1]=value end,
         tree_node=function(label) return label:find("##WildsMakeoverProject",1,true)~=nil end}
     local menu=setmetatable({now=function() return 0 end,checkbox=function() end,
         settings=function() end,language=function() end,replacement={draw=function() end}},Menu)
@@ -38,57 +53,93 @@ local function fixture(Menu, language, receipt)
         assembly={stage="published",count=349,verified_instances=8,fallback_instances=3,
             report=function() error("menu must not scan publication resources") end},
         store={value={general={language=language,enabled=true},npc={replacement_mode="static"}}}}
-    if receipt then main.live_reload={report=function() calls=calls+1; return receipt end} end
-    return menu,main,function()
-        printed={}
+    if receipt then
+        main.live_reload={revision=receipt.revision,rows=receipt.instances,jobs={},
+            variant_rows=receipt.variants, variant_jobs={},
+            report=function() reports=reports+1; return receipt end}
+    end
+    return menu,main,function(hovered)
+        printed,tips,hover,styles={}, {}, hovered, {}
         menu:draw(imgui,main)
-        return table.concat(printed,"|"),calls
+        return table.concat(printed,"|"),table.concat(tips,"|"),reports,styles
     end
 end
 
 for _,provider in ipairs({"bonesystem","ubs","none"}) do
-    local path="src/runtime/Menu.lua"
-    local Menu=assert(loadfile(path))()
+    local Menu=assert(loadfile("src/runtime/Menu.lua"))()
     for language,t in pairs(expected) do
         local menu,main,draw=fixture(Menu,language,report)
         main.skeleton={provider=provider}
-        menu:result(true,"reload_queued",{npc=true,hunter=true,restart=true})
-        assert(menu.message == "reload_queued","static restart feedback hid queued status")
-        local text,calls=draw()
-        for _,value in ipairs({t.queued,t.live,t.count,t.summary}) do
-            assert(text:find(value,1,true),path.." missing "..language.." feedback: "..value)
-        end
-        assert(calls==1,"header requested more than one in-memory report")
-        menu:result(true,"reload_queued","rules_saved",{npc=true})
-        assert(menu.message == "reload_queued","rule success text hid queued status")
-        assert(draw():find(t.queued,1,true))
+        main.live_reload.jobs.a={revision=3}
+        local hunter_busy,hunter_reports = true,0
+        main.hunters={runtime={
+            live_status=function() return hunter_busy,false end,
+            live_report=function()
+                hunter_reports=hunter_reports+1
+                return {counts={accepted=1,not_loaded=2}}
+            end}}
+        menu:result(true,"reload_queued","rules_saved",{npc=true,hunter=true})
+        assert(menu.message == "saved","queued setting did not use the simple save feedback")
+        local text,tooltip,calls,styles=draw()
+        assert(text:find(t.live,1,true) and text:find(t.saved,1,true))
+        assert(styles[t.live].color==orange and styles[t.live].passes==1)
+        assert(styles[t.saved].color==orange and styles[t.saved].passes==2)
+        assert(not text:find(t.summary,1,true) and tooltip=="" and calls==0 and hunter_reports==0,
+            "header drew or requested persistent detailed report without hovering")
+        text,tooltip,calls=draw(t.live)
+        assert(tooltip:find(t.summary,1,true) and tooltip:find(t.hunter_summary,1,true))
+        assert(tooltip:find("reload_rejected",1,true) and calls==1 and hunter_reports==1)
+        main.live_reload.jobs.a=nil
+        assert(draw():find(t.live,1,true),"remote-only active work was not reflected")
+        hunter_busy=false
+        text,tooltip,calls,styles=draw()
+        assert(text:find(t.failed,1,true),"completed failure was hidden")
+        assert(styles[t.failed].color==orange and styles[t.failed].passes==1)
 
-        local _,_,unloaded=fixture(Menu,language,{revision=1,instances={[nata]={revision=1,status="not_loaded"}}})
-        assert(unloaded():find(t.unloaded,1,true),"unloaded NPC was counted as failure")
-        local _,_,accepted=fixture(Menu,language,{revision=1,instances={[nata]={revision=1,status="accepted"}}})
-        assert(accepted():find(t.accepted,1,true),"accepted request was counted as complete")
-        local _,_,finishing=fixture(Menu,language,{revision=1,instances={[nata]={revision=1,status="finishing",model_ready=true}}})
-        assert(finishing():find(t.finishing,1,true),"model-ready finishing NPC was omitted or counted as complete")
-        local _,_,complete=fixture(Menu,language,{revision=1,instances={[nata]={revision=1,status="applied",model_ready=true}}})
-        assert(complete():find(t.complete,1,true),"completed NPC was counted as still finishing")
+        local _,idle,quiet=fixture(Menu,language,{revision=1,instances={
+            unloaded={revision=1,status="not_loaded"}, departed={revision=1,status="scene_changed"}}})
+        local scans = 0
+        setmetatable(idle.live_reload.rows, {__pairs=function(rows)
+            scans=scans+1
+            return next,rows,nil
+        end})
+        text,tooltip,calls,styles=quiet()
+        assert(text:find(t.ready,1,true) and tooltip=="" and calls==0)
+        assert(styles[t.ready].color==white and styles[t.ready].passes==1)
+        local first_scan=scans
+        for _=1,5 do assert(quiet():find(t.ready,1,true)) end
+        assert(scans==first_scan,"idle status rescanned historical rows every frame")
+        text,tooltip,calls=quiet(t.ready)
+        assert(tooltip:find(t.unloaded,1,true) and calls==1,
+            "not-loaded and off-scene NPCs were counted as pending or hidden")
+        idle.hunters={runtime={
+            live_status=function() return false,true end,
+            live_report=function() return {counts={failed=1},failure={id="H123",reason="hunter_rejected"}} end}}
+        text,tooltip=quiet(t.failed)
+        assert(text:find(t.failed,1,true) and tooltip:find("hunter_rejected",1,true),
+            "remote-only failed refresh did not keep a headline and details")
+        idle.hunters={runtime={}}
+        assert(quiet():find(t.ready,1,true),"optional hunter diagnostics must not block the menu")
     end
 
-    -- Unqueued legacy/saved-source feedback retains the existing meanings.
     local menu=fixture(Menu,"zh")
     menu.active_npc_mode="static"
     menu:result(true,"next_load",{npc=true})
-    assert(menu.message=="npc_saved_static")
-    menu.active_npc_mode="dynamic"
-    menu:result(true,"next_load",{npc=true})
-    assert(menu.message=="npc_saved_dynamic")
+    assert(menu.message=="saved","automatic assembly did not permit simple saved feedback")
     menu:result(true,"next_load",{hunter=true})
-    assert(menu.message=="hunter_saved")
-    menu:result(true,"next_game_start")
+    assert(menu.message=="saved")
+    menu:result(true,"next_game_start",{npc=true})
     assert(menu.message=="restart_saved")
-    menu:result(true,"next_game_start","mode_pending")
+    menu:result(true,"reload_queued",{npc=true,restart=true})
+    assert(menu.message=="restart_saved","a mixed reset suppressed the actual restart requirement")
+    menu:result(true,"next_load","mode_pending")
     assert(menu.message=="mode_pending")
-    menu:result(false,"reload_queued",{npc=true})
-    assert(menu.message=="failed")
+    menu:result(true,"next_load","mode_current",{npc=true,restart=true})
+    assert(menu.message=="saved","returning to current mode still requested a restart")
+    menu:result(true,"reported")
+    assert(menu.message=="reported")
+    menu:result(false,"reload_rejected",{npc=true})
+    assert(menu.message=="failed" and menu.error=="reload_rejected")
 end
 
 for language, expected_issue in pairs({zh="同时检测到 BS 与 UBS",en="Both BS and UBS are installed"}) do
@@ -96,6 +147,20 @@ for language, expected_issue in pairs({zh="同时检测到 BS 与 UBS",en="Both 
     local _,main,draw=fixture(Menu,language)
     main.skeleton={provider="none",dependency_issue=function() return "skeleton_backend_conflict" end}
     assert(draw():find(expected_issue,1,true),"unified menu omitted the conflicting prerequisites")
+end
+
+do
+    local Menu=assert(loadfile("src/runtime/Menu.lua"))()
+    local menu,main,draw=fixture(Menu,"zh")
+    main.outfit_sources={status="preparing"}
+    menu:result(true,"source_preparing")
+    local text=draw()
+    assert(text:find("正在准备套装来源",1,true) and not text:find("完成后刷新列表和 NPC",1,true))
+    main.outfit_sources.status="ready"
+    assert(draw():find("已保存",1,true))
+    main.outfit_sources.status,main.outfit_sources.reason="failed","config_scan_failed"
+    local failing,tip=draw("套装来源准备失败")
+    assert(failing:find("套装来源准备失败",1,true) and tip:find("config_scan_failed",1,true))
 end
 
 do
@@ -139,4 +204,107 @@ do
         "advanced diagnostics can request the existing runtime-only mode for next startup")
 end
 
-print("NPC live reload menu feedback passed for BoneSystem and UBS in Chinese and English")
+do
+    local Menu=require("WildsMakeoverProject.Menu")
+    local menu,_,draw=fixture(Menu,"zh")
+    local now=0
+    menu.now=function() return now end
+    for _,action in ipairs({
+        {true,"next_game_start"}, {true,"reported"}, {true,"next_load","mode_pending"},
+        {true,"source_preparing"}, {false,"reload_rejected"},
+    }) do
+        menu:result(table.unpack(action))
+        local _,_,_,styles=draw()
+        local shown
+        for _,item in pairs(styles) do
+            if item.passes==2 then
+                assert(item.color==orange and item.passes==2)
+                shown=true
+            end
+        end
+        assert(shown, "temporary feedback must render in bold orange")
+    end
+    now=3
+    draw()
+    assert(not menu.message,"temporary feedback must clear after three seconds")
+end
+
+do
+    local Text=require("WildsMakeoverProject.UI.Text")
+    local x, row_y, previous_y, baseline, previous_baseline = 42, 20, 20, 6, 6
+    local lines, next_height = {}, 24
+    local ui = {
+        get_cursor_pos=function() return {x=x,y=row_y} end,
+        set_cursor_pos=function(pos) x,row_y=pos.x,pos.y end,
+        same_line=function() x,row_y,baseline=72,previous_y,previous_baseline end,
+        text=function(value)
+            lines[#lines+1]={x=x,y=row_y+baseline,value=value}
+            previous_y,previous_baseline,row_y,baseline=row_y,baseline,row_y+next_height,0
+        end,
+    }
+    ui.text("status next to a framed control")
+    Text.feedback(ui,"saved",true)
+    assert(#lines==3 and lines[1].y==26 and lines[2].y==26 and lines[3].y==26,
+        "bold text must inherit the current ImGui baseline on both passes")
+    assert(lines[3].x==lines[2].x+1 and row_y==44,"bold text must keep the row height")
+    Text.bold(ui,"heading")
+    assert(lines[4].y==44 and lines[5].y==44 and row_y==68,"plain rows must not receive a fixed vertical offset")
+    ui.item_size=function(origin, far, padding)
+        assert(origin.x==far.x and origin.y==far.y and padding==5)
+        previous_y,previous_baseline=row_y,padding
+    end
+    Text.bold(ui,"filter heading before checkbox",nil,5)
+    assert(lines[6].y==73 and lines[7].y==73 and row_y==92,
+        "a filter heading should align even when the framed control comes after it")
+    ui.set_cursor_pos=nil
+    Text.bold(ui,"portable text")
+    assert(#lines==8 and lines[8].y==92,"unsupported text layout must render normally")
+end
+
+do
+    local Basic=require("WildsMakeoverProject.BasicRulesMenu")
+    local Layout=require("WildsMakeoverProject.ReplacementLayout")
+    local original_draw=Basic.draw
+    local printed, clicked, configured, notifications
+    local noop=function() end
+    local imgui={get_window_size=function() return {x=570} end,
+        get_cursor_pos=function() return {x=0,y=0} end,
+        calc_text_size=function(value) return {x=#value,y=16} end,
+        set_cursor_pos=noop, set_next_item_width=noop, same_line=noop, end_table=noop, tree_pop=noop,
+        table_next_row=noop, table_headers_row=noop, table_setup_column=noop, table_set_column_index=noop,
+        text=function(value) printed[#printed+1]=value end,
+        combo=function() return false end, tree_node=function() return true end,
+        begin_table=function(name) assert(name=="WMPRuleModes"); return true end,
+        checkbox=function(id,value)
+            if id==clicked then return true,not value end
+            return false
+        end}
+    -- Isolate the actual options table and the layout before the two editors.
+    Basic.draw=function(ui) ui.text("following editor") end
+    local main={store={value={general={enabled=true},
+        npc={random_enabled=true},hunters={random_enabled=true},
+        face_matching={keep_original_for_female={npc=true,hunter=true}}}},
+        hunters={runtime={selection={generation=1}}},
+        configure=function(self,section,change)
+            assert(type(change.random_enabled)=="boolean")
+            self.store.value[section].random_enabled=change.random_enabled
+            configured[#configured+1]=section
+            return true,"immediate"
+        end}
+    local function options(click)
+        printed,clicked={},click
+        assert(Layout.draw(imgui,{},main,"zh",{heading="规则",npc="NPC",hunter="联机猎人",
+            assigned_only="仅按指定"},nil,nil,nil,function(ok) assert(ok); notifications=notifications+1 end))
+        return table.concat(printed,"|")
+    end
+    configured,notifications={},0
+    local initial=options()
+    assert(options("##WMPRuleRandomNpc")==initial and options()==initial)
+    assert(options("##WMPRuleRandomHunter")==initial and options()==initial)
+    assert(options("##WMPRuleRandomNpc")==initial)
+    assert(table.concat(configured,",")=="npc,hunters,npc" and notifications==3)
+    assert(main.store.value.npc.random_enabled and not main.store.value.hunters.random_enabled)
+    Basic.draw=original_draw
+end
+
+print("Menu feedback colors, tooltips, timeout and random checkbox layout passed")

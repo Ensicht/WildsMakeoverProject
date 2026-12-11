@@ -89,7 +89,7 @@ function Panel.new()
 end
 
 function Panel:role_id(raw, info)
-    local _, id = Rules.actor(self.kind, info and info.identity or raw)
+    local _, id = Rules.actor(self.kind, self.kind == "hunter" and info and info.identity or raw)
     return id
 end
 
@@ -114,7 +114,8 @@ function Panel:targets(main)
     local selected = self.roles.selection.selected
     for _, role in ipairs(self.roles.source or empty) do
         if selected[role.id] then
-            result[#result+1] = {kind=self.kind, id=role.id, female=self:genders_for(main, role.id, role.identity, role.gender)}
+            result[#result+1] = {kind=self.kind, id=role.id, name=role.known_name,
+                female=self:genders_for(main, role.id, role.identity, role.gender)}
         end
     end
     return result
@@ -215,15 +216,18 @@ function Panel:rule_rows(main, t)
     local assembly = main.assembly
     local publication = assembly and assembly.publication
     local cached = main.personal_faces and main.personal_faces.cached_states
+    local identity_revision = self:hunter_display_revision()
     if self.rules_value ~= value or self.rules_faces ~= by_id or self.rules_language ~= t
-        or self.rule_names ~= settings.hunters.names or self.rules_publication ~= publication or self.rules_cache ~= cached then
+        or self.rule_names ~= settings.hunters.names or self.rules_publication ~= publication or self.rules_cache ~= cached
+        or self.rule_identity_revision ~= identity_revision then
         self.rules_value, self.rules_faces, self.rules_language, self.rule_names = value, by_id, t, settings.hunters.names
-        self.rules_publication, self.rules_cache = publication, cached
+        self.rules_publication, self.rules_cache, self.rule_identity_revision = publication, cached, identity_revision
         self.all_rules, self.rules_by_id, self.rules_filter = {}, {}, nil
         local matching = Rules.compile(value)
         local function add(id, title, action, members, status, rule, kind)
             local row = {id=id,cells={title,t[action],members,status}, pinned=id == "default", global=rule == nil,
-                record=rule, kind=rule and rule.target.kind or kind, action=action, search=(title .. " " .. t[action] .. " " .. members .. " " .. status):lower()}
+                record=rule, kind=rule and rule.target.kind or kind, action=action,
+                search=(title .. " " .. (rule and rule.target.id or "") .. " " .. t[action] .. " " .. members .. " " .. status):lower()}
             self.all_rules[#self.all_rules+1], self.rules_by_id[id] = row, row
         end
         local ready, waiting = 0, false
@@ -250,8 +254,7 @@ function Panel:rule_rows(main, t)
         for _, rule in ipairs(value.rules) do
             local target = rule.target
             local key = Rules.actor(target.kind,target.id)
-            local name = target.kind == "npc" and (t[target.id] or App.npc_name(main,target.id)) or settings.hunters.names[target.id]
-            local title = (name and name ~= target.id and name .. " · " or "") .. target.id
+            local title = self:target_label(main,t,target)
             local status = rule.action ~= "keep_original"
                 and not any_ready(matching.by_actor[key].pool,by_id) and t.unavailable or ""
             add(key,title,rule.action,rule.sources and summarize(rule.sources,by_id) or t.original,status,rule)
@@ -278,10 +281,24 @@ local function save(main, next_value, reason)
 end
 
 function Panel:submit(main, action)
-    local value = App.settings_view(main).face_matching
     if action == "keep_original" and not self:can_keep_original(main) then return true, "unchanged" end
-    return save(main, Rules.edit(value,action,self.roles.all,
-        not self.roles.all and self:targets(main) or nil,self.outfits.selection:ids()))
+    local settings = App.settings_view(main)
+    local targets = not self.roles.all and self:targets(main) or nil
+    local value, reason = Rules.edit(settings.face_matching,action,self.roles.all,targets,self.outfits.selection:ids())
+    if value and self.kind == "hunter" and targets then
+        local selected, names, ids = {}, {}, {}
+        for _, target in ipairs(targets) do selected[target.id] = target.name end
+        for _, rule in ipairs(value.rules) do
+            local target = rule.target
+            local name = target.kind == "hunter" and selected[target.id]
+            if name then
+                names[target.id] = name
+                ids[#ids+1] = target.id
+            end
+        end
+        if #ids > 0 then return main.replacement:save_rules(settings.replacement,"hunter",ids,names,value) end
+    end
+    return save(main,value,reason)
 end
 
 function Panel:remove(main)
@@ -312,10 +329,9 @@ function Panel:edit_assignment(main, t, row)
     self.roles:clear()
     self.roles:search("")
     if target then
-        local saved = App.settings_view(main).hunters.names[target.id]
         self:set_category(main,target.kind,false)
         self.source, self.lookup = "edit", nil
-        self.override = {target.kind == "npc" and {npc_id=target.id} or {hunter_id=target.id,name=saved}}
+        self.override = {target.kind == "npc" and {npc_id=target.id} or {hunter_id=target.id}}
         self:role_rows(main,t)
         self.roles.selection:click(target.id)
     else

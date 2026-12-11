@@ -14,7 +14,7 @@ local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 Main.__index = Main
-Main.VERSION = "1.3.0"
+Main.VERSION = "1.3.1"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -278,7 +278,9 @@ function Main:install(entry_us)
         self.expression_policy:configure(self.store.value.performance,
             self.store.value.general.enabled)
         self.compatibility = m.Compatibility.new(env, { skeleton = self.skeleton,
-            expression_policy = self.expression_policy })
+            expression_policy = self.expression_policy,
+            sks_face_revision = function() return self.visibility and self.visibility:sks_face_revision() end,
+            sks_faces = function() return self.visibility and self.visibility:sks_faces() end })
         self.compatibility:configure(self.store.value.compatibility, self.store.value.general.enabled)
         local native = m.NpcNative.new(env.sdk, api, reader, m.NpcBinding.new(env.sdk), m.NpcHumanSize.new(env.sdk),
             self.hunters.runtime.state.appearance, assembly.api and assembly.api.with_global_frame)
@@ -340,7 +342,10 @@ function Main:install(entry_us)
                 if now >= next_static_check then
                     pending_static = prepare_static(true)
                     next_static_check = now + 0.25
-                    if timing and not pending_static then self:write_startup_receipt(timing, false, true) end
+                    if not pending_static then
+                        self.live_reload:queue_publication(assembly.closed_setup_ids)
+                        if timing then self:write_startup_receipt(timing, false, true) end
+                    end
                 end
             end
             local visibility_work = visibility and visibility:has_work()
@@ -387,6 +392,7 @@ function Main:install(entry_us)
             self.live_reload:configure(ReloadChanges.compare(assembly.frozen_settings,assembly.frozen_index,
                 self.store.value,self.store.index))
         end
+        if not pending_static then self.live_reload:queue_publication(assembly.closed_setup_ids) end
         if timing then timing:advance("menu_setup") end
         self.menu = m.Menu.new(env.sdk)
         self.ready, self.status = true, "ready"
@@ -450,6 +456,7 @@ function Main:snapshot(full, startup)
     return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
         npc = self.driver and self.driver:report() or nil,
         npc_live_reload = self.live_reload and self.live_reload:report() or nil,
+        hunter_live_reload = self.hunters and self.hunters.runtime:live_report() or nil,
         npc_assembly = self.assembly and self.assembly:report(full or startup) or nil,
         outfit_source = self.saved_outfits and {active=self.store.outfit_source,
             selected=self.outfit_sources and self.outfit_sources:requested() or self.store.value.outfit_source,

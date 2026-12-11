@@ -102,6 +102,24 @@ function Reload:observe(entry)
     return true
 end
 
+function Reload:queue_publication(ids)
+    if self.publication_queued or not ids or not next(ids) then return end
+    self.publication_queued = true
+    local revision, deadline = self.revision + 1, self.now() + 15
+    local queued = false
+    for id in pairs(ids) do
+        if not self:owns(id) and not self.jobs[id] then
+            self.jobs[id] = {prepared={late_publication=true}, revision=revision, due=0, deadline=deadline}
+            self.rows[id] = {status="queued", reason="static_publication_revisit", revision=revision}
+            queued = true
+        end
+    end
+    if queued then
+        self.revision = revision
+        if self.wake then self.wake() end
+    end
+end
+
 function Reload:queue_prepared(info, input)
     local id = info.npc_id
     if not info.context or not info.actor_key or not input or self:owns(id) or self.jobs[id] then return end
@@ -149,15 +167,17 @@ function Reload:configure(change)
     self.revision = self.revision + 1
     local targets = {}
     for _, id in ipairs(self.reader.ordered_ids) do
-        if Changes.affected(change.outfits,id) or Changes.affected(change.faces,id) then
+        local outfit, face = Changes.affected(change.outfits,id), Changes.affected(change.faces,id)
+        if outfit or face then
             local canonical = Identity.rule_id(id)
             local state = self.overrides[canonical] or {}
             self.overrides[canonical] = state
-            state.outfit = state.outfit or Changes.affected(change.outfits,id)
-            state.face = state.face or Changes.affected(change.faces,id)
-            if Changes.affected(change.outfits,id) then targets[canonical] = true end
+            state.outfit = state.outfit or outfit
+            state.face = state.face or face
+            if outfit then targets[canonical] = true end
             local previous = self.jobs[id]
-            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15}
+            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15,
+                face=face or previous and previous.face}
             self.rows[id] = {status="queued", revision=self.revision}
             cancel_backend(self, id, previous)
         end
@@ -207,7 +227,7 @@ local function step(self, id, job)
             return
         end
     else
-        ok, token, reason = self.driver:reload(id, job.prepared, function() return self.jobs[id] == job end)
+        ok, token, reason = self.driver:reload(id, job.prepared, function() return self.jobs[id] == job end, job.face)
         if self.jobs[id] ~= job then return end
         if ok then
             job.token,job.due=token,now+0.05
@@ -218,9 +238,10 @@ local function step(self, id, job)
     end
     job.reason,job.due=reason,now+0.1
     if reason == "npc_not_loaded" then
-        if job.prepared then job.reason = "static_owner_pending"; return end
+        if job.prepared and not job.prepared.late_publication then job.reason = "static_owner_pending"; return end
         return "not_loaded"
     end
+    if reason == "static_revisit_not_current" then return "skipped", reason end
     if reason == "reload_owner_changed" then return "deferred",reason end
     if reason and not reason:find("pending",1,true) and reason ~= "npc_busy" then return "failed",reason end
 end
@@ -299,7 +320,7 @@ function Reload:work()
             checked = checked + 1
             -- Skip unloaded targets without waiting another frame. Wait for
             -- the accepted native model before submitting another rebuild.
-            if not current or checked >= 8 or not (status == "not_loaded"
+            if not current or checked >= 8 or not (status == "not_loaded" or status == "skipped"
                 or job.token and job.token.unchanged and not job.token.needs_restore) then break end
         end
     end

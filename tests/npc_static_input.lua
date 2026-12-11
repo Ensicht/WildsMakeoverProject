@@ -180,6 +180,7 @@ local function driver(assembly)
     local native = {reader={fixed_ids={[nata]=4,[alma]=1}},
         valid=function(_, info) return info.valid ~= false end, core_category=function() return 1 end,
         same=function(_,a,b) return a==b end,
+        key=function(_,who) return who.id end,
         inspect=function(_,event,owner,incoming)
             return {key=owner.id,life_key=tostring(owner.id),npc_id=owner.npc,source=incoming,source_uri=incoming.uri,
                 family="human",route=event,input_event=true,actor_key=owner.id,owner=owner,source_gender=incoming.fields._Gender}
@@ -484,6 +485,9 @@ local function live_fixture(assembly, npc, original, options)
         d.native.reader.species, d.native.reader.skeletons = {HUMAN=0, RYUJIN=2}, {RYUJIN_NML=4, RYUJIN_SML=5}
         d.native.reader.family = require("WildsMakeoverProject.NpcReader").family
     end
+    if options.typed_key then
+        d.native.key = function(_, target) return "app.mcNpcVisualController:" .. tostring(target.id) end
+    end
     d.native.inspect = function(self, event, target, incoming, ...)
         if target == holder then
             local info = inspect(self, event, who, incoming, ...)
@@ -491,6 +495,7 @@ local function live_fixture(assembly, npc, original, options)
             return info
         end
         local info = inspect(self, event, target, incoming, ...)
+        info.key = self:key(target)
         info.family = options.family or info.family
         if options.scene_npc then info.context, info.accept_field = true, "_VisualSetting" end
         return info
@@ -500,7 +505,8 @@ local function live_fixture(assembly, npc, original, options)
         if options.not_loaded then return nil,"npc_not_loaded" end
         return {owner=who, source=who.current, actor=who.id}
     end
-    d.native.request_reload = function(_, target, replacement, owned_input, is_accepted)
+    d.native.request_reload = function(_, target, replacement, owned_input, is_accepted, _, edit_face)
+        options.edit_face = edit_face
         equal(scope_depth,0,"prebuild scope did not close before the native request")
         requests = requests + 1
         local prepared = assert(d.explicit_reload, "projection must exist before requesting native rebuild")
@@ -534,13 +540,13 @@ local function live_fixture(assembly, npc, original, options)
         equal(is_accepted(),options.accept ~= false,"native cleanup observes the final synchronous acceptance")
     end
     d.native.reload_status = function(_, _, token)
-        equal(token.owner, who.id, "render receipt owner")
+        equal(token.owner, d.native:key(who), "render receipt owner")
         equal(token.input, who.current.id, "render receipt input")
         if options.model_pending then return false, "model_pending" end
         return true
     end
     local reload = LiveReload.new({driver=d, reader={ordered_ids={npc}}, now=function() return clock end,
-        ready=function() return true end, complete=function() return "ready" end})
+        ready=function() return not options.loading end, complete=function() return "ready" end})
     d.live_reload = reload
     return {driver=d, service=service, who=who, reload=reload, options=options,
         advance=function() clock=clock+0.2 end, requests=function() return requests end,
@@ -557,7 +563,7 @@ end
 
 do
     local assembly = assemble({{nata,nata_path,nil,nil,true}})
-    local fixture = live_fixture(assembly,nata,original,{scene_npc=true})
+    local fixture = live_fixture(assembly,nata,original,{scene_npc=true,typed_key=true})
     local row = assembly.setup_inputs[nata .. ":" .. key(nata_path)]
     local input = assembly.resources[row.setup_visual]
     local model = input.fields._ModelData
@@ -603,6 +609,91 @@ do
     equal(fixture.reload.rows[alma].reason,"reload_owner_changed")
 end
 print("PASS asynchronous prepared USER is retained and only retried for its original owner and input")
+
+local function late_fixture()
+    local assembly = assemble({{alma,alma_path,alma_source,"shared_catalog_lookup_already_observed"}})
+    local fixture = live_fixture(assembly,alma,alma_original,{scene_npc=true,typed_key=true})
+    fixture.who.current = alma_original
+    local row = assert(assembly.setup_inputs[alma .. ":" .. key(alma_source)])
+    equal(assembly:closed_setup(alma, alma_source),true,"the sealed original entrance is closed")
+    fixture.reload:queue_publication(assembly.closed_setup_ids)
+    return fixture, assembly, assembly.resources[row.setup_visual]
+end
+
+do
+    local fixture, assembly, input = late_fixture()
+    fixture.options.loading = true
+    local model = input.fields._ModelData
+    input.fields._ModelData = nil
+    fixture.reload:work()
+    equal(fixture.requests(),0,"a late publication cannot rebuild during loading")
+    fixture.options.loading = false
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.requests(),0,"the private USER must finish loading before the rebuild")
+    equal(fixture.reload.jobs[alma].prepared.owner,fixture.driver.native:key(fixture.who),"retry pins the actual controller")
+    equal(fixture.reload.jobs[alma].prepared.input,alma_original.id,"retry pins the actual visual root")
+    input.fields._ModelData = model
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.requests(),1,"only the missed controller rebuilds")
+    equal(fixture.who.current,input,"the unchanged controller receives the original frozen choice")
+    equal(fixture.driver.stats.built,0,"late publication never builds a projection")
+    equal(fixture.service.draws,nil,"late publication never recomputes the draw")
+    equal(assembly:report().rebound_instances,1)
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.reload.rows[alma].status,"applied")
+    fixture.reload:queue_publication(assembly.closed_setup_ids)
+    fixture.advance()
+    equal(fixture.reload:work(),false,"the publication cannot queue itself again")
+    equal(fixture.requests(),1)
+end
+
+do
+    local fixture, _, input = late_fixture()
+    local model = input.fields._ModelData
+    input.fields._ModelData = nil
+    fixture.reload:work()
+    local replacement = visual(alma,1,9,0)
+    replacement.uri = alma_source
+    fixture.who.current = replacement
+    input.fields._ModelData = model
+    fixture.advance(); fixture.reload:work()
+    equal(fixture.requests(),0,"the same URI is insufficient after current input changes")
+    equal(fixture.who.current,replacement)
+    equal(fixture.reload.rows[alma].reason,"reload_owner_changed")
+end
+
+for _, kind in ipairs({"already_private","foreign_visual","not_loaded","disabled","overridden"}) do
+    local fixture, _, input = late_fixture()
+    if kind == "already_private" then
+        fixture.who.current = input
+    elseif kind == "foreign_visual" then
+        local foreign = visual(alma,1,9,0)
+        foreign.uri = "GameDesign/NPC/Foreign/VisualSetting.user"
+        fixture.who.current = foreign
+    elseif kind == "not_loaded" then
+        fixture.options.not_loaded = true
+    elseif kind == "disabled" then
+        fixture.service.policy.disabled_reason = function() return "npc_disabled" end
+    else
+        fixture.reload.overrides[alma] = {outfit=true}
+    end
+    fixture.reload:work()
+    equal(fixture.requests(),0,kind .. " cannot trigger an automatic private rebuild")
+    equal(fixture.driver.stats.built,0)
+    equal(fixture.service.draws,nil)
+    equal(fixture.reload:report().pending,false)
+end
+
+do
+    local fixture, assembly, input = late_fixture()
+    fixture.reload:scene()
+    fixture.reload:queue_publication(assembly.closed_setup_ids)
+    equal(fixture.reload:work(),false,"leaving the scene cancels the old publication retry")
+    equal(fixture.requests(),0)
+    local tx = accept(fixture.driver,fixture.who,alma_original)
+    equal(tx.replacement,input,"the next scene naturally receives the same published input")
+end
+print("PASS one closed publication uses its frozen native input once per current owner")
 
 -- Explicit prebuild runs on the Lua update callback, outside a native input
 -- event. The appearance factory must hand its result to a retained ticket
@@ -793,6 +884,10 @@ equal(chest_id(face_live.who.current),35,"face-only edit retains frozen outfit")
 equal(face_live.service.draws,nil,"face-only edit does not consult live outfit selector")
 equal(face_live.driver.entries[face_live.who.id].ticket.face_template,"current-face","face-only edit uses current face source")
 equal(face_live.service.current_faces,1,"current face source was actually materialized")
+equal(face_live.options.edit_face,true,"face edit did not reach native recreate")
+local face_receipt = face_live.reload.jobs[nata].token
+equal(face_receipt.edit_face,true,"face edit did not reach native completion")
+equal(face_receipt.selected_face,true,"selected donor was not included in the completion proof")
 print("PASS face-only edit keeps frozen outfit and refreshes the face source")
 
 local encounter_face=live_fixture(encounter_assembly,alma,alma_original)
