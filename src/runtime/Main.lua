@@ -13,8 +13,9 @@ local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
+local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 Main.__index = Main
-Main.VERSION = "1.3.1"
+Main.VERSION = "1.3.2-test1"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -182,13 +183,18 @@ function Main:install(entry_us)
             end
             return true
         end
-        self.hunters:set_listener(function(generation)
+        local reclamation = SceneReclamation.new(env.sdk, env.collectgarbage)
+        self.scene_reclamation = reclamation
+        self.hunters:set_listener(function(generation, kind, label)
+            local task = reclamation and self.ready and reclamation:prepare(self.driver, generation, kind, label)
             if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end
             if self.expression_policy then self.expression_policy:scene() end
             if self.personal_faces then self.personal_faces.job = nil end
+            if task and reclamation:arm(task) then self.hunters:wake() end
         end, function()
             self.closed, self.ready = true, false
+            if reclamation then reclamation:cancel("runtime_closed") end
             self.hunter_lookup:close()
             local api = self.hunters.runtime.api
             if api and api.close_hunter_lookup then api:close_hunter_lookup() end
@@ -380,7 +386,8 @@ function Main:install(entry_us)
             -- Waiting for a face or visibility retry leaves room for a catalog slice.
             if prepare_catalog then catalog_work = runtime:work_catalog_warmup() end
             local reload_work = self.live_reload:work()
-            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or source_work or reload_work
+            local reclaim_work = reclamation and reclamation:work(self.driver, runtime)
+            return lookup_work or pending_static or personal_work or visibility_work or catalog_work or source_work or reload_work or reclaim_work
         end)
         self:watch_saved_outfits()
         if pending_static then self.hunters:wake() end
@@ -476,6 +483,7 @@ function Main:snapshot(full, startup)
         npc_compatibility = self.hunters and self.hunters.pool.compatibility_provider
             and self.hunters.pool.compatibility_provider:snapshot() or nil,
         model_lifetime = { available = false, reason = "simple_load" },
+        scene_reclamation = full and self.scene_reclamation and self.scene_reclamation:report() or nil,
         skeleton = self.skeleton and self.skeleton.response or nil, errors = self.errors,
         compatibility = self.compatibility and self.compatibility:snapshot(full == true) or nil,
         expression_policy = self.expression_policy and self.expression_policy:snapshot() or nil,

@@ -1,6 +1,6 @@
 local Runtime = {}
 Runtime.__index = Runtime
-Runtime.VERSION = "1.3.1"
+Runtime.VERSION = "1.3.2-test1"
 local REPORT = "WildsMakeoverProject/HuntersReport.json"
 local CATALOG_WARMUP_WINDOW = 5
 local CATALOG_WARMUP_RETRY = 0.25
