@@ -1,8 +1,8 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.0.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.0` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.1.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.1` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
 
-在发行页下载的 `WildsMakeoverProject_v1.3.0_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
+在发行页下载的 `WildsMakeoverProject_v1.3.1_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
 ~~~powershell
 python -B tools/build_release.py --native native-inputs --out dist
@@ -13,7 +13,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 原生模块复编
 
-源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.0 的静态装配 DLL 沿用实机验收的产物，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
+源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.1 沿用 1.3.0 已实机验收的静态装配 DLL，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
 
 ## 首次菜单语言
 
@@ -23,7 +23,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 `compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test2 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
 
-随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 的构建入口在 `projects/WMPDependencyCompatibility/artifacts/sks-1.24-upstream/AdaptSKS124.py`，其中封存的 1.1.0 是兼容补丁重编的基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
+随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
 ```powershell
 python -B tools/build_release.py --out dist --native native-build --compatibility rebuilt-patches
@@ -32,7 +32,7 @@ python -B tools/build_release.py --out dist --native native-build --compatibilit
 
 WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Work/build`。同目录的 AVM test23 用于合并参考。
 
-后续版本在独立源码目录更新 source_manifest.json 中的版本及 Main.lua 中的显示版本，刷新被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
+后续版本更新 source_manifest.json、Main.lua、Remote/Runtime.lua 和 modinfo.ini 的版本，并刷新清单中被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
 
 ## SKS 兼容补丁复编
 
