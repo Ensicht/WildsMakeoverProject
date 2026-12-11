@@ -223,6 +223,18 @@ local function resolve_quest_menu_id()
     return quest_menu_id
 end
 
+function API.find_quest_gui(manager, menu_id)
+    return manager:call("getGUI(app.GUIID.ID)", menu_id)
+end
+
+function API.quest_list_parts(gui)
+    return gui:get_field("_QuestListParts")
+end
+
+function API.quest_list_active(parts)
+    return parts:call("get_IsActive")
+end
+
 -- NPC 对话本身不是全屏菜单；只在任务列表首次激活后锁存到整个 GUI 消失。
 local function read_quest_fullscreen_open()
     local menu_id = resolve_quest_menu_id()
@@ -232,9 +244,7 @@ local function read_quest_fullscreen_open()
     end
     if normal_runtime_gui_manager == nil then return quest_menu_last_state end
 
-    local gui_ok, gui = pcall(function()
-        return normal_runtime_gui_manager:call("getGUI(app.GUIID.ID)", menu_id)
-    end)
+    local gui_ok, gui = pcall(API.find_quest_gui, normal_runtime_gui_manager, menu_id)
     if not gui_ok then
         normal_runtime_gui_manager = nil
         return quest_menu_last_state
@@ -247,31 +257,29 @@ local function read_quest_fullscreen_open()
         return true
     end
 
-    local parts_ok, parts = pcall(function() return gui:get_field("_QuestListParts") end)
+    local parts_ok, parts = pcall(API.quest_list_parts, gui)
     if not parts_ok then return quest_menu_last_state end
     if parts == nil then
         quest_menu_last_state = false
         return false
     end
 
-    local active_ok, active = pcall(function() return parts:call("get_IsActive") end)
+    local active_ok, active = pcall(API.quest_list_active, parts)
     if not active_ok then return quest_menu_last_state end
     quest_menu_last_state = active == true
     return quest_menu_last_state
 end
 local function update_normal_runtime_menu_pause()
-    local menu_open = read_quest_fullscreen_open()
-    local now = os.clock()
-    if menu_open then
+    if read_quest_fullscreen_open() then
         if not normal_runtime_menu_suspended then
             normal_runtime_menu_suspended = true
-            normal_runtime_pause_started = now
+            normal_runtime_pause_started = os.clock()
         end
         return true
     end
     if normal_runtime_menu_suspended then
         if normal_runtime_pause_started then
-            normal_runtime_paused_time = normal_runtime_paused_time + (now - normal_runtime_pause_started)
+            normal_runtime_paused_time = normal_runtime_paused_time + (os.clock() - normal_runtime_pause_started)
         end
         normal_runtime_pause_started = nil
         normal_runtime_menu_suspended = false
@@ -482,6 +490,7 @@ end
 
 API.event_face_entries = {}
 API.ubs_event_outfits = {}
+API.npc_update_entries = {}
 function API.retire_event_face(key)
     local entry = API.event_face_entries[key]
     API.event_face_entries[key] = nil
@@ -495,6 +504,9 @@ end
 
 function API.retire_registered_entry(entry, restore_current)
     if not entry then return end
+    local pointer = entry.update_pointer
+    if pointer and API.npc_update_entries[pointer] == entry then API.npc_update_entries[pointer] = nil end
+    entry.update_pointer = nil
     entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
     entry.adult_head_pending = nil
     entry.adult_head_root, entry.adult_head_body = nil, nil
@@ -524,6 +536,7 @@ scene_transition.detach_cache = function(reason)
         scene_transition.retired_gui_managers[#scene_transition.retired_gui_managers + 1] = normal_runtime_gui_manager
     end
     registered = {}
+    API.npc_update_entries = {}
     session_unmatched_cache = {}
     normal_player_rejections = {}
     last_armor_variant_sync_time = 0
@@ -964,20 +977,30 @@ end
 -- =============================================================================
 -- 不把 pcall 当作原生对象生命周期保证；调用前的场景和身份门禁由各入口负责。
 
-local function safe_call(obj, method_name, ...)
-    if not obj or type(method_name) ~= "string" then
-        return false, nil
+local safe_call = (function()
+    local function invoke(obj, method_name, ...)
+        return obj:call(method_name, ...)
     end
-    local args = { ... }
-    local ok, result = pcall(function()
-        return obj:call(method_name, unpack_args(args))
-    end)
-    if ok then
-        return true, result
+
+    return function(obj, method_name, ...)
+        if not obj or type(method_name) ~= "string" then
+            return false, nil
+        end
+        local count = select("#", ...)
+        local ok, result
+        if count > 0 and select(count, ...) == nil then
+            -- 老入口的 unpack 会截掉末尾空值。保留原有的原生参数形状。
+            ok, result = pcall(invoke, obj, method_name, unpack_args({ ... }))
+        else
+            ok, result = pcall(invoke, obj, method_name, ...)
+        end
+        if ok then
+            return true, result
+        end
+        stats.last_error = tostring(result)
+        return false, result
     end
-    stats.last_error = tostring(result)
-    return false, result
-end
+end)()
 
 local function direct_call(obj, method_name, ...)
     if not obj or type(method_name) ~= "string" then
@@ -4599,7 +4622,7 @@ local nonhuman_family = (function()
             return config.enabled and config.auto_apply_bone ~= false and config.mode == "api_fix_bone"
                 and not scene_transition.active and not normal_runtime_menu_suspended
                 and not entry.player_character_rejected and entry.scene_generation == scene_generation
-                and registered[tostring(entry.character)] == entry and cached
+                and registered[entry.registration_key] == entry and cached
                 and cached.generation == scene_generation and cached.root == address(candidate.obj)
                 and cached.motion == address(state.motion) and cached.skeleton == address(state.custom_skeleton)
                 and same_runtime_object(read(entry.character, "get_GameObject"), candidate.obj)
@@ -5143,7 +5166,7 @@ local nonhuman_ik = (function()
                 or config.auto_apply_bone == false or config.mode ~= "api_fix_bone"
                 or scene_generation ~= plan.generation or entry.scene_generation ~= plan.generation
                 or dictionary_generation ~= plan.dictionary or entry.player_character_rejected
-                or registered[tostring(entry.character)] ~= entry then
+                or registered[entry.registration_key] ~= entry then
                 return "skipped", "lifecycle/configuration changed before IK commit"
             end
             local recent_window = tonumber(config.readiness_recent_seen_window) or 0.5
@@ -5278,7 +5301,7 @@ local human_aux = (function()
         end,
         profile = profile, component = get_component, desired = resource_path_from_bone_data,
         scene = function() return scene_generation end,
-        registered = function(entry) return registered[tostring(entry.character)] == entry end,
+        registered = function(entry) return registered[entry.registration_key] == entry end,
         recent_window = function() return tonumber(config.readiness_recent_seen_window) or 0.5 end,
         retry_interval = function() return tonumber(config.inspect_interval) or 1.0 end,
         append = function(root, component, count, gender)
@@ -5454,7 +5477,7 @@ local nonhuman_fingers = (function()
             if not config.enabled or config.mode ~= "api_fix_bone" or config.auto_apply_bone == false
                 or scene_transition.active or normal_runtime_menu_suspended or entry.player_character_rejected
                 or scene_generation ~= plan.generation or entry.scene_generation ~= plan.generation
-                or dictionary_generation ~= plan.dictionary or registered[tostring(entry.character)] ~= entry then
+                or dictionary_generation ~= plan.dictionary or registered[entry.registration_key] ~= entry then
                 return "skipped", "lifecycle/configuration changed"
             end
             if now - entry.last_seen > (tonumber(config.readiness_recent_seen_window) or 0.5) then
@@ -6111,7 +6134,7 @@ local nonhuman_forefoot = (function()
             if not config.enabled or config.mode ~= "api_fix_bone" or config.auto_apply_bone == false
                 or scene_transition.active or normal_runtime_menu_suspended or entry.player_character_rejected
                 or scene_generation ~= plan.generation or entry.scene_generation ~= plan.generation
-                or dictionary_generation ~= plan.dictionary or registered[tostring(entry.character)] ~= entry then
+                or dictionary_generation ~= plan.dictionary or registered[entry.registration_key] ~= entry then
                 return "skipped", "lifecycle/configuration changed"
             end
             if now - entry.last_seen > (tonumber(config.readiness_recent_seen_window) or 0.5) then
@@ -6804,8 +6827,9 @@ local function register_character(character, source, replace_entry, restore_curr
             and type_name or nil
         stats.seen = stats.seen + 1
         API.retire_registered_entry(registered[key], restore_current)
-        registered[key] = {
+        entry = {
             character = character,
+            registration_key = key,
             ignored_runtime_type = ignored_type,
             source = source or "unknown",
             first_seen = now,
@@ -6841,6 +6865,7 @@ local function register_character(character, source, replace_entry, restore_curr
             player_character_rejected = false,
             applied = false
         }
+        registered[key] = entry
         if ignored_type then
             performance.ignored_runtime_types = (performance.ignored_runtime_types or 0) + 1
             record_event("ignored_runtime_type", ignored_type .. "; character=" .. key)
@@ -6849,6 +6874,36 @@ local function register_character(character, source, replace_entry, restore_curr
         entry.character = character
         entry.source = source or entry.source
         entry.last_seen = now
+    end
+    return entry
+end
+
+function API.npc_update_identity(character)
+    return character:get_address(), character:get_reference_count()
+end
+
+-- 只有可由 Lua 保活的对象才缓存原生 this。局部对象与未知包装沿用原登记路径。
+function API.observe_npc_update(pointer, source)
+    if not pointer then return end
+    local entry = API.npc_update_entries[pointer]
+    if entry and entry.scene_generation == scene_generation and not entry.player_character_rejected
+        and registered[entry.registration_key] == entry then
+        entry.observed_update = true
+        if entry.source ~= source then entry.source = source end
+        return
+    end
+
+    local ok, character = pcall(sdk.to_managed_object, pointer)
+    if not ok or not character then return end
+    entry = register_character(character, source)
+    if not entry or entry.ignored_runtime_type or type(sdk.to_int64) ~= "function" then return end
+    local converted, address = pcall(sdk.to_int64, pointer)
+    local checked, actual, references = pcall(API.npc_update_identity, character)
+    -- REFramework 按有符号 32 位引用计数区分局部对象，旧接口可能返回无符号值。
+    if converted and checked and type(address) == "number" and address > 0 and address == actual
+        and type(references) == "number" and references > 0 and references <= 0x7fffffff then
+        if entry.update_pointer then API.npc_update_entries[entry.update_pointer] = nil end
+        API.npc_update_entries[pointer], entry.update_pointer = entry, pointer
     end
 end
 
@@ -6890,22 +6945,18 @@ local function install_hook(type_name, method_names, state_key)
             return td:get_method(method_name)
         end)
         if ok_method and method then
+            local source = type_name .. "." .. method_name
             local ok_hook, err = pcall(function()
                 sdk.hook(method, function(args)
                     if scene_transition.active then
                         performance.scene_registration_suppressed = performance.scene_registration_suppressed + 1
                         return
                     end
-                    local ok_obj, character = pcall(function()
-                        return sdk.to_managed_object(args[2])
-                    end)
-                    if ok_obj and character and not normal_runtime_menu_suspended then
-                        register_character(character, type_name .. "." .. method_name)
-                    end
+                    if not normal_runtime_menu_suspended then API.observe_npc_update(args[2], source) end
                 end)
             end)
             if ok_hook then
-                hook_state[state_key] = "installed " .. type_name .. "." .. method_name
+                hook_state[state_key] = "installed " .. source
                 record_event("hook", hook_state[state_key])
                 write_report(true)
                 return
@@ -7024,70 +7075,88 @@ local function update_registered()
         elseif entry.player_character_rejected then
             API.retire_registered_entry(entry)
             registered[key] = nil
-        elseif not entry.character or not is_valid_managed_object(entry.character) or now - entry.last_seen > entry_ttl then
-            record_event("stale_registered_entry", tostring(key))
-            if not entry.character or not is_valid_managed_object(entry.character) then API.forget_npc_bone(entry) end
-            API.retire_registered_entry(entry)
-            registered[key] = nil
-        elseif config.enabled and not entry.ignored_runtime_type and nonhuman_family.admitted(entry)
-            and not (entry.outfit_refresh_task and API.waits_for_outfit_refresh(entry.outfit_refresh_task)) then
-            if entry.nonhuman_ik_pending then nonhuman_ik.update(entry, now) end
-            if entry.adult_head_pending then nonhuman_ik.update_head(entry, now) end
-            if entry.nonhuman_fingers_pending then nonhuman_fingers.update(entry, now) end
-            if entry.human_aux_pending then human_aux.update(entry, now) end
-            if entry.nonhuman_forefoot_pending then nonhuman_forefoot.update(entry, now) end
-            if entry.adult_forward_pending then nonhuman_ik.update_forward(entry, now) end
-            if entry.pending_target and config.auto_apply_bone ~= false then
-                local ready_state = update_entry_readiness(entry, now)
-                if ready_state then
-                    variant_batch = variant_batch or {configs = {}, presets = {}}
-                    apply_ready_registered_entry(entry, ready_state, variant_batch)
-                end
-            elseif now - entry.last_inspect >= inspect_interval then
-                entry.last_inspect = now
-                local same_generation = entry.dictionary_generation == dictionary_generation
-                local session_cached = entry.session_unmatched_key
-                    and entry.session_unmatched_generation == dictionary_generation
-                    and session_unmatched_cache[entry.session_unmatched_key]
-                -- Refresh established bone ownership at the existing inspection cadence.
-                local family = entry.applied and entry.nonhuman_family
-                local bound_root = entry.adult_head_root or (family and family.ik_asset and family.root)
-                if bound_root and nonhuman_ik.refresh_bound_instance(entry, now, bound_root, family) then
-                    if registered[key] == entry then register_character(entry.character, entry.source, entry) end
-                elseif session_cached and not nonhuman_family.can_take_owned_wyverian(entry) then
-                    performance.session_unmatched_cache_hits = performance.session_unmatched_cache_hits + 1
-                    entry.match_status = "unmatched_session_cache"
-                elseif config.apply_once == true and entry.applied and entry.target and same_generation then
-                    performance.apply_once_fast_skips = performance.apply_once_fast_skips + 1
-                    entry.match_status = "apply_once_cached"
-                else
-                    local root_ok, root_obj = safe_call(entry.character, "get_GameObject")
-                    if not root_ok or not root_obj then
-                        performance.game_object_failures = performance.game_object_failures + 1
-                        record_event("registered_game_object_failed", tostring(key))
-                        API.retire_registered_entry(entry)
-                        registered[key] = nil
+        else
+            if entry.observed_update then
+                entry.observed_update, entry.last_seen = nil, now
+            end
+            local inspect_due = now - entry.last_inspect >= inspect_interval
+            local pending_bone = entry.pending_target and config.auto_apply_bone ~= false
+            local work_due = config.enabled and not entry.ignored_runtime_type and entry.wmp_admitted ~= false
+                and (inspect_due or pending_bone or entry.nonhuman_ik_pending or entry.adult_head_pending
+                    or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending
+                    or entry.adult_forward_pending)
+            local expired = now - entry.last_seen > entry_ttl
+            local valid = entry.character ~= nil
+            -- 无装配工作的一帧只使用 Lua 心跳。即将调用游戏或到达原检查间隔时核对包装。
+            if valid and (work_due or expired or now >= (entry.next_lifetime_check or 0)) then
+                valid = is_valid_managed_object(entry.character)
+                entry.next_lifetime_check = now + inspect_interval
+            end
+            if not valid or expired then
+                record_event("stale_registered_entry", tostring(key))
+                if not valid then API.forget_npc_bone(entry) end
+                API.retire_registered_entry(entry)
+                registered[key] = nil
+            elseif work_due and nonhuman_family.admitted(entry)
+                and not (entry.outfit_refresh_task and API.waits_for_outfit_refresh(entry.outfit_refresh_task)) then
+                if entry.nonhuman_ik_pending then nonhuman_ik.update(entry, now) end
+                if entry.adult_head_pending then nonhuman_ik.update_head(entry, now) end
+                if entry.nonhuman_fingers_pending then nonhuman_fingers.update(entry, now) end
+                if entry.human_aux_pending then human_aux.update(entry, now) end
+                if entry.nonhuman_forefoot_pending then nonhuman_forefoot.update(entry, now) end
+                if entry.adult_forward_pending then nonhuman_ik.update_forward(entry, now) end
+                if entry.pending_target and config.auto_apply_bone ~= false then
+                    local ready_state = update_entry_readiness(entry, now)
+                    if ready_state then
+                        variant_batch = variant_batch or {configs = {}, presets = {}}
+                        apply_ready_registered_entry(entry, ready_state, variant_batch)
+                    end
+                elseif inspect_due then
+                    entry.last_inspect = now
+                    local same_generation = entry.dictionary_generation == dictionary_generation
+                    local session_cached = entry.session_unmatched_key
+                        and entry.session_unmatched_generation == dictionary_generation
+                        and session_unmatched_cache[entry.session_unmatched_key]
+                    -- Refresh established bone ownership at the existing inspection cadence.
+                    local family = entry.applied and entry.nonhuman_family
+                    local bound_root = entry.adult_head_root or (family and family.ik_asset and family.root)
+                    if bound_root and nonhuman_ik.refresh_bound_instance(entry, now, bound_root, family) then
+                        if registered[key] == entry then register_character(entry.character, entry.source, entry) end
+                    elseif session_cached and not nonhuman_family.can_take_owned_wyverian(entry) then
+                        performance.session_unmatched_cache_hits = performance.session_unmatched_cache_hits + 1
+                        entry.match_status = "unmatched_session_cache"
+                    elseif config.apply_once == true and entry.applied and entry.target and same_generation then
+                        performance.apply_once_fast_skips = performance.apply_once_fast_skips + 1
+                        entry.match_status = "apply_once_cached"
                     else
-                        local resolution, match_status = resolve_target(entry.character, root_obj, entry)
-                        entry.match_status = match_status or (resolution and resolution.match_source) or "unmatched"
-                        if resolution and (config.apply_once ~= true or not entry.applied or resolution.cache_changed) then
-                            if config.auto_apply_bone == false then
-                                local ok, _, matched_target, matched_body_id, matched_bone_body_id, armor_variant_status =
-                                    inspect_character(entry.character, entry.source, resolution, entry)
-                                if ok then
-                                    entry.applied = true
-                                    entry.target = matched_target
-                                    entry.resolved_target = matched_target
-                                    entry.body_id = matched_body_id
-                                    entry.bone_body_id = matched_bone_body_id
-                                    entry.armor_variant_status = armor_variant_status
-                                end
-                            else
-                                if begin_entry_readiness(entry, resolution) then
-                                    local ready_state = update_entry_readiness(entry, now)
-                                    if ready_state then
-                                        variant_batch = variant_batch or {configs = {}, presets = {}}
-                                        apply_ready_registered_entry(entry, ready_state, variant_batch)
+                        local root_ok, root_obj = safe_call(entry.character, "get_GameObject")
+                        if not root_ok or not root_obj then
+                            performance.game_object_failures = performance.game_object_failures + 1
+                            record_event("registered_game_object_failed", tostring(key))
+                            API.retire_registered_entry(entry)
+                            registered[key] = nil
+                        else
+                            local resolution, match_status = resolve_target(entry.character, root_obj, entry)
+                            entry.match_status = match_status or (resolution and resolution.match_source) or "unmatched"
+                            if resolution and (config.apply_once ~= true or not entry.applied or resolution.cache_changed) then
+                                if config.auto_apply_bone == false then
+                                    local ok, _, matched_target, matched_body_id, matched_bone_body_id, armor_variant_status =
+                                        inspect_character(entry.character, entry.source, resolution, entry)
+                                    if ok then
+                                        entry.applied = true
+                                        entry.target = matched_target
+                                        entry.resolved_target = matched_target
+                                        entry.body_id = matched_body_id
+                                        entry.bone_body_id = matched_bone_body_id
+                                        entry.armor_variant_status = armor_variant_status
+                                    end
+                                else
+                                    if begin_entry_readiness(entry, resolution) then
+                                        local ready_state = update_entry_readiness(entry, now)
+                                        if ready_state then
+                                            variant_batch = variant_batch or {configs = {}, presets = {}}
+                                            apply_ready_registered_entry(entry, ready_state, variant_batch)
+                                        end
                                     end
                                 end
                             end
@@ -7284,7 +7353,7 @@ end
         local original, changed = original_for_input(root, motion, skeleton, key, motion_id, skeleton_id, input)
         if changed then return nil, changed end
         if API.capture_original then
-            local first_mount = original == nil and entry ~= nil and registered[tostring(entry.character)] == entry
+            local first_mount = original == nil and entry ~= nil and registered[entry.registration_key] == entry
             original = original or {motion=motion_id, skeleton=skeleton_id, input=input, unavailable=true}
             if not original.backend then
                 original.backend, original.backend_reason = protected(function()
@@ -7806,7 +7875,7 @@ end
                     set(task, "failed", entry.forefoot_root_failure)
                 end
                 if requests[task.npc_id] == task and not terminal[task.status] and entry and entry.applied
-                    and registered[tostring(entry.character)] == entry
+                    and registered[entry.registration_key] == entry
                     and entry.body_id == task.outfit
                     and not (entry.nonhuman_ik_pending or entry.adult_head_pending
                         or entry.nonhuman_fingers_pending or entry.human_aux_pending
