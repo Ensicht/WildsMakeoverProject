@@ -135,6 +135,7 @@ local performance = {
     scene_quarantine_batches = 0,
     scene_quarantined_entries = 0,
     scene_quarantine_releases = 0,
+    scene_loading_quarantine_releases = 0,
     scene_registration_suppressed = 0,
     scene_event_model_suppressed = 0,
     player_character_rejections = 0,
@@ -182,7 +183,8 @@ local diagnostics = {
         requires_fade_in = false,
         stable_frames = 0,
         retired_batches = 0,
-        quarantined_entries = 0
+        quarantined_entries = 0,
+        quarantine_released_during_loading = false
     },
     last_report_time = 0
 }
@@ -546,6 +548,7 @@ scene_transition.detach_cache = function(reason)
             .. "; registered=" .. tostring(registered_count)
             .. "; reason=" .. tostring(reason or "scene_change")
     )
+    scene_transition.detached_generation = scene_generation
 end
 
 scene_transition.mark_start = function(reason, requires_fade_in)
@@ -562,6 +565,7 @@ scene_transition.mark_start = function(reason, requires_fade_in)
     -- destruction. Cache detachment and all diagnostics run later from UpdateMotion.
     scene_transition.previous_key = scene_context_key
     scene_generation = scene_generation + 1
+    diagnostics.scene_transition.quarantine_released_during_loading = false
     scene_context_initialized = false
     scene_context_key = nil
     scene_transition.active = true
@@ -683,12 +687,43 @@ scene_transition.read_loading = function()
     return loading
 end
 
-scene_transition.release = function(current_key)
+scene_transition.drop_quarantine = function()
     local retired_batches = #scene_transition.retired_registered
-    scene_transition.retired_registered = {}
-    scene_transition.retired_gui_managers = {}
-    scene_transition.quarantined_current_entries = 0
-    performance.scene_quarantine_releases = performance.scene_quarantine_releases + 1
+    if retired_batches > 0 or #scene_transition.retired_gui_managers > 0 then
+        scene_transition.retired_registered = {}
+        scene_transition.retired_gui_managers = {}
+        scene_transition.quarantined_current_entries = 0
+        diagnostics.scene_transition.retired_batches = 0
+        diagnostics.scene_transition.quarantined_entries = 0
+        performance.scene_quarantine_releases = performance.scene_quarantine_releases + 1
+    end
+    return retired_batches
+end
+
+function API.has_scene_references()
+    return next(registered) ~= nil or normal_runtime_gui_manager ~= nil
+        or next(API.event_face_entries) ~= nil or next(API.ubs_event_outfits) ~= nil
+        or #scene_transition.retired_registered > 0 or #scene_transition.retired_gui_managers > 0
+        or API.has_npc_reload_originals()
+end
+
+-- 主 Lua 调度器确认正在加载后才撤销已停用的包装引用。这里不执行骨架操作，也不提前恢复登记。
+function API.retire_loading_scene()
+    if not scene_transition.active then return not API.has_scene_references() end
+    local generation = scene_generation
+    if scene_transition.pending_quarantine or scene_transition.detached_generation ~= generation
+        or scene_transition.read_loading() ~= true
+        or not scene_transition.active or scene_generation ~= generation then return false end
+    API.retire_npc_reload_generation()
+    if scene_transition.drop_quarantine() > 0 then
+        performance.scene_loading_quarantine_releases = performance.scene_loading_quarantine_releases + 1
+        diagnostics.scene_transition.quarantine_released_during_loading = true
+    end
+    return true
+end
+
+scene_transition.release = function(current_key)
+    local retired_batches = scene_transition.drop_quarantine()
     performance.scene_transition_resumes = performance.scene_transition_resumes + 1
     scene_transition.active = false
     scene_transition.pending_quarantine = false
@@ -7687,13 +7722,20 @@ end
         finish_restore(task, current, input, original, verified.resource_path)
     end
 
-    function API.update_npc_reloads(update)
-        if generation ~= scene_generation then
-            originals, generation = {}, scene_generation
-            for task in pairs(pending) do
-                if task.generation ~= generation then set(task, "superseded", "scene_changed") end
-            end
+    function API.has_npc_reload_originals()
+        return next(originals) ~= nil
+    end
+
+    function API.retire_npc_reload_generation()
+        if generation == scene_generation then return end
+        originals, generation = {}, scene_generation
+        for task in pairs(pending) do
+            if task.generation ~= generation then set(task, "superseded", "scene_changed") end
         end
+    end
+
+    function API.update_npc_reloads(update)
+        API.retire_npc_reload_generation()
         if not next(pending) then return update() end
         local now = normal_runtime_clock()
         for task in pairs(pending) do
@@ -7982,6 +8024,8 @@ _G.WMPSkeleton = {
         return true
     end,
     scan_bone_system_configs = scan_bone_system_configs,
+    has_scene_references = API.has_scene_references,
+    retire_loading_scene = API.retire_loading_scene,
     get_scene_generation = function() return scene_generation end,
     is_scene_transition_active = function() return scene_transition.active end
 }

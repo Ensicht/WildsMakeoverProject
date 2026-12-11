@@ -3,7 +3,7 @@ local Reclamation = assert(loadfile("src/runtime/NpcSceneReclamation.lua"))()
 local start = "app.EnvironmentManager.evSceneLoadBefore"
 local warp = "app.mcFastTravel.setupLoadingEvent"
 
-local function fixture()
+local function fixture(skeleton_lifetime)
     local env = {state = "app.IngameState", loading = false, reads = 0, binds = 0, calls = 0}
     local flow = {}
     local sdk = {get_managed_singleton = function(name)
@@ -44,7 +44,10 @@ local function fixture()
         assert(mode == "collect")
         env.calls = env.calls + 1
         if env.on_collect then env.on_collect() end
-    end)
+    end, function()
+        env.sks_queries = (env.sks_queries or 0) + 1
+        return env.sks
+    end, skeleton_lifetime)
 
     function env.drain(generation)
         generation = generation or 11
@@ -188,4 +191,205 @@ do
     assert(env.work() == false and env.calls == 1)
 end
 
-print("npc scene reclamation: native load, old leases, same-stage loads, and once-only collection verified")
+local function companion(env)
+    local log = {begin = 0, read = 0, drain = 0, cancel = 0, ticket = 7, status = "pending"}
+    env.sks = {
+        schema = "wmp.sks.scene_lifetime.v1",
+        begin = function(generation)
+            log.begin = log.begin + 1
+            log.generation = generation
+            if log.on_begin then return log.on_begin() end
+            return log.ticket
+        end,
+        state = function(ticket)
+            assert(ticket == log.ticket)
+            log.read = log.read + 1
+            return log.status
+        end,
+        drain = function(ticket)
+            assert(ticket == log.ticket)
+            log.drain = log.drain + 1
+            if log.on_drain then log.on_drain() end
+        end,
+        cancel = function(ticket)
+            assert(ticket == log.ticket)
+            log.cancel = log.cancel + 1
+        end,
+    }
+    return log
+end
+
+-- An ordinary refresh must not participate. After a genuine load starts,
+-- both owners must retire before one collection, with a single drain request.
+do
+    local env, driver, _, reclaim = fixture()
+    local sks = companion(env)
+    assert(not env.work() and env.sks_queries == nil)
+    assert(reclaim:prepare(driver, 11, "start", "scene_identity_fallback") == nil)
+    assert(sks.begin == 0 and env.sks_queries == nil)
+    env.drain()
+    assert(not env.work() and env.calls == 0)
+
+    env, driver, _, reclaim = fixture()
+    sks = companion(env)
+    local task = assert(env.prepare())
+    assert(sks.begin == 1 and sks.generation == 11)
+    assert(not env.prepare() and sks.begin == 1)
+    assert(reclaim:arm(task))
+    env.drain()
+    env.loading = false
+    assert(env.work() and sks.read == 0 and sks.drain == 0 and env.calls == 0)
+    env.loading = true
+    driver.cleanup = {{info = {generation = 10}}}
+    assert(env.work() and sks.read == 0 and sks.drain == 0 and env.calls == 0)
+    driver.cleanup = {}
+    sks.on_drain = function() assert(env.work() and sks.drain == 1 and env.calls == 0) end
+    assert(env.work() and sks.drain == 1 and sks.read == 2 and env.calls == 0)
+    assert(env.work() and sks.drain == 1 and sks.read == 3 and env.calls == 0)
+    sks.status = "drained"
+    env.on_collect = function()
+        assert(reclaim.collecting == task and reclaim.pending == nil and task.sks_status == "drained")
+    end
+    assert(not env.work() and sks.drain == 1 and sks.cancel == 1 and env.calls == 1)
+    local report = reclaim:report()
+    assert(report.collections == 1 and report.coordinated_collections == 1)
+    assert(report.last.sks_status == "drained" and report.last.sks_ticket == 7 and report.last.sks_drain_requested)
+    assert(not env.work() and sks.cancel == 1 and env.calls == 1)
+end
+
+-- An SKS-only load can participate without NPC visibility support. An already
+-- drained ticket does not require a redundant drop. An empty ticket has no owner.
+do
+    local env, driver, _, reclaim = fixture()
+    local sks = companion(env)
+    driver.count, driver.visibility = 0, nil
+    sks.status = "drained"
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    assert(not env.work() and sks.drain == 0 and sks.cancel == 1 and env.calls == 1)
+    assert(reclaim:report().last.old_visibility_refs == 0)
+    env, driver, _, reclaim = fixture()
+    sks = companion(env)
+    sks.ticket = 0
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    assert(not env.work() and sks.read == 0 and sks.cancel == 0 and env.calls == 1)
+    assert(reclaim:report().last.sks_status == "empty" and reclaim:report().coordinated_collections == 0)
+    env, driver, _, reclaim = fixture()
+    sks = companion(env)
+    sks.ticket, driver.count, driver.visibility = 0, 0, nil
+    assert(not env.prepare() and sks.begin == 1 and not env.work() and env.calls == 0)
+end
+
+-- Once a participant has published its contract, losing its acknowledgement
+-- leaves this cycle to the regular collector.
+do
+    local env, _, _, reclaim = fixture()
+    local sks = companion(env)
+    sks.ticket = nil
+    assert(not env.prepare() and not env.work() and env.calls == 0)
+    assert(reclaim:report().last.reason == "sks_scene_lifetime_unavailable")
+    env, _, _, reclaim = fixture()
+    sks = companion(env)
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    env.sks = {}
+    assert(not env.work() and sks.cancel == 1 and sks.read == 0 and env.calls == 0)
+    assert(reclaim:report().last.reason == "sks_scene_lifetime_unavailable")
+    env, _, _, reclaim = fixture()
+    sks = companion(env)
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    assert(env.work() and sks.drain == 1)
+    env.loading, sks.status = false, "drained"
+    assert(not env.work() and sks.cancel == 1 and env.calls == 0)
+    assert(reclaim:report().last.reason == "loading_ended")
+end
+
+-- SKS drain may synchronously change the native boundary. Consume its request
+-- before calling it and revalidate the boundary and WMP retirement afterward.
+for _, scenario in ipairs({"loading", "generation", "cancel", "error", "wmp_pending"}) do
+    local env, driver, remote, reclaim = fixture()
+    local sks = companion(env)
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    local reasons = {loading = "loading_ended", generation = "native_scene_changed",
+        cancel = "game_closed", error = "sks_scene_cleanup_failed"}
+    sks.on_drain = function()
+        sks.status = "drained"
+        if scenario == "loading" then env.loading = false
+        elseif scenario == "generation" then remote.selection.generation = 12
+        elseif scenario == "cancel" then reclaim:cancel("game_closed")
+        elseif scenario == "error" then error("unknown SKS drain outcome fixture")
+        elseif scenario == "wmp_pending" then driver.cleanup = {{info = {generation = 10}}} end
+    end
+    local pending = scenario == "wmp_pending"
+    assert(env.work() == pending and sks.drain == 1 and env.calls == 0)
+    if pending then
+        driver.cleanup = {}
+        assert(not env.work() and sks.drain == 1 and sks.cancel == 1 and env.calls == 1)
+    else
+        assert(not env.work() and sks.cancel == 1 and env.calls == 0)
+        assert(reclaim:report().last.reason == reasons[scenario])
+    end
+end
+
+-- A stale cancellation can never discard the current ticket.
+do
+    local env, driver, _, reclaim = fixture()
+    local sks = companion(env)
+    local old = assert(env.prepare())
+    assert(reclaim:prepare(driver, 12, "start", start) == nil)
+    assert(sks.cancel == 1 and reclaim:arm(old) == false)
+    driver.generation = 12
+    local new = assert(reclaim:prepare(driver, 13, "start", start))
+    reclaim:cancel("stale_call", old)
+    assert(sks.cancel == 1 and reclaim:arm(new))
+    env.drain(13)
+    sks.status = "drained"
+    assert(not env.work() and env.calls == 1 and sks.cancel == 2)
+end
+
+-- Capability selection follows the live compatibility switch and required
+-- functions, independent of the installed SKS version.
+do
+    local bridge = assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
+    local env = {}
+    companion(env)
+    local key = "__WMP_SksSceneLifetime_v1"
+    local initial = rawget(_G, key)
+    rawset(_G, key, env.sks)
+    assert(bridge.scene_lifetime() == nil)
+    assert(bridge.install() and bridge.scene_lifetime() == env.sks)
+    local drain = env.sks.drain
+    env.sks.drain = nil
+    assert(bridge.scene_lifetime() == nil)
+    env.sks.drain = drain
+    assert(bridge.set_enabled(false) and bridge.scene_lifetime() == nil)
+    assert(bridge.uninstall())
+    rawset(_G, key, initial)
+end
+
+-- Loading waits for detached WMP instance repair references before asking SKS.
+do
+    local ready, passes = false, 0
+    local skeleton = {has_scene_references = function() return true end,
+        retire_loading_scene = function() passes = passes + 1; return ready end}
+    local env, driver, _, reclaim = fixture(skeleton)
+    local log = companion(env)
+    log.on_drain = function() log.status = "drained" end
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    assert(env.work() and env.calls == 0 and passes == 1 and log.drain == 0)
+    ready = true
+    assert(env.work() == false and env.calls == 1 and passes == 2 and log.drain == 1)
+    assert(reclaim:report().last.skeleton_retired == true)
+
+    env, driver, _, reclaim = fixture(skeleton)
+    driver.visibility.manager.held_refs = 0
+    assert(reclaim:arm(env.prepare()))
+    env.drain()
+    assert(env.work() == false and env.calls == 1 and reclaim:report().last.skeleton_retired == true)
+end
+
+print("npc scene reclamation: load proof, WMP and SKS retirement, and once-only shared collection verified")

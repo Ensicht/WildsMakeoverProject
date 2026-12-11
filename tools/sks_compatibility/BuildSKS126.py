@@ -12,7 +12,7 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test2"
+VERSION = "1.1.1-test3"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
@@ -109,6 +109,50 @@ def streaming_cleanup(legacy, source: str) -> str:
     return legacy.once(source, entry, prefix + legacy.build_sks.lua(module))
 
 
+def scene_lifetime(legacy, source: str) -> str:
+    source = legacy.edit_helper(
+        source, "SksCompanion",
+        """function C.clear_registration(scope)
+    parked[scope], requested[scope] = nil, nil
+    parked_epochs[scope] = nil
+end""",
+        """function C.clear_registration(scope)
+    parked[scope], requested[scope] = nil, nil
+    parked_epochs[scope] = nil
+end
+
+function C.has_scene_registration()
+    return next(meshes) ~= nil or parked.main and #parked.main > 0
+        or parked.additional and #parked.additional > 0
+end
+
+function C.clear_scene_registration()
+    meshes = setmetatable({}, {__mode = "k"})
+end
+
+function C.scene_cleanup_counts()
+    if cleanup then return cleanup.calls, cleanup.original_calls end
+end
+
+function C.forget_actor(parent, retired_meshes)
+    for mesh in pairs(retired_meshes) do
+        local owner = meshes[mesh]
+        if owner and owner.parent == parent then meshes[mesh] = nil end
+    end
+    for scope, candidates in pairs(parked) do
+        for i = #candidates, 1, -1 do
+            if candidates[i].parent == parent then table.remove(candidates, i) end
+        end
+        if #candidates == 0 then C.clear_registration(scope) end
+    end
+end""",
+    )
+    patch = (HERE / "SksSceneLifetimePatch.lua").read_text(encoding="ascii")
+    return legacy.install_extra(source, patch, {
+        "WMPDependencyCompatibility.SksSceneLifetime": (HERE / "SksSceneLifetime.lua").read_bytes(),
+    })
+
+
 def candidate(legacy, baseline: bytes) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
@@ -137,6 +181,11 @@ def candidate(legacy, baseline: bytes) -> bytes:
     else:
         boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
         source = legacy.once(source, boundary, "\n" + fragment + boundary)
+    source = scene_lifetime(legacy, source)
+    retirement = (HERE / "SksActorRetirementPatch.lua").read_text(encoding="ascii")
+    source = legacy.install_extra(source, retirement, {
+        "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
+    })
     code = source.encode("ascii")
     legacy.build_sks.check_syntax(code)
     return code
@@ -159,6 +208,10 @@ def replay_streaming_cleanup(legacy, versions):
 def replay(legacy, baseline, code, upstream, required):
     versions = {"1.24.0": legacy.official_sources(), "1.26.0": official_sources(upstream)}
     replay_streaming_cleanup(legacy, versions)
+    subprocess.run(["lua", "-E", str(HERE / "TestSceneLifetime.lua"),
+                    str(HERE / "SksSceneLifetime.lua")], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(["lua", "-E", str(HERE / "TestActorRetirement.lua"),
+                    str(HERE / "SksActorRetirement.lua")], check=True, stdout=subprocess.DEVNULL)
     results = {}
     for version, sources in versions.items():
         before = legacy.decisions(baseline, sources, f"SKS {version}")
@@ -207,7 +260,7 @@ for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
 end
-for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup"}) do
+for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup", "SksSceneLifetime", "SksActorRetirement"}) do
     local key = "WMPDependencyCompatibility." .. name
     delivered[key] = assert(raw[":WMPSKSCompatibility/" .. key], key)
 end

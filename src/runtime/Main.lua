@@ -14,8 +14,9 @@ local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
+local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.2-test1"
+Main.VERSION = "1.3.2-test2"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -183,15 +184,25 @@ function Main:install(entry_us)
             end
             return true
         end
-        local reclamation = SceneReclamation.new(env.sdk, env.collectgarbage)
+        local skeleton_lifetime = self.skeleton.retire_loading_scene and self.skeleton or nil
+        local reclamation = SceneReclamation.new(env.sdk, env.collectgarbage, SksCompatibility.scene_lifetime,
+            skeleton_lifetime)
         self.scene_reclamation = reclamation
-        self.hunters:set_listener(function(generation, kind, label)
-            local task = reclamation and self.ready and reclamation:prepare(self.driver, generation, kind, label)
+        local function retire_scene(generation)
             if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end
             if self.expression_policy then self.expression_policy:scene() end
             if self.personal_faces then self.personal_faces.job = nil end
-            if task and reclamation:arm(task) then self.hunters:wake() end
+        end
+        self.hunters:set_listener(function(generation, kind, label)
+            local task = reclamation and self.ready and reclamation:prepare(self.driver, generation, kind, label)
+            if not task then return retire_scene(generation) end
+            local ok, failure = pcall(retire_scene, generation)
+            if not ok then
+                reclamation:cancel("npc_scene_cleanup_failed", task)
+                error(failure, 0)
+            end
+            if reclamation:arm(task) then self.hunters:wake() end
         end, function()
             self.closed, self.ready = true, false
             if reclamation then reclamation:cancel("runtime_closed") end
