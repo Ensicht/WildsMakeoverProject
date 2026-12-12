@@ -147,28 +147,54 @@ local function mul(a, s) return vec(a.x*s, a.y*s, a.z*s) end
 local function dot(a, b) return a.x*b.x + a.y*b.y + a.z*b.z end
 local function cross(a, b) return vec(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x) end
 local function length(a) return math.sqrt(dot(a, a)) end
+local function normalized(x, y, z)
+    local n = math.sqrt(x*x + y*y + z*z)
+    if n > 1e-6 and n < math.huge then
+        local inv = 1/n
+        return vec(x*inv,y*inv,z*inv)
+    end
+end
 local function unit(a)
-    local n = length(a)
-    if n > 1e-6 and n < math.huge then return mul(a, 1/n) end
+    return normalized(a.x,a.y,a.z)
 end
 local function quaternion(v, w) return vec(v.x, v.y, v.z, w) end
 local function inverse(q) return vec(-q.x, -q.y, -q.z, q.w) end
 -- 保留原向量表达式的运算顺序，只创建最终返回值。
-local function compose(a, b)
-    local ax, ay, az, aw = a.x, a.y, a.z, a.w
+local function product(ax, ay, az, aw, b)
     local bx, by, bz, bw = b.x, b.y, b.z, b.w
-    return vec((ax*bw + bx*aw) + (ay*bz - az*by),
+    return (ax*bw + bx*aw) + (ay*bz - az*by),
         (ay*bw + by*aw) + (az*bx - ax*bz),
         (az*bw + bz*aw) + (ax*by - ay*bx),
-        aw*bw - (ax*bx + ay*by + az*bz))
+        aw*bw - (ax*bx + ay*by + az*bz)
+end
+local function compose(a, b)
+    return vec(product(a.x,a.y,a.z,a.w,b))
+end
+local function turned(qx, qy, qz, qw, px, py, pz)
+    local x, y, z = (qy*pz - qz*py)*2, (qz*px - qx*pz)*2, (qx*py - qy*px)*2
+    return px + (x*qw + (qy*z - qz*y)),
+        py + (y*qw + (qz*x - qx*z)),
+        pz + (z*qw + (qx*y - qy*x))
 end
 local function rotate(q, p)
-    local qx, qy, qz, qw = q.x, q.y, q.z, q.w
-    local px, py, pz = p.x, p.y, p.z
-    local x, y, z = (qy*pz - qz*py)*2, (qz*px - qx*pz)*2, (qx*py - qy*px)*2
-    return vec(px + (x*qw + (qy*z - qz*y)),
-        py + (y*qw + (qz*x - qx*z)),
-        pz + (z*qw + (qx*y - qy*x)))
+    return vec(turned(q.x,q.y,q.z,q.w,p.x,p.y,p.z))
+end
+
+-- 十二个代理都要反变换。位置和朝向共用父级逆旋转，不暂存中间坐标。
+local function local_pose(dest, p, q, lift, inv_scale, sdk_output)
+    local ix,iy,iz,iw = -q.x,-q.y,-q.z,q.w
+    local point = dest.p
+    local y = lift ~= 0 and p.y+lift or p.y
+    local x,y,z = turned(ix,iy,iz,iw,point.x-p.x,point.y-y,point.z-p.z)
+    local a,b,c,w = product(ix,iy,iz,iw,dest.q)
+    if sdk_output then
+        return transform(Vector3f.new(x*inv_scale,y*inv_scale,z*inv_scale),Quaternion.new(w,a,b,c))
+    end
+    return transform(vec(x*inv_scale,y*inv_scale,z*inv_scale),vec(a,b,c,w))
+end
+local function follow(origin, rotation, link, scale)
+    local x,y,z = turned(rotation.x,rotation.y,rotation.z,rotation.w,link.x,link.y,link.z)
+    return vec(origin.x+x*scale,origin.y+y*scale,origin.z+z*scale)
 end
 local function reject(v, axis)
     local along = dot(v, axis)
@@ -185,11 +211,11 @@ local function distance(a, b)
     return math.sqrt(x*x + y*y + z*z)
 end
 
+-- 大腿和小腿两个球的交圆。交圆圆心、方向和引导点均为局部标量。
 local function intersect(origin, endpoint, first, second, guide, fallback, lateral)
-    local delta = sub(endpoint, origin)
-    local span = length(delta)
-    local axis = span > 1e-6 and span < math.huge and mul(delta, 1/span) or nil
-    if not axis then
+    local x,y,z = endpoint.x-origin.x,endpoint.y-origin.y,endpoint.z-origin.z
+    local span = math.sqrt(x*x+y*y+z*z)
+    if not (span > 1e-6 and span < math.huge) then
         if math.abs(first-second) > 1e-6 then return end
         local direction = unit(sub(guide, origin)) or unit(fallback)
         if direction then return add(origin, mul(direction, first)) end
@@ -198,45 +224,69 @@ local function intersect(origin, endpoint, first, second, guide, fallback, later
     local step = (first*first-second*second+span*span)/(2*span)
     local radius = first*first-step*step
     if radius < -2e-6*first*first then return end
-    local center = add(origin, mul(axis, step))
-    if radius <= 1e-10 then return center end
-    local pole = reject(sub(guide, center), axis)
-    local forward = lateral and unit(cross(axis, lateral))
-    if forward then
-        -- A nearly straight driven knee is a poor pole. Keep the solution on
-        -- the forward side of its anatomical hinge without snapping branches.
-        -- A full-link reference keeps the pole well-conditioned even when
-        -- the animated knee passes through the hip-to-ankle axis.
-        pole = add(pole, mul(forward, math.max(0, first-dot(pole, forward))))
+    local inv = 1/span
+    local ax,ay,az = x*inv,y*inv,z*inv
+    local cx,cy,cz = origin.x+ax*step,origin.y+ay*step,origin.z+az*step
+    if radius <= 1e-10 then return vec(cx,cy,cz) end
+    local px,py,pz = guide.x-cx,guide.y-cy,guide.z-cz
+    local along = px*ax+py*ay+pz*az
+    px,py,pz = px-ax*along,py-ay*along,pz-az*along
+    if lateral then
+        -- 引导点靠近髋踝连线时，仍按整段大腿长度把膝向保持在铰链前方。
+        local lx,ly,lz = lateral.x,lateral.y,lateral.z
+        local f = normalized(ay*lz-az*ly,az*lx-ax*lz,ax*ly-ay*lx)
+        if f then
+            local extra = math.max(0,first-(px*f.x+py*f.y+pz*f.z))
+            px,py,pz = px+f.x*extra,py+f.y*extra,pz+f.z*extra
+        end
     end
-    local direction = unit(pole) or unit(reject(fallback, axis))
-    if direction then return add(center, mul(direction, math.sqrt(radius))) end
+    local d = normalized(px,py,pz) or unit(reject(fallback,vec(ax,ay,az)))
+    if d then
+        local r = math.sqrt(radius)
+        return vec(cx+d.x*r,cy+d.y*r,cz+d.z*r)
+    end
 end
 
-local function aim(q, bind, target, bend)
-    local a, b = unit(rotate(q, bind)), unit(target)
+-- 方向均已归一化。两个半角分量沿用原来的和、差长度，避免近平行时换算精度损失。
+local function swing(q, a, b, bend)
     if not a or not b then return end
-    local normal = unit(cross(a, b))
-    if normal then
-        return compose(quaternion(mul(normal, length(sub(a,b))/2), length(add(a,b))/2), q)
+    local ax,ay,az,bx,by,bz = a.x,a.y,a.z,b.x,b.y,b.z
+    local nx,ny,nz = ay*bz-az*by,az*bx-ax*bz,ax*by-ay*bx
+    local norm = math.sqrt(nx*nx+ny*ny+nz*nz)
+    if norm > 1e-6 and norm < math.huge then
+        local inv = 1/norm
+        local dx,dy,dz = ax-bx,ay-by,az-bz
+        local sx,sy,sz = ax+bx,ay+by,az+bz
+        local s = math.sqrt(dx*dx+dy*dy+dz*dz)/2
+        return compose(vec(nx*inv*s,ny*inv*s,nz*inv*s,math.sqrt(sx*sx+sy*sy+sz*sz)/2),q)
     end
     if dot(a, b) >= 0 then return q end
-    normal = unit(sub(bend, mul(a, dot(a, bend))))
+    local normal = unit(sub(bend, mul(a, dot(a, bend))))
     if normal then return compose(quaternion(normal, 0), q) end
 end
 
-local function aligned(bind, bind_side, target, side)
+local function aim(q, bind, target, bend)
+    return swing(q,unit(rotate(q,bind)),unit(target),bend)
+end
+
+local function side_unit(v, axis)
+    local along = dot(v,axis)
+    return normalized(v.x-axis.x*along,v.y-axis.y*along,v.z-axis.z*along)
+end
+
+local function aligned(bind, bind_side, target, side, bind_unit)
     local axis = unit(target)
     if not axis then return end
-    local swung = aim(identity, bind, target, bind_side)
+    local swung = swing(identity,bind_unit or unit(rotate(identity,bind)),axis,bind_side)
     if not swung then return end
-    local from = unit(reject(rotate(swung, bind_side), axis))
-    local to = unit(reject(side, axis))
+    local from = side_unit(rotate(swung,bind_side),axis)
+    local to = side_unit(side,axis)
     if not from or not to then return end
-    -- Align roll in the same plane for every link, not to the independent
-    -- roll of the retargeted Knee and Foot driver joints.
+    -- 关节在同一侧向平面内求扭转，避免相邻腿骨沿各自动作轴滚转。
     local sign = dot(axis,cross(from,to)) < 0 and -1 or 1
-    return compose(quaternion(mul(axis, sign*length(sub(from,to))*.5), length(add(from,to))*.5), swung)
+    local s = sign*distance(from,to)*.5
+    local x,y,z = from.x+to.x,from.y+to.y,from.z+to.z
+    return compose(vec(axis.x*s,axis.y*s,axis.z*s,math.sqrt(x*x+y*y+z*z)*.5),swung)
 end
 
 local function displacement(first, second)
@@ -293,7 +343,7 @@ function M.solve(rig, hip, toe_world, knee_guide, thigh, knee_basis, foot, scale
     local k = scale
     local a, b, c = rig.lengths[1]*k, rig.lengths[2]*k, rig.lengths[3]*k
     local zero = vec(0,0,0)
-    local toe, guide = sub(toe_world, hip), sub(knee_guide, hip)
+    local toe, guide = (not anchor or not sole) and sub(toe_world,hip), sub(knee_guide,hip)
     local bend = rotate(knee_basis, vec(0,0,1))
     local ankle = anchor
     if not ankle then
@@ -311,17 +361,17 @@ function M.solve(rig, hip, toe_world, knee_guide, thigh, knee_basis, foot, scale
     end
     local knee = ankle and intersect(zero, ankle, a, b, guide, bend, lateral)
     if not knee then return end
-    local shin_target, foot_target = sub(ankle,knee), sub(toe,ankle)
-    local bind_side = rig.lateral
-    local q1 = lateral and bind_side and aligned(rig.bind[1].p,bind_side[1],knee,lateral)
+    local shin_target, foot_target = sub(ankle,knee), not sole and sub(toe,ankle)
+    local bind_side, axes = rig.lateral, rig.bind_axes
+    local q1 = lateral and bind_side and aligned(rig.bind[1].p,bind_side[1],knee,lateral,axes and axes[1])
         or aim(thigh, rig.bind[1].p, knee, bend)
-    local q2 = lateral and bind_side and aligned(rig.lower,bind_side[2],shin_target,lateral)
+    local q2 = lateral and bind_side and aligned(rig.lower,bind_side[2],shin_target,lateral,axes and axes[2])
         or aim(knee_basis, rig.lower, shin_target, bend)
-    local q3 = sole or lateral and bind_side and aligned(rig.distal,bind_side[3],foot_target,lateral)
+    local q3 = sole or lateral and bind_side and aligned(rig.distal,bind_side[3],foot_target,lateral,axes and axes[3])
         or aim(foot, rig.distal, foot_target, bend)
     if not q1 or not q2 or not q3 then return end
-    local shin = add(knee, mul(rotate(q2, rig.bind[2].p), k))
-    local instep = add(ankle, mul(rotate(q3, rig.bind[4].p), k))
+    local shin = follow(knee,q2,rig.bind[2].p,k)
+    local instep = follow(ankle,q3,rig.bind[4].p,k)
     local q4 = compose(q3, rig.bind[4].q)
     return {transform(hip,q1),transform(add(hip,knee),q2),transform(add(hip,shin),compose(q2,rig.bind[2].q)),
         transform(add(hip,ankle),q3),transform(add(hip,instep),q4),transform(toe_world,compose(q4,rig.bind[5].q))}
@@ -362,18 +412,22 @@ end
 
 local function blend_rotation(a, b, weight)
     local sign = a.w*b.w + dot(a,b) < 0 and -1 or 1
-    local v = add(mul(a, 1-weight), mul(b, sign*weight))
-    local w = a.w*(1-weight) + b.w*sign*weight
-    local norm = math.sqrt(dot(v,v) + w*w)
-    return quaternion(mul(v, 1/norm), w/norm)
+    local l, r = 1-weight, sign*weight
+    local x,y,z = a.x*l+b.x*r, a.y*l+b.y*r, a.z*l+b.z*r
+    local w = a.w*l + b.w*sign*weight
+    local norm = math.sqrt((x*x+y*y+z*z)+w*w)
+    local inv = 1/norm
+    return vec(x*inv,y*inv,z*inv,w/norm)
 end
 
 -- The closest upright rotation uses both horizontal axes. An almost vertical
 -- side axis alone can flip the inferred heading as it passes through zero.
 local function ankle_yaw(foot, rest, lateral)
-    local q = compose(foot, inverse(rest))
-    local norm = math.sqrt(q.y*q.y + q.w*q.w)
-    if norm > 1e-6 then return vec(0,q.y/norm,0,q.w/norm) end
+    local a,b,c = -rest.x,-rest.y,-rest.z
+    local y = (foot.y*rest.w+b*foot.w)+(foot.z*a-foot.x*c)
+    local w = foot.w*rest.w-(foot.x*a+foot.y*b+foot.z*c)
+    local norm = math.sqrt(y*y+w*w)
+    if norm > 1e-6 then return vec(0,y/norm,0,w/norm) end
     local side = unit(reject(lateral, ground_up))
     if not side then return end
     local half = .5 * math.atan(-side.z, side.x)
@@ -397,7 +451,7 @@ function M.solve_ankle(rig, hip, hoof, guide, thigh, knee, foot, scale, native, 
             local reach = math.max(math.abs(a-b),math.min(a+b,span))
             if planted and math.abs(reach - span) > 1e-6*scale then return end
             local ankle = reach == span and target or mul(target,reach/span)
-            local tip = add(add(hip,ankle),mul(rotate(sole,rig.distal),scale))
+            local tip = follow(add(hip,ankle),sole,rig.distal,scale)
             local pose = M.solve(rig,hip,tip,guide,thigh,knee,foot,scale,nil,lateral,ankle,sole)
             if pose then return pose end
         end
@@ -418,15 +472,19 @@ local shoe_names = {"Foot","Instep","Toe"}
 
 local function sole_bottom(points, rotations, rig, scale)
     local low = math.huge
-    for i,name in ipairs(shoe_names) do
-        local up = rotate(inverse(rotations[i]),ground_up)
-        for _, bounds in ipairs(rig.sit.supports or {}) do
-            local box = bounds[name]
-            if box then
-                local a,b = box.lo,box.hi
-                local edge = math.min(up.x*a.x,up.x*b.x) + math.min(up.y*a.y,up.y*b.y)
-                    + math.min(up.z*a.z,up.z*b.z)
-                low = math.min(low,points[i].y+edge*scale)
+    local bounds = rig.sit.supports
+    if bounds and #bounds > 0 then
+        for i,name in ipairs(shoe_names) do
+            local up
+            for _, part in ipairs(bounds) do
+                local box = part[name]
+                if box then
+                    up = up or rotate(inverse(rotations[i]),ground_up)
+                    local a,b = box.lo,box.hi
+                    local edge = math.min(up.x*a.x,up.x*b.x) + math.min(up.y*a.y,up.y*b.y)
+                        + math.min(up.z*a.z,up.z*b.z)
+                    low = math.min(low,points[i].y+edge*scale)
+                end
             end
         end
     end
@@ -441,13 +499,14 @@ local function clear_seated_shoe(origin,knee,ankle,raise,rig,scale)
     local target = add(ankle,vec(0,raise,0))
     local a,b = rig.lengths[1]*scale,rig.lengths[2]*scale
     local delta = sub(target,origin)
-    local horizontal = length(reject(delta,ground_up))
+    local flat = reject(delta,ground_up)
+    local horizontal = length(flat)
     local reach = a+b
     if horizontal > 1e-6 and length(delta) > reach and math.abs(delta.y) < reach then
         -- With a short thigh a purely vertical lift can exceed reach.
         -- Preserve the donor's foot heading and move inward by the excess.
         local allowed = math.sqrt(reach*reach-delta.y*delta.y)
-        target = add(origin,add(vec(0,delta.y,0),mul(reject(delta,ground_up),allowed/horizontal)))
+        target = add(origin,add(vec(0,delta.y,0),mul(flat,allowed/horizontal)))
     end
     local fitted = intersect(origin,target,a,b,knee,sub(knee,origin))
     if fitted then return fitted,target end
@@ -482,38 +541,38 @@ local function ground_to_stance(rig, source, anchor, weight, scale, side_axis)
     local foot = blend_rotation(source[4].q,anchor[4].q,weight)
     local front = blend_rotation(source[5].q,anchor[5].q,weight)
     local toe = blend_rotation(source[6].q,anchor[6].q,weight)
-    local instep = add(ankle,mul(rotate(foot,rig.bind[4].p),scale))
+    local instep = follow(ankle,foot,rig.bind[4].p,scale)
     return {
         transform(hip,orient_thigh), transform(knee,orient_knee),
-        transform(add(knee,mul(rotate(orient_knee,rig.bind[2].p),scale)),compose(orient_knee,rig.bind[2].q)),
+        transform(follow(knee,orient_knee,rig.bind[2].p,scale),compose(orient_knee,rig.bind[2].q)),
         transform(ankle,foot), transform(instep,front),
-        transform(add(instep,mul(rotate(front,rig.bind[5].p),scale)),toe),
+        transform(follow(instep,front,rig.bind[5].p,scale),toe),
     }
 end
 
-function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
-    local heading, side_axis = ground_heading(actor)
+local function ground_pose(sides, sample, track, actor, hip_q, scale, standing, heading, side_axis)
     if not heading then return end
+    if standing and standing.weight == 1 then return standing.poses,standing.hip end
     local left, right = sides[1].rig, sides[2].rig
     local lengths = sample.lengths
     local ratio = (left.lengths[1]+left.lengths[2]+right.lengths[1]+right.lengths[2])
         / (lengths.L[1]+lengths.L[2]+lengths.R[1]+lengths.R[2])
     local socket = mul(add(left.sit.socket,right.sit.socket),.5)
-    local donor = mul(add(track.point(sample,1,vec),track.point(sample,13,vec)),.5)
-    local center = add(actor.p,mul(rotate(heading,donor),ratio*scale))
+    local hip_l,hip_r = track.point(sample,1,vec),track.point(sample,13,vec)
+    local donor = mul(add(hip_l,hip_r),.5)
+    local center = follow(actor.p,heading,donor,ratio*scale)
     local hip = sub(center,mul(rotate(hip_q,socket),scale))
 
-    if standing and standing.weight == 1 then return standing.poses,standing.hip end
     local result = {}
     for i, side in ipairs(sides) do
         local rig, rest = side.rig, side.rig.sit
         local row, index = 1 + (i-1)*12, 1 + (i-1)*5
-        local a,b,c,d = track.point(sample,row,vec), track.point(sample,row+3,vec), track.point(sample,row+6,vec),
+        local a,b,c,d = i == 1 and hip_l or hip_r, track.point(sample,row+3,vec), track.point(sample,row+6,vec),
             track.point(sample,row+9,vec)
         local upper, lower = unit(sub(b,a)), unit(sub(c,b))
         if not upper or not lower then return end
         local thigh_dir, calf_dir = rotate(heading,upper), rotate(heading,lower)
-        local thigh_position = add(hip,mul(rotate(hip_q,rest.socket),scale))
+        local thigh_position = follow(hip,hip_q,rest.socket,scale)
         local knee_position = add(thigh_position,mul(thigh_dir,rig.lengths[1]*scale))
         local ankle_position = add(knee_position,mul(calf_dir,rig.lengths[2]*scale))
         local function orientation(n, basis)
@@ -527,25 +586,25 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
         if turn then
             ankle,instep,toe = compose(turn,ankle),compose(turn,instep),compose(turn,toe)
         end
-        local function follow(position, parent_q, link)
-            return add(position,mul(rotate(parent_q,rig.bind[link].p),scale))
-        end
-        local instep_position = follow(ankle_position,ankle,4)
-        local toes_position = follow(instep_position,instep,5)
+        -- 抬高鞋底只改踝点，不改鞋的朝向和两段长度。
+        local foot_step = mul(rotate(ankle,rig.bind[4].p),scale)
+        local toe_step = mul(rotate(instep,rig.bind[5].p),scale)
+        local instep_position = add(ankle_position,foot_step)
+        local toes_position = add(instep_position,toe_step)
         local points = {ankle_position,instep_position,toes_position}
         local rotations = {ankle,instep,toe}
         local raise = actor.p.y - sole_bottom(points,rotations,rig,scale)
         if raise > 0 then
             knee_position,ankle_position = clear_seated_shoe(thigh_position,knee_position,ankle_position,raise,rig,scale)
-            instep_position = follow(ankle_position,ankle,4)
-            toes_position = follow(instep_position,instep,5)
+            instep_position = add(ankle_position,foot_step)
+            toes_position = add(instep_position,toe_step)
         end
         local thigh = aim(orientation(index,rest.thigh),rig.bind[1].p,sub(knee_position,thigh_position),side_axis)
         local knee = aim(orientation(index+1,rest.knee),rig.lower,sub(ankle_position,knee_position),side_axis)
         if not thigh or not knee then return end
         result[i] = {
             transform(thigh_position,thigh), transform(knee_position,knee),
-            transform(follow(knee_position,knee,2),compose(knee,rig.bind[2].q)),
+            transform(follow(knee_position,knee,rig.bind[2].p,scale),compose(knee,rig.bind[2].q)),
             transform(ankle_position,ankle), transform(instep_position,instep),
             transform(toes_position,toe),
         }
@@ -557,6 +616,10 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
         end
     end
     return result, hip
+end
+
+function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
+    return ground_pose(sides,sample,track,actor,hip_q,scale,standing,ground_heading(actor))
 end
 
 local function rotation_close(a,b)
@@ -889,6 +952,9 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local rig = assert(M.prepare(authored,thigh.q,(use_ankle or ground_sample) and
             {pelvis=pelvis,thigh=thigh,height=options.heights and options.heights[side],
                 sit=ground_sample~=nil,supports=supports}))
+        -- 仅复用这一绑定的衣装静止轴，实时膝向、横向和脚底仍由当帧驱动。
+        rig.bind_axes = {unit(rotate(identity,rig.bind[1].p)),unit(rotate(identity,rig.lower)),
+            unit(rotate(identity,rig.distal))}
         sides[#sides+1] = {driven=driven, proxies=proxies, original_proxies=original_proxies,
             rig=rig, socket=stock_socket[side],
             heel_basis=rest(proxies[4]).q}
@@ -961,7 +1027,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             local drive, row, contact = side.driven, input[i], contacts[i]
             row[1],row[2],row[3],row[4],row[6] = read_drive(drive[1],side,1), read_drive(drive[2],side,2),
                 read_drive(drive[3],side,3),read_drive(drive[4],side,4),read_drive(drive[6],side,6)
-            contact.hip = shift_y(add(h.p,mul(rotate(h.q,side.socket),scale)),-offset_y)
+            contact.hip = shift_y(follow(h.p,h.q,side.socket,scale),-offset_y)
             contact.ankle, contact.contact = shift_y(row[4].p,-offset_y), shift_y(row[6].p,-offset_y)
         end
         if use_ankle then
@@ -1002,7 +1068,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         if sit_hip and length(sub(current,sit_hip.output))<1e-5 then original=sit_hip.original end
         local actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
         local h = world(hip)
-        local heading = ground_heading(actor)
+        local heading,side_axis = ground_heading(actor)
         if not heading then return "pending" end
         if not body then
             body,arms = sit_body(root_transform,call,sample.bones)
@@ -1015,7 +1081,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             local parent = world(hip_parent)
             hip_parent_rotation = parent.q
             cached_drivers = {{}, {}}
-            local native_h = transform(add(parent.p,mul(rotate(parent.q,original),scale)),h.q)
+            local native_h = transform(follow(parent.p,parent.q,original,scale),h.q)
             local hip_row = body[1]
             if hip_row and hip_row.name=="Hip" and hip_row.original
                 and rotation_close(call(hip,"get_LocalRotation"),hip_row.written) then
@@ -1036,7 +1102,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         end
         local rotations,hip_q,body_world = body_targets(body,sample,ground_track,heading,call,standing and weight or 0,local_rotation)
         if not rotations or not hip_q then return "pending" end
-        local poses,target_hip = M.ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing)
+        local poses,target_hip = ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing,heading,side_axis)
         if not poses then return "unreachable" end
         if sample.kind == "loop" or sample.source and sample.source.kind == "loop" then
             align_seated_hands(arms, sample, ground_track, heading, target_hip, poses, rotations, body_world, call)
@@ -1044,7 +1110,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
 
         -- 过渡阶段在计算站姿时已经读取腿链。坐定时才在此处第一次读取。
         local sample_world = not cached_drivers and sit_batch and sit_batch() or world
-        local hip_turn = compose(hip_q,inverse(h.q))
+        local hip_turn, inverse_scale = compose(hip_q,inverse(h.q)), 1/scale
         for i,side in ipairs(sides) do
             local output = local_poses[i]
             for n = 1,6 do
@@ -1056,8 +1122,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                     p = add(target_hip,rotate(hip_turn,sub(p,h.p)))
                     q = compose(hip_turn,q)
                 end
-                local inv = inverse(q)
-                output[n] = transform(mul(rotate(inv,sub(dest.p,p)),1/scale),compose(inv,dest.q))
+                output[n] = local_pose(dest,p,q,0,inverse_scale,false)
             end
         end
         local delta = mul(rotate(inverse(hip_parent_rotation or world_rotation(hip_parent)),sub(target_hip,h.p)),1/scale)
@@ -1115,11 +1180,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             local result = world_poses[index]
             for i = 1,6 do
                 local parent = i == 5 and result[4] or row[i]
-                local inv = inverse(parent.q)
-                local position = i == 5 and parent.p or shift_y(parent.p,correction)
-                local p = mul(rotate(inv, sub(result[i].p, position)), inverse_scale)
-                local q = compose(inv, result[i].q)
-                local_poses[index][i] = transform(Vector3f.new(p.x,p.y,p.z),Quaternion.new(q.w,q.x,q.y,q.z))
+                local_poses[index][i] = local_pose(result[i],parent.p,parent.q,i == 5 and 0 or correction,inverse_scale,true)
             end
         end
         if current then write_lift(current,scale.x,lift) end

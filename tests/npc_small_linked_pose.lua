@@ -12,8 +12,18 @@ for id, clip in pairs(data.primary) do phases[clip[1]] = {id=tonumber(id), lengt
 
 local function vec(x,y,z) return {x=x,y=y,z=z} end
 local function quat(w,x,y,z) return {w=w,x=x,y=y,z=z} end
+-- 只在停用 GC 的分配窗口统计替身构造本身。真实 SDK 的值对象开销由实机另测。
+local sdk_bytes
+local function sdk_value(make, ...)
+    if not sdk_bytes then return make(...) end
+    local before = collectgarbage("count")
+    local v = make(...)
+    sdk_bytes = sdk_bytes + (collectgarbage("count")-before)*1024
+    return v
+end
 local pose = assert(loadfile(runtime .. "NpcSmallLinkedPose.lua", "t", setmetatable({
-    Vector3f={new=vec}, Quaternion={new=quat}
+    Vector3f={new=function(...) return sdk_value(vec,...) end},
+    Quaternion={new=function(...) return sdk_value(quat,...) end}
 }, {__index=_G})))()
 local function pack(v) return string.pack("<dddd",v.x,v.y,v.z,v.w or 0) end
 local function snapshot(poses)
@@ -229,8 +239,7 @@ do
     print("PASS joint batches, nested actors, partial failure, recovery and binding denial")
 end
 
--- Optional short allocation comparison. Both branches include the same mock
--- SDK value objects. The observer branch also keeps each solve independent.
+-- 两边都要构造 SDK 输入，不能把替身本身的表分配算到求解器的复用比例中。
 if arg[1]=="--allocation" then
     local function allocation(mode, phase, observe)
         local test = actor(mode,.29,observe)
@@ -240,18 +249,24 @@ if arg[1]=="--allocation" then
         collectgarbage("collect")
         local running = collectgarbage("isrunning")
         collectgarbage("stop")
+        sdk_bytes = 0
         local before = collectgarbage("count")
         for i=1,64 do assert(test.tick()=="applied") end
         local bytes = (collectgarbage("count")-before)*1024/64
         if running then collectgarbage("restart") end
-        return bytes
+        local mock = sdk_bytes/64
+        sdk_bytes = nil
+        return bytes, mock
     end
     for _,mode in ipairs({"ankle","toe"}) do
         for _,phase in ipairs({"stand","loop"}) do
-            local separate = allocation(mode,phase,true)
-            local reused = allocation(mode,phase,false)
-            print(("%s %s: independent %.0f, reused %.0f B/tick"):format(mode,phase,separate,reused))
-            assert(reused < separate*.15, "unexpected per-frame allocation")
+            local separate,a = allocation(mode,phase,true)
+            local reused,b = allocation(mode,phase,false)
+            print(("%s %s: independent %.0f, reused %.0f, SDK %.0f B/tick"):format(mode,phase,separate,reused,b))
+            assert(a == b and a > 0 and reused >= b, "different SDK allocations")
+            assert(reused-b < (separate-a)*.15, "unexpected solver allocation")
+            -- 保留 test5 实测上限，防止 SDK 构造和求解开销同时增长。
+            assert(reused <= (phase=="stand" and 4104 or 6864), "total allocation grew")
         end
     end
 end
