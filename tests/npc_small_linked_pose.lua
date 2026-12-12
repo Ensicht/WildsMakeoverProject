@@ -181,6 +181,34 @@ local function actor(mode, thigh, observe, batch)
     return state
 end
 
+-- 两种时间线接口输出一致。轮换演员并穿插过渡动作，防止临时结果跨绑定复用。
+do
+    local rotations = assert(sit.rotation_components)
+    local count = 0
+    local function sample(...)
+        count = count + 1
+        return rotations(...)
+    end
+    for _,mode in ipairs({"toe","ankle"}) do
+        local fresh, legacy = actor(mode,.29),actor(mode,.29)
+        local function compare_paths(phase,t)
+            sit.rotation_components = sample
+            local a1 = fresh.step(phase,t)
+            sit.rotation_components = nil
+            local a2 = legacy.step(phase,t)
+            assert(a1==a2,"scalar rotation disagreement at "..mode.." "..phase)
+        end
+        compare_paths("stand")
+        for _,phase in ipairs({"enter","loop","exit","enter","exit"}) do
+            for _,t in ipairs({0,.03,.41,.75,.97,1}) do compare_paths(phase,t) end
+        end
+        compare_paths("stand")
+        compare_paths("reset")
+    end
+    sit.rotation_components = rotations
+    assert(count>0,"direct rotation path was not exercised")
+end
+
 -- Compare pooled writes with an observer that keeps independently owned poses.
 local a, ref = actor("ankle",.29), actor("ankle",.29,true)
 local other, other_ref = actor("toe",.19), actor("toe",.19,true)

@@ -71,11 +71,34 @@ local function value(x, y, z, w)
     return {x=x, y=y, z=z, w=w}
 end
 
-local function rotation(data, offset, make)
+local function components(data, offset)
     local x,y,z,w = string.unpack("<i2i2i2i2", data, offset)
     local norm = 1 / math.sqrt(x*x+y*y+z*z+w*w)
     -- Angles are compiled in the actor's original left/right orientation.
-    return make(x*norm, y*norm, z*norm, w*norm)
+    return x*norm, y*norm, z*norm, w*norm
+end
+
+local function rotation(data, offset, make)
+    return make(components(data,offset))
+end
+
+-- 只用于普通单段动作，不跨帧保存活动演员或采样后的姿态。
+-- 与求解器的 blend_rotation 运算次序一致，保留整帧无插值分支。
+function M.rotation_components(frame,index)
+    local clip = frame.clip
+    local span = clip.rotation_count * 8
+    local offset = frame.first*span + (index-1)*8 + 1
+    local ax,ay,az,aw = components(clip.rotations,offset)
+    local weight = frame.mix
+    if weight==0 then return ax,ay,az,aw end
+    local bx,by,bz,bw = components(clip.rotations,offset+span)
+    local sign = aw*bw + (ax*bx+ay*by+az*bz) < 0 and -1 or 1
+    local l,r = 1-weight,sign*weight
+    local x,y,z = ax*l+bx*r,ay*l+by*r,az*l+bz*r
+    local w = aw*l + bw*sign*weight
+    local norm = math.sqrt((x*x+y*y+z*z)+w*w)
+    local inv = 1/norm
+    return x*inv,y*inv,z*inv,w/norm
 end
 
 local function frame_rotation(frame, index, blend, make)
