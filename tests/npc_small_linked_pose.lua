@@ -32,7 +32,42 @@ local function joint(name, parent, p)
         Rotation=identity, LocalRotation=identity, BaseLocalRotation=identity, get_address=address}
 end
 
-local function actor(mode, thigh, observe)
+-- 以 Lua 上值模拟轻量指针。每个绑定只认自己的关节，读失败前故意污染输出。
+local function reader(sdk, tr, batch)
+    if not batch then return false end
+    local holders = {}
+    function sdk.to_ptr(j)
+        local function pin() return j end
+        local id = debug.upvalueid(pin,1)
+        holders[id] = pin
+        return id
+    end
+    local function check(joints,spec,out,owner)
+        batch.bound = holders[owner]() == tr and #joints == #spec and #out == #spec
+        return batch.bound and not batch.deny
+    end
+    local fields = {P="Position",R="Rotation",p="LocalPosition",r="LocalRotation"}
+    local function sample(joints,spec,out)
+        batch.calls = batch.calls + 1
+        if batch.fail then
+            for _,v in ipairs(out) do v.x = 1e6 end
+            if batch.fail == "throw" then error("partial read") end
+            return false
+        end
+        for i,ptr in ipairs(joints) do
+            local src = holders[ptr]()[fields[spec:sub(i,i)]]
+            local dst = out[i]
+            dst.x,dst.y,dst.z,dst.w = src.x,src.y,src.z,src.w
+            if i == 1 and batch.callback then batch.callback() end
+        end
+        batch.items = batch.items + #spec
+        return true
+    end
+    batch.calls,batch.items,batch.direct = 0,0,0
+    return sample,check
+end
+
+local function actor(mode, thigh, observe, batch)
     local state = {MotionBankID=10, current=true, writes={}}
     local tr = joint("Actor",nil,zero)
     local root = {Valid=true, Transform=tr}
@@ -64,6 +99,7 @@ local function actor(mode, thigh, observe)
     local function read(j, method, key)
         if method=="getJointByName(System.String)" then return j[key] end
         if method=="getLayer(System.UInt32)" then return state end
+        if batch and j==tr.L_Knee and method=="get_Position" then batch.direct = batch.direct+1 end
         if state.callback and j==tr.L_Knee and method=="get_Position" then
             local run = state.callback
             state.callback = nil
@@ -83,8 +119,10 @@ local function actor(mode, thigh, observe)
     local function expose(result)
         if not state.first then state.first, state.frozen = result, snapshot(result) end
     end
+    local sample, check = reader(sdk,tr,batch)
     state.tick, state.reset = pose.bind(sdk,read,root,tr,carrier,sockets,observe and expose,
         function() return state.current end, {mode=mode, heights={L=.09,R=.08},
+            joint_read_batch=sample, joint_read_bind=check,
             ground_track=sit,ground_sample=sit.bind(state,read,{})})
     function state.step(phase, fraction)
         state.writes = {}
@@ -145,6 +183,51 @@ local ok, message = pcall(a.tick)
 assert(not ok and tostring(message):find("input error",1,true))
 compare("stand")
 print("PASS linked pose ownership, nested actors, transitions, interruption and recovery")
+
+-- 同一调用栈内重入自身和另一角色。断言放在批读之外，避免被容错分支吞掉。
+do
+    local batch, nested = {}, {}
+    local test, expected = actor("ankle",.29,false,batch), actor("ankle",.29)
+    local inner, control = actor("toe",.19,false,nested), actor("toe",.19)
+    local result, writes
+    batch.callback = function()
+        batch.callback = nil
+        result = test.tick()
+        writes = inner.step("loop",.42)
+    end
+    local function same(phase, fraction)
+        assert(test.step(phase,fraction) == expected.step(phase,fraction), phase)
+    end
+    same("stand")
+    assert(result == "pending" and writes == control.step("loop",.42))
+    assert(batch.items == 23 and nested.items > 20 and batch.direct == 0 and nested.direct == 0)
+    same("loop",.25)
+    local good = batch.items
+    assert(good > 43 and batch.direct == 0)
+    for i,fault in ipairs({"reject","throw"}) do
+        batch.fail = fault
+        local p = vec(.11,.42,.02*i)
+        test.tr.L_Knee.Position,expected.tr.L_Knee.Position = p,p
+        local calls = batch.calls
+        same("loop",.45)
+        same("stand")
+        assert(batch.calls >= calls+3 and batch.items == good and batch.direct == 2*i)
+    end
+    batch.fail = nil
+    same("loop",.6)
+    same("reset")
+    assert(batch.items > good and batch.direct == 4)
+    local calls = batch.calls
+    test.current = false
+    assert(test.tick() == "rebind" and batch.calls == calls)
+    local denied = {deny=true}
+    assert(actor("toe",.19,false,denied).step("stand") == actor("toe",.19).step("stand"))
+    assert(denied.bound and denied.calls == 0 and denied.direct == 1)
+    local observed = {}
+    assert(actor("toe",.19,true,observed).step("stand") == actor("toe",.19).step("stand"))
+    assert(observed.calls == 0 and observed.direct == 1)
+    print("PASS joint batches, nested actors, partial failure, recovery and binding denial")
+end
 
 -- Optional short allocation comparison. Both branches include the same mock
 -- SDK value objects. The observer branch also keeps each solve independent.

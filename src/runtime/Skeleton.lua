@@ -5768,6 +5768,8 @@ local nonhuman_forefoot = (function()
         if not plan or not bone_ok then return end
         entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
         API.adult_forward.retire(entry)
+        -- LateUpdateBehavior 也会在原检查间隔内请求重新挂接。下一次更新立即核验。
+        entry.registration_idle = nil
         entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
     end

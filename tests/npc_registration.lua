@@ -226,6 +226,40 @@ if not source then
     print("PASS reentrant update during replacement retirement")
 end
 
+-- LateUpdateBehavior queues both small and adult rebinds after UpdateMotion
+-- has marked the registration idle. Exercise the real finish and update paths
+-- with an intentionally stale epoch, so the next check stops before any write.
+do
+    local function upvalue(fn, key)
+        for index = 1, 255 do
+            local name, value = debug.getupvalue(fn, index)
+            if name == key then return value end
+            if not name then break end
+        end
+        error("missing test upvalue: " .. key)
+    end
+    local lifecycle = assert(loadfile("src/runtime/NpcSmallLinkedRuntime.lua"))()
+    local f = fixture(1)
+    f.tick(0)
+    local entry = f.backend.npc_update_entries[1]
+    local forefoot = upvalue(upvalue(f.motion, "update_registered"), "nonhuman_forefoot")
+    local plan = {checks = 0, next_check = 0, generation = entry.scene_generation - 1}
+    local stats = {}
+    local runtime = lifecycle.new(function()
+        return function() return "rebind" end
+    end, function() return true end, stats)
+    assert(runtime.register(entry, f.actor[1].root, nil, nil, nil, nil, function()
+        forefoot.finish(plan, true, entry)
+    end, {}))
+    runtime.update(false, 0)
+    assert(stats.rebinds == 1 and entry.nonhuman_forefoot_pending == plan)
+    f.tick(1 / 64)
+    assert(plan.checks == 1, "late rebind waited for scheduled inspection")
+    assert(entry.nonhuman_forefoot_pending == nil and entry.nonhuman_forefoot.status == "skipped")
+    assert(entry.last_inspect == 0 and f.checks == 2)
+end
+print("PASS late linked rebind runs on the next UpdateMotion without moving inspection")
+
 if arg[1] ~= "--measure" then return end
 local function measure(phase, callback, iterations)
     collectgarbage("collect")

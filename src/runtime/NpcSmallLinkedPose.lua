@@ -1,3 +1,94 @@
+-- 只在所属 Lua 状态内发现已安装的可选入口。没有完整入口时沿用原读取。
+local read_joint_batch, check_joint_batch
+local function joint_provider(options)
+    if options.joint_read_batch ~= nil then return options.joint_read_batch, options.joint_read_bind end
+    if read_joint_batch == nil then
+        read_joint_batch = false
+        if _VERSION == "Lua 5.4" and package and type(package.loadlib)=="function" then
+            local file = "reframework/plugins/WMPVisibility.dll"
+            local ok,read = pcall(package.loadlib,file,"wmp_joint_read_batch")
+            local ready,check = pcall(package.loadlib,file,"wmp_joint_read_bind")
+            if ok and ready and type(read)=="function" and type(check)=="function" then
+                read_joint_batch,check_joint_batch = read,check
+            end
+        end
+    end
+    return read_joint_batch,check_joint_batch
+end
+
+-- joints 与 out 从 1 开始，fields 的第 i 个 ASCII 字符描述第 i 项。
+-- P/R/p/r 分别为世界位置、世界旋转、局部位置、局部旋转。
+local function joint_batches(sdk_api,options,owner,call)
+    local read,check = joint_provider(options)
+    if type(read)~="function" or type(check)~="function" or type(sdk_api.to_ptr)~="function" then return end
+
+    -- 这些数组只属于当前绑定。调用者仍持有对应关节，且每次提交前核实根和构建代次。
+    -- 读取端只借用当前调用的输入，完整写入预建的普通数值表，不创建 SDK 值对象。
+    local function plan()
+        local joints, fields, out = {hold={}}, {}, {}
+        local function add(joint, field)
+            local pointer = sdk_api.to_ptr(joint)
+            assert(type(pointer) == "userdata")
+            local value = {x=0, y=0, z=0}
+            if field == "R" or field == "r" then value.w = 0 end
+            local n = #joints + 1
+            joints[n],fields[n],out[n] = pointer,field,value
+            joints.hold[n] = joint
+            return value
+        end
+        local function finish()
+            local spec = table.concat(fields)
+            if check(joints,spec,out,sdk_api.to_ptr(owner)) ~= true then return end
+            return function()
+                local ok,complete = pcall(read,joints,spec,out)
+                return ok and complete == true
+            end
+        end
+        return add,finish
+    end
+
+    local function drive(sides, hip, local_hip)
+        local add,finish = plan()
+        local poses = {}
+        local function world(joint)
+            local pair = {p=add(joint,"P"),q=add(joint,"R")}
+            poses[joint] = pair
+            return pair
+        end
+        local h = hip and world(hip)
+        local current = local_hip and add(hip,"p")
+        for _,side in ipairs(sides) do
+            for _,i in ipairs({1,2,3,4,6}) do world(side.driven[i]) end
+        end
+        local invoke = finish()
+        if not invoke then return end
+        local function get(joint) return poses[joint] end
+        return function()
+            if invoke() then return get,h,current end
+        end
+    end
+
+    local function upper(rows)
+        local add,finish = plan()
+        for _,row in ipairs(rows) do
+            row.sampled = add(row.joint,"r")
+            row.saved_original = {}
+            if not row.direct_parent then
+                if row.parent then row.sampled_parent = add(row.parent,"R") end
+                if row.ancestor then row.sampled_before = add(row.ancestor.joint,"R") end
+            end
+        end
+        return finish()
+    end
+
+    local function prepare(builder,...)
+        local ok,invoke = pcall(builder,...)
+        if ok then return invoke end
+    end
+    return function(...) return prepare(drive,...) end,
+           function(rows) return prepare(upper,rows) end
+end
+
 -- Linked render-only leg pose; the caller owns admission and retirement.
 -- 每个绑定各有一套临时值。按实际姿态的最高用量增长，下一帧从头使用。
 -- 暂存仅供同一帧的解算与局部变换，不把这些表交给 SDK 或留到下一帧。
@@ -609,18 +700,22 @@ local function body_targets(rows, sample, track, heading, call, weight, local_ro
     -- rows 在此绑定上不变，每个父级总是早于子级求解，未完成时不提交。
     local world, targets = rows.world, rows.targets
     local hip
+    local sampled = rows.read_body and rows.read_body()
     for i,row in ipairs(rows) do
-        local current = local_rotation(row.joint)
+        local current = sampled and row.sampled or local_rotation(row.joint)
         if not current then return end
-        if not rotation_close(current,row.written) then row.original = current end
+        if not rotation_close(current,row.written) then
+            -- 原始旋转要保留到归还关节时。下一帧会覆盖批读输出。
+            row.original = sampled and keep_rotation(row.saved_original,current) or current
+        end
         local target = compose(heading,compose(track.rotation(sample,row.index,blend_rotation,vec),row.base))
         local ancestor, parent = row.ancestor
         if row.direct_parent then
             parent = world[ancestor.slot]
         else
-            parent = row.parent and call(row.parent,"get_Rotation") or heading
+            parent = row.parent and (sampled and row.sampled_parent or call(row.parent,"get_Rotation")) or heading
             if ancestor then
-                local before = call(ancestor.joint,"get_Rotation")
+                local before = sampled and row.sampled_before or call(ancestor.joint,"get_Rotation")
                 if not before then return end
                 parent = compose(world[ancestor.slot],compose(inverse(before),parent))
             end
@@ -749,6 +844,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local walking_hip_parent = use_ankle and hip_parent
     if not hip_parent then ground_sample = nil end
     local owned_lift, owned_input, owned_output
+    local saved_input = {}
     local last_lift, last_sit = {}, {original={}, output={}}
     local solve = use_ankle and M.solve_ankle or M.solve
     local pelvis
@@ -807,6 +903,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             end
         end
     end
+    local walk_batch, sit_batch, prepare_body
+    if not expose and options and ownership then
+        local prepare_drive
+        prepare_drive, prepare_body = joint_batches(sdk_api,options,root_transform,call)
+        if prepare_drive then
+            walk_batch = prepare_drive(sides,hip,walking_hip_parent)
+            if ground_sample then sit_batch = prepare_drive(sides) end
+        end
+    end
     local function owns_root()
         return call(root, "get_Valid") == true and same(call(root,"get_Transform"), root_transform)
     end
@@ -826,7 +931,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local displacement = rotate(inverse(world_rotation(hip_parent)), vec(0,lift/scale,0))
         local output = add(current,displacement)
         set_position:call(hip,Vector3f.new(output.x,output.y,output.z))
-        owned_lift, owned_input, owned_output = lift,current,keep_point(last_lift,output)
+        owned_lift, owned_input, owned_output = lift,keep_point(saved_input,current),keep_point(last_lift,output)
     end
     -- 每个实例复用自己的求解输入。驱动关节只采一次，写出前完成全部空间转换。
     local input = {{native={}}, {native={}}}
@@ -899,7 +1004,10 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local h = world(hip)
         local heading = ground_heading(actor)
         if not heading then return "pending" end
-        if not body then body, arms = sit_body(root_transform,call,sample.bones) end
+        if not body then
+            body,arms = sit_body(root_transform,call,sample.bones)
+            if prepare_body then body.read_body = prepare_body(body) end
+        end
 
         local weight = ground_track.standing_weight(sample,vec)
         local standing, cached_drivers, hip_parent_rotation
@@ -914,8 +1022,9 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 native_h.q = compose(parent.q,hip_row.original)
             end
             local delta = compose(native_h.q,inverse(h.q))
+            local sample_world = sit_batch and sit_batch() or world
             local function native_driver(joint, side, index)
-                local source = world(joint)
+                local source = sample_world(joint)
                 cached_drivers[side == sides[1] and 1 or 2][index] = source
                 if not side.sit_under_hip[index] then return source end
                 return transform(add(native_h.p,rotate(delta,sub(source.p,h.p))),compose(delta,source.q))
@@ -933,13 +1042,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             align_seated_hands(arms, sample, ground_track, heading, target_hip, poses, rotations, body_world, call)
         end
 
+        -- 过渡阶段在计算站姿时已经读取腿链。坐定时才在此处第一次读取。
+        local sample_world = not cached_drivers and sit_batch and sit_batch() or world
         local hip_turn = compose(hip_q,inverse(h.q))
         for i,side in ipairs(sides) do
             local output = local_poses[i]
             for n = 1,6 do
                 local dest = poses[i][n]
                 local parent = n == 5 and poses[i][4] or cached_drivers and cached_drivers[i][n]
-                    or world(side.driven[n])
+                    or sample_world(side.driven[n])
                 local p,q = parent.p,parent.q
                 if n ~= 5 and side.sit_under_hip[n] then
                     p = add(target_hip,rotate(hip_turn,sub(p,h.p)))
@@ -989,10 +1100,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             if waiting then return "pending" end
             restore_sit()
         end
-        local h = world(hip)
-        local current = walking_hip_parent and local_position(hip)
+        -- 恢复坐姿可能写入 Hip，必须先恢复后读取。
+        local sample_world,h,current
+        if walk_batch then sample_world,h,current = walk_batch() end
+        if not sample_world then
+            sample_world,h = world,world(hip)
+            current = walking_hip_parent and local_position(hip)
+        end
         local offset = current and still_raised(current) and owned_lift or 0
-        local world_poses,lift = walking_frame(h,scale.x,offset,world,current)
+        local world_poses,lift = walking_frame(h,scale.x,offset,sample_world,current)
         if not world_poses then return "unreachable" end
         local correction, inverse_scale = lift-offset, 1/scale.x
         for index, row in ipairs(input) do

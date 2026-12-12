@@ -32,3 +32,5 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
     if (!functions->on_lua_state_created(state_created)) { functions = nullptr; sdk = nullptr; return false; }
     return true;
 }
+
+#include "JointRead.hpp"
