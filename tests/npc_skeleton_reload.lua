@@ -4,13 +4,16 @@ local function fixture(options)
     options = options or {}
     local next_address, now, depth = 0x1000, 0, 0
     local calls = { stages = 0, resources = 0, restore = 0, joints = 0, unsafe_paths = 0, backend_paths = 0,
-        reference_reads = 0, reference_uses = 0 }
+        reference_reads = 0, reference_uses = 0, wrappers = 0, managed_checks = 0 }
     local native_reference = {{demand = -0.5}, {demand = -0.5}}
-    local hooks, callbacks, actors = {}, {}, {}
+    local hooks, callbacks, actors, native_actors = {}, {}, {}, {}
     local function object(fields, methods)
         next_address = next_address + 0x10
         local value = { fields = fields or {}, methods = methods or {}, address = next_address, refs = 0 }
         function value:get_address() return self.address end
+        if not options.no_reference_count then
+            function value:get_reference_count() return options.reference_count or 2 end
+        end
         function value:get_field(name) return self.fields[name] end
         function value:add_ref() self.refs = self.refs + 1 end
         function value:call(name, ...)
@@ -184,8 +187,16 @@ local function fixture(options)
             if name == "app.NpcManager" and not options.manager_missing then return manager end
         end,
         hook = function(method, pre) hooks[method] = pre end,
-        to_managed_object = function(value) return value end,
-        is_managed_object = function(value) return value ~= nil end,
+        to_int64 = function(value) if type(value) == "number" then return value end end,
+        to_managed_object = function(value)
+            calls.wrappers = calls.wrappers + 1
+            if type(value) == "number" then return native_actors[value] end
+            return value
+        end,
+        is_managed_object = function(value)
+            calls.managed_checks = calls.managed_checks + 1
+            return value ~= nil and value.valid ~= false
+        end,
         create_resource = function(kind, path)
             assert(depth > 0, "snapshot allocation escaped native global frame")
             assert(kind == "via.motion.SkeletonResource" or (options.ik and kind=="via.motion.IkLeg2Resource"))
@@ -198,7 +209,7 @@ local function fixture(options)
     }
     env.json = { load_file = function(path)
         if path:find("Skeleton/Config.json", 1, true) then
-            return { auto_sync_armor_variant = options.avm ~= nil, inspect_interval = 0.1 }
+            return { auto_sync_armor_variant = options.avm ~= nil, inspect_interval = options.inspect_interval or 0.1 }
         end
         if path:find("BoneSystemIndex.json", 1, true) then
             return { body_ids = { "ch03_034_0012", "ch03_035_0012" } }
@@ -325,10 +336,17 @@ local function fixture(options)
     local service = env.WMPSkeleton
     assert(service.install_identity({ fixed = { ["1"] = alma.id, ["2"] = nata.id },
         runtime = { ["1"] = alma.id, ["2"] = nata.id } }))
-    local function tick(natural_update)
-        now = now + 0.2
+    local function tick(natural_update, elapsed)
+        now = now + (elapsed or 0.2)
         if natural_update ~= false then
-            for _, value in pairs(actors) do hooks.update({ [2] = value.character }) end
+            for _, value in pairs(actors) do
+                local argument = value.character
+                if options.native_updates then
+                    argument = value.character.address + (options.pointer_offset or 0)
+                    native_actors[argument] = value.character
+                end
+                hooks.update({ [2] = argument })
+            end
         end
         callbacks.UpdateMotion()
     end
@@ -992,3 +1010,61 @@ do
     assert(ready()=="skipped","a cancelled reload can no longer wait for or claim another resource")
 end
 print("PASS forefoot waits for committed resource and new joints only on a matching active reload")
+
+-- Stable native callbacks refresh an existing owner without rematerializing it.
+-- Forced outfit refresh and actual retirement still acquire a fresh owner.
+do
+    local f = fixture({ native_updates = true, inspect_interval = 1 })
+    local actor = f.nata
+    local address = actor.character.address
+    f.tick()
+    local first = assert(f.backend.npc_update_entries[address])
+    local wrappers, checks = f.calls.wrappers, f.calls.managed_checks
+    for _ = 1, 40 do f.tick(true, 0.01) end
+    assert(f.backend.npc_update_entries[address] == first and first.last_seen > 0.59)
+    assert(f.calls.wrappers == wrappers, "stable update recreated its managed wrapper")
+    assert(f.calls.managed_checks == checks, "idle frames repeated the SDK object check")
+
+    actor.chest.fields.name = "ch03_034_0012"
+    local request = f.request(actor, actor.chest.fields.name, 1)
+    assert(f.service.npc_reload(request))
+    f.tick()
+    assert(f.status(request).status == "ready", f.status(request).reason)
+    assert(not f.backend.npc_update_entries[address], "old heartbeat survived explicit outfit re-registration")
+    f.tick()
+    local replacement = assert(f.backend.npc_update_entries[address])
+    assert(replacement ~= first and replacement.applied)
+
+    actor.character.valid = false
+    f.tick(false, 1.0)
+    assert(not f.backend.npc_update_entries[address], "invalid object retained a native heartbeat")
+    local new_wrapper = f.object(actor.character.fields, actor.character.methods)
+    new_wrapper.address, new_wrapper.type_name = address, actor.character.type_name
+    actor.character = new_wrapper
+    actor.chest.fields.name = "native_chest"
+    f.tick()
+    local reused = assert(f.backend.npc_update_entries[address])
+    assert(reused ~= replacement and reused.character == new_wrapper, "a reused address inherited the prior owner")
+    f.tick(false, 3.1)
+    assert(not f.backend.npc_update_entries[address], "a genuinely absent NPC retained its owner")
+end
+
+do
+    local f = fixture({ native_updates = true, inspect_interval = 1, pointer_offset = 1 })
+    f.tick()
+    assert(next(f.backend.npc_update_entries) == nil, "unverified native address entered the heartbeat cache")
+    local wrappers = f.calls.wrappers
+    f.tick()
+    assert(f.calls.wrappers == wrappers + 2, "address mismatch did not retain the original registration path")
+end
+for _, setting in ipairs({ {reference_count = 0}, {reference_count = -1},
+    {reference_count = 0xffffffff}, {no_reference_count = true} }) do
+    setting.native_updates, setting.inspect_interval = true, 1
+    local f = fixture(setting)
+    f.tick()
+    assert(next(f.backend.npc_update_entries) == nil, "a wrapper without proven holding entered the heartbeat cache")
+    local wrappers = f.calls.wrappers
+    f.tick()
+    assert(f.calls.wrappers == wrappers + 2, "unknown or local wrapper did not retain the original registration path")
+end
+print("PASS NPC heartbeat avoids repeated wrapping and idle SDK validation while preserving re-registration and retirement")

@@ -144,3 +144,74 @@ for _, available in ipairs({client,ubs}) do
 end
 assert(Client.new(absent):request("npc_reload",request)==nil)
 print("PASS UBS shared reload identity and missing optional backend completion")
+
+
+-- The UBS setup lives in the main Lua heap, where one coordinated collection
+-- may sweep its quarantined old actor and original skeleton references.
+local function upvalue(callback, name)
+    for index = 1, math.huge do
+        local found, value = debug.getupvalue(callback, index)
+        if found == name then return value, index end
+        assert(found, "missing lifecycle state: " .. name)
+    end
+end
+
+local cold_ubs = UbsClient.new({})
+assert(not cold_ubs:has_scene_references() and cold_ubs:retire_loading_scene())
+assert(cold_ubs.api == nil and cold_ubs.scope == nil, "retirement unexpectedly started UBS")
+assert(client.retire_loading_scene == nil, "private VM has a main collector route")
+
+ubs.scope = env
+local runtime = env.WMPSkeleton
+local transition = upvalue(runtime.retire_loading_scene, "scene_transition")
+local native_loading = false
+local loading_reads = 0
+env.sdk.find_type_definition = function(name)
+    if name ~= "app.GameFlowManager" then return end
+    return {get_method=function() return {call=function()
+        loading_reads = loading_reads + 1
+        return native_loading
+    end} end}
+end
+env.sdk.get_managed_singleton = function(name)
+    if name == "app.GameFlowManager" then return {} end
+end
+
+local weak = setmetatable({}, {__mode="v"})
+do
+    local actor, gui, original = {}, {}, {}
+    local registered = upvalue(runtime.has_scene_references, "registered")
+    registered.old_actor = {character=actor}
+    local _, gui_slot = upvalue(runtime.has_scene_references, "normal_runtime_gui_manager")
+    debug.setupvalue(runtime.has_scene_references, gui_slot, gui)
+    local api = upvalue(runtime.retire_loading_scene, "API")
+    local originals = upvalue(api.has_npc_reload_originals, "originals")
+    originals.old_actor = {backend={bone={holder=original}}}
+    weak.actor, weak.gui, weak.original = actor, gui, original
+end
+
+assert(ubs:has_scene_references() and not ubs:retire_loading_scene() and loading_reads == 0)
+assert(transition.mark_start("test_scene_loading", false))
+assert(ubs:has_scene_references() and not ubs:retire_loading_scene() and loading_reads == 0,
+    "native load-before marker released references before UpdateMotion")
+native_loading = true
+assert(transition.update())
+collectgarbage("collect")
+assert(weak.actor and weak.gui and weak.original, "quarantine did not hold previous wrappers")
+native_loading = false
+assert(not ubs:retire_loading_scene(), "quarantine released outside Loading")
+native_loading = true
+assert(ubs:retire_loading_scene() and not ubs:has_scene_references())
+assert(runtime.is_scene_transition_active(), "retirement prematurely resumed skeleton work")
+collectgarbage("collect")
+assert(not weak.actor and not weak.gui and not weak.original, "old phase retained wrappers")
+assert(ubs:retire_loading_scene() and runtime.performance.scene_loading_quarantine_releases == 1,
+    "loading retirement was not idempotent")
+local _, context_slot = upvalue(transition.update, "read_scene_context_key")
+debug.setupvalue(transition.update, context_slot, function() return "test_destination" end)
+assert(transition.mark_end("test_scene_loaded"))
+native_loading = false
+assert(not transition.update() and not runtime.is_scene_transition_active())
+assert(runtime.performance.scene_transition_resumes == 1)
+assert(runtime.performance.scene_quarantine_releases == 1, "stable resume repeated retirement")
+print("PASS UBS scene quarantine waits for Loading, releases old actors and baselines once, and resumes separately")

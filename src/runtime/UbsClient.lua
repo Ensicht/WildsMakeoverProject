@@ -55,6 +55,19 @@ function Client:dependency_issue()
     return self.api and self.api.dependency_issue()
 end
 
+function Client:has_scene_references()
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    if not runtime then return self.api ~= nil end
+    return runtime.has_scene_references()
+end
+
+function Client:retire_loading_scene()
+    if self.busy then return false end
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    if not runtime then return self.api == nil end
+    return runtime.retire_loading_scene()
+end
+
 function Client:request(operation, settings, startup_paths)
     if self.busy then return nil, "skeleton_busy" end
     self.busy = true

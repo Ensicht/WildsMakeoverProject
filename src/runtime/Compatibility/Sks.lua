@@ -1,6 +1,7 @@
 -- Optional main-state bridge. Loading this module never loads or hooks SKS.
 local M = { schema = "wmp.sks.compatibility.v1" }
 local KEY = "__WMP_SksCompatibility_v1"
+local SCENE_KEY = "__WMP_SksSceneLifetime_v1"
 local installed, enabled, policy, query = false, true, nil, nil
 local parked_query, native_admission, native_mode
 local face_revision, face_list
@@ -108,6 +109,15 @@ function M.allow_dynamic_sks(subject, native_hidden)
         return true
     end
     return allow ~= false, reason
+end
+
+function M.scene_lifetime()
+    if not installed or not enabled then return nil end
+    local lifetime = rawget(_G, SCENE_KEY)
+    if type(lifetime) == "table" and rawget(lifetime, "schema") == "wmp.sks.scene_lifetime.v1"
+        and type(rawget(lifetime, "begin")) == "function" and type(rawget(lifetime, "state")) == "function"
+        and type(rawget(lifetime, "drain")) == "function"
+        and type(rawget(lifetime, "cancel")) == "function" then return lifetime end
 end
 
 function M.feature(name) return installed and enabled and features[name] == true end
