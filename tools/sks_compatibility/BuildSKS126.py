@@ -12,7 +12,8 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test4"
+VERSION = "1.1.1-test5"
+TEST4_VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
@@ -209,7 +210,7 @@ def replay_changed_contracts(legacy, code, sources):
     return proof
 
 
-def candidate(legacy, baseline: bytes) -> bytes:
+def test4_candidate(legacy, baseline: bytes) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
     source = native_admission(legacy, baseline.decode("ascii"))
@@ -246,6 +247,86 @@ def candidate(legacy, baseline: bytes) -> bytes:
     code = source.encode("ascii")
     legacy.build_sks.check_syntax(code)
     return code
+
+
+def defer_watched_pose(legacy, before: bytes) -> bytes:
+    """Keep the test4 implementation as the fallback for unrecognized adapters."""
+    source = before.decode("ascii")
+    helper = "SksAnimatedPoseBatch"
+    old_watch = """    for i, index in ipairs(saved.watched) do
+        local key = saved.names[i]
+        local prior = reuse_watched and p[key]
+        if prior then prior[1], prior[2], prior[3] = unpack_pose(animated, index)
+        else p[key] = { unpack_pose(animated, index) } end
+    end"""
+    anchor = "local function unpack_pose(data, i)"
+    prefix = (HERE / "SksScalarRows.lua").read_text(encoding="ascii")
+    watch = (HERE / "SksWatchScalar.lua").read_text(encoding="ascii")
+    patch = (HERE / "SksDeferredWatchPatch.lua").read_text(encoding="ascii")
+    source = legacy.edit_helper(source, helper, anchor, prefix + "\n" + anchor)
+    source = legacy.edit_helper(source, helper, old_watch, watch.strip("\n"))
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    code = legacy.once(source, boundary, "\n" + patch + boundary).encode("ascii")
+    legacy.build_sks.check_syntax(code)
+    return code
+
+
+def candidate(legacy, baseline: bytes) -> bytes:
+    return defer_watched_pose(legacy, test4_candidate(legacy, baseline))
+
+
+def replay_deferred_pose(legacy, previous, code, upstream, results):
+    from sks_mechanisms import SETUP
+    from sks_motion_face_readers import source_replay
+
+    feature = "deferred_watched_pose"
+    author = official_sources(upstream)
+    scenario = {"name": "SKS 1.26 watched poses", "features": {feature: "matched"}}
+    prior = ("local previous = (function()\nlocal payload = " + legacy.build_sks.lua(previous)
+             + '\nlocal scenario = {name="test4",features={}}\n' + SETUP + "\nreturn raw\nend)()\n")
+    full = legacy.build_sks.lua((HERE / "TestNativeFaceHold.lua").read_bytes())
+    trial = (HERE / "TestDeferredWatch.lua").read_text(encoding="ascii")
+    public_replay = f"""
+assert(load({full}, "=public-pose-test", "t"))({{
+    original=input["ShapeKeySystem_Core.FaceHold"],
+    transformed=raw["ShapeKeySystem_Core.FaceHold"],
+    helper=raw[":WMPSKSCompatibility/WMPDependencyCompatibility.SksAnimatedPoseBatch"]
+}})
+"""
+    script = source_replay(code, author, scenario, prior + public_replay + trial)
+    run = subprocess.run(["lua", "-E", "-"], input=script.encode("ascii"), capture_output=True)
+    if run.returncode:
+        raise ValueError(run.stderr.decode("utf-8", errors="replace"))
+    proof = {
+        "scope": "Offline Lua and SDK stand-ins. Allocation bytes and times do not represent live frames.",
+        "test4_payload_sha256": digest(previous),
+        "test5_payload_sha256": digest(code),
+        "fixture": run.stdout.decode("ascii").splitlines(),
+        "compatibility": {},
+        "changed_contracts": {},
+    }
+    for version, sources in (("1.26.0", author), ("1.24.0", legacy.official_sources()),
+                             ("1.23.0", legacy.older_sources())):
+        before = legacy.decisions(previous, sources, "test4 " + version)
+        after = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
+        expected = "matched" if version == "1.26.0" else "original"
+        same = all(after.get(k, {}).get("state") == v["state"] for k, v in before.items())
+        if not same or set(after) - set(before) != {feature} or after[feature]["state"] != expected:
+            raise ValueError(f"unexpected SKS mechanism change for {version}")
+        proof["compatibility"][version] = after[feature]
+    for module, old, new in (
+        ("ShapeKeySystem_Core/FaceHold.lua", b"p = p and p[name]", b"p = p and p[name]; H.in_use = p"),
+        ("ShapeKeySystem_Games/Wilds/Adapter.lua", b"local hp, hr = FaceHold.pose(addr, spec.bone or name)",
+         b"local hp, hr = FaceHold.pose(addr, name)"),
+        ("ShapeKeySystem_Core/BoneSignals.lua", b"return B.measure(spec, sample(name))",
+         b"return B.measure(spec, sample(name), true)"),
+    ):
+        mutated = author | {module: legacy.once(author[module], old, new)}
+        row = legacy.decisions(code, mutated, "changed pose contract")[feature]
+        if row["state"] != "original":
+            raise ValueError(f"changed SKS adapter was optimized: {module}")
+        proof["changed_contracts"][module] = row
+    return proof
 
 
 def replay_streaming_cleanup(legacy, versions):
@@ -316,6 +397,9 @@ def write_transformed(legacy, code, upstream, destination):
     tail = """
 local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances", "ShapeKeySystem_Core.Scene", "ShapeKeySystem_Core.FaceHold",
     "ShapeKeySystem_Core.Writer", "ShapeKeySystem_Games.Wilds.Adapter"}
+if state.features.deferred_watched_pose and state.features.deferred_watched_pose.state == "matched" then
+    modules[#modules+1] = "ShapeKeySystem_Core.BoneSignals"
+end
 for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
@@ -355,7 +439,7 @@ end
     return hashes
 
 
-def package(legacy, code, members, results, out, readme):
+def package(legacy, code, members, results, out, readme, version=VERSION):
     # Same native readers as the 1.1.0 companion. Only its authored Lua payload changes.
     dll = legacy.build_sks.build_native(
         "SKS", code, output_dir=out / "native",
@@ -368,22 +452,28 @@ def package(legacy, code, members, results, out, readme):
     if code not in dll:
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
-    members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", VERSION.encode("ascii"))
+    members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
     else:
         text = members["README.md"].decode("utf-8")
-        text = legacy.once(text, "版本：1.1.0", "版本：" + VERSION)
+        text = legacy.once(text, "版本：1.1.0", "版本：" + version)
         text = legacy.once(text, "支持 SKS 1.23 和 1.24", "适配 SKS 1.23、1.24 和 1.26")
         text = legacy.once(text, "WMP 1.1.0 的两个版本均已内置同一补丁。", "")
-        text = legacy.once(text, "### 1.1.0", f"""### {VERSION}
+        text = legacy.once(text, "### 1.1.0", f"""### {version}
 
 - 支持 SKS 1.26 的角色表情、场景清理和同场退场流程。
 - 复用形态键原生批写入的临时数组，减少检查角色部件时的字符串分配。保留原有检查频率和写入顺序。
 
 ### 1.1.0""")
+        if version != TEST4_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
+
+### {TEST4_VERSION}""")
         members["README.md"] = text.encode("utf-8")
-    archive = out / f"WMPSKSCompatibility_v{VERSION}.zip"
+    archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
     if archive.exists() and archive.read_bytes() != raw:
         raise ValueError(f"refusing to replace a different existing candidate: {archive}")
@@ -411,6 +501,7 @@ def main():
     parser.add_argument("--expect-126", action="append", default=[], metavar="MECHANISM",
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
+    parser.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
     if not args.match and args.out is None:
         parser.error("supply --out or --match")
@@ -424,12 +515,16 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    code = candidate(legacy, baseline)
+    previous = test4_candidate(legacy, baseline)
+    version = TEST4_VERSION if args.test4 else VERSION
+    code = previous if args.test4 else defer_watched_pose(legacy, previous)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
+    if not args.test4:
+        results["1.26.0"]["deferred_pose"] = replay_deferred_pose(legacy, previous, code, upstream, results)
     if args.match:
         report = results
     else:
-        report = package(legacy, code, members, results, args.out.resolve(), args.readme)
+        report = package(legacy, code, members, results, args.out.resolve(), args.readme, version)
     if args.transformed_out:
         report["transformed_source"] = write_transformed(legacy, code, upstream, args.transformed_out.resolve())
     encoded = json.dumps(report, indent=2)

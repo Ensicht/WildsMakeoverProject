@@ -20,22 +20,29 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
         if not parent or ankle:get_address() ~= parent:get_address() then return end
         local rest = rotation(read(heel,"get_BaseLocalRotation"))
         if not rest then return end
-        shoes[#shoes+1] = {ankle=ankle,heel=heel,rest=rest,reference=profile[side].foot}
+        local reference = profile[side].foot
+        shoes[#shoes+1] = {ankle=ankle,heel=heel,rest=rest,reference=reference,
+            solve=sole.bind_heel and sole.bind_heel(reference)}
     end
 
+    local function solve(shoe)
+        local driven = rotation(read(shoe.ankle,"get_Rotation"))
+        if not driven then return end
+        if shoe.solve then return shoe.solve(driven) end
+        local q = sole.local_heel(shoe.reference,driven)
+        if q then return q.x,q.y,q.z,q.w end
+    end
+
+    local left,right = shoes[1],shoes[2]
     local function tick()
         if not owns_joints(false) then return "rebind" end
-        for _,shoe in ipairs(shoes) do
-            local driven = rotation(read(shoe.ankle,"get_Rotation"))
-            if not driven then return "pending" end
-            local delta = sole.local_heel(shoe.reference,driven)
-            if not delta then return "pending" end
-            shoe.delta = delta
-        end
-        for _,shoe in ipairs(shoes) do
-            local q=shoe.delta
-            set_rotation:call(shoe.heel,Quaternion.new(q.w,q.x,q.y,q.z))
-        end
+        -- 两侧都就绪才写入。中间值只保留在本次调用的局部变量中。
+        local lx,ly,lz,lw = solve(left)
+        if not lx then return "pending" end
+        local rx,ry,rz,rw = solve(right)
+        if not rx then return "pending" end
+        set_rotation:call(left.heel,Quaternion.new(lw,lx,ly,lz))
+        set_rotation:call(right.heel,Quaternion.new(rw,rx,ry,rz))
         return "applied"
     end
 

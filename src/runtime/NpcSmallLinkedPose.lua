@@ -513,17 +513,22 @@ local function position_in_pose(row, target_hip, rotations, cache, call)
     local ancestor = row.ancestor
     if not ancestor then return end
     local parent = position_in_pose(ancestor, target_hip, rotations, cache, call)
-    local here = call(row.joint, "get_Position")
-    local origin = call(ancestor.joint, "get_Position")
-    local rotation = call(ancestor.joint, "get_Rotation")
+    -- 左右手只在写入前共享这一帧的原始位置和旋转。行对象映射目标，正负序号映射输入。
+    local here = cache[row.slot] or call(row.joint, "get_Position")
+    local origin = cache[ancestor.slot] or call(ancestor.joint, "get_Position")
+    local rotation = cache[-ancestor.slot] or call(ancestor.joint, "get_Rotation")
+    cache[row.slot], cache[ancestor.slot], cache[-ancestor.slot] = here, origin, rotation
     if not (parent and here and origin and rotation) then return end
     cache[row] = add(parent, rotate(rotations[ancestor.slot], rotate(inverse(rotation), sub(here, origin))))
     return cache[row]
 end
 
+-- 整段计算先读后写。缓存只在本次计算内有效，重用容量，不沿用上一帧的骨点。
+local hand_locations = {}
 local function align_seated_hands(arms, sample, track, heading, target_hip, legs, rotations, world, call)
     if #arms == 0 or not track.hand_target then return end
-    local locations = {}
+    local locations = hand_locations
+    for key in pairs(locations) do locations[key] = nil end
     for _, arm in ipairs(arms) do
         local offset, weight = track.hand_target(sample, arm.side,vec)
         if offset and weight > 0 then
@@ -581,7 +586,12 @@ local function sit_body(transform, call, names)
             local item = parent
             while item do
                 local ancestor = bound[item:get_address()]
-                if ancestor then row.ancestor=ancestor; break end
+                if ancestor then
+                    -- 绑定内父子关系固定。直接父级已在本帧算出时，无需再读一次游戏旋转。
+                    row.ancestor = ancestor
+                    row.direct_parent = parent:get_address() == ancestor.joint:get_address()
+                    break
+                end
                 item = call(item,"get_Parent")
             end
             row.name = name
@@ -591,23 +601,25 @@ local function sit_body(transform, call, names)
             named[name] = row
         end
     end
+    rows.world, rows.targets = {}, {}
     return rows, seated_arms(named)
 end
 
-local function body_targets(rows, sample, track, heading, call, weight)
-    local world, targets = {}, {}
+local function body_targets(rows, sample, track, heading, call, weight, local_rotation)
+    -- rows 在此绑定上不变，每个父级总是早于子级求解，未完成时不提交。
+    local world, targets = rows.world, rows.targets
     local hip
     for i,row in ipairs(rows) do
-        local current = call(row.joint,"get_LocalRotation")
+        local current = local_rotation(row.joint)
         if not current then return end
         if not rotation_close(current,row.written) then row.original = current end
         local target = compose(heading,compose(track.rotation(sample,row.index,blend_rotation,vec),row.base))
-        local parent = row.parent and call(row.parent,"get_Rotation") or heading
-        local ancestor = row.ancestor
-        if ancestor then
-            if row.parent:get_address() == ancestor.joint:get_address() then
-                parent = world[ancestor.slot]
-            else
+        local ancestor, parent = row.ancestor
+        if row.direct_parent then
+            parent = world[ancestor.slot]
+        else
+            parent = row.parent and call(row.parent,"get_Rotation") or heading
+            if ancestor then
                 local before = call(ancestor.joint,"get_Rotation")
                 if not before then return end
                 parent = compose(world[ancestor.slot],compose(inverse(before),parent))
@@ -707,6 +719,10 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local get_position = getter("get_Position", "via.vec3")
     local get_rotation = getter("get_Rotation", "via.Quaternion")
     local get_local_position = getter("get_LocalPosition", "via.vec3")
+    local get_local_rotation = getter("get_LocalRotation", "via.Quaternion")
+    local function local_rotation(j)
+        return get_local_rotation and get_local_rotation:call(j) or call(j, "get_LocalRotation")
+    end
     local function local_position(j)
         return get_local_position and get_local_position:call(j) or call(j, "get_LocalPosition")
     end
@@ -909,7 +925,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 standing = {poses=pose,hip=add(native_h.p,vec(0,lift,0)),weight=weight}
             end
         end
-        local rotations,hip_q,body_world = body_targets(body,sample,ground_track,heading,call,standing and weight or 0)
+        local rotations,hip_q,body_world = body_targets(body,sample,ground_track,heading,call,standing and weight or 0,local_rotation)
         if not rotations or not hip_q then return "pending" end
         local poses,target_hip = M.ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing)
         if not poses then return "unreachable" end

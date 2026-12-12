@@ -1,14 +1,16 @@
 -- Run with the exact official and transformed FaceHold Lua and its native bridge mock.
-local directory = assert(arg[1], "pass the transformed source directory")
+local first = ...
+local supplied = type(first) == "table" and first
+local directory = not supplied and assert(arg[1], "pass the transformed source directory")
 local function read(path)
     local file = assert(io.open(path, "rb"))
     local value = file:read("*a")
     file:close()
     return value
 end
-local original = read(assert(arg[2], "pass the exact official FaceHold Lua"))
-local transformed = read(directory .. "/ShapeKeySystem_Core.FaceHold.lua")
-local batch_helper = read(directory .. "/WMPDependencyCompatibility.SksAnimatedPoseBatch.lua")
+local original = supplied and supplied.original or read(assert(arg[2], "pass the exact official FaceHold Lua"))
+local transformed = supplied and supplied.transformed or read(directory .. "/ShapeKeySystem_Core.FaceHold.lua")
+local batch_helper = supplied and supplied.helper or read(directory .. "/WMPDependencyCompatibility.SksAnimatedPoseBatch.lua")
 local function vector(x, y, z) return {x=x,y=y,z=z} end
 local function quat(w, x, y, z) return {w=w,x=x,y=y,z=z} end
 local names = { "Position", "Rotation", "Scale" }
@@ -102,6 +104,12 @@ local function trial(source, fail_capture, neutral_start, rebuild, discard)
             return true
         end,
     }
+    if supplied then
+        -- Only these three stand-ins model verified native value constructors and reads.
+        env.debug={getinfo=function(fn)
+            return {what=(fn==vector or fn==quat or fn==N.at) and "C" or "Lua"}
+        end}
+    end
     if source ~= original then
         env.sks_void_setter = {bind_animated_pose_batch=function() return N end}
     end
