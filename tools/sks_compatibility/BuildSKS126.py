@@ -12,7 +12,11 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test8"
+VERSION = "1.1.1-test9"
+TEST8_VERSION = "1.1.1-test8"
+EARLY_FEATURE = "early_expired_replica"
+TEST8_PAYLOAD = "a5c1bca8fd6ccc2dedfa3f3350d9f8bc14d8706fb4447730edf7b0d1c5f11e52"
+TEST9_PAYLOAD = "cd2256163c59349f4bb1b13939bfd0954f031a622602ff488cf0ed9913b56574"
 TEST7_VERSION = "1.1.1-test7"
 TEST6_VERSION = "1.1.1-test6"
 TEST5_VERSION = "1.1.1-test5"
@@ -305,12 +309,94 @@ def expired_sources(legacy, code: bytes) -> bytes:
     return result
 
 
-def candidate(legacy, baseline: bytes) -> bytes:
+def test8_candidate(legacy, baseline: bytes) -> bytes:
     control = ordered_walk(legacy, defer_watched_pose(legacy, test4_candidate(legacy, baseline)))
     return expired_sources(legacy, control)
 
 
-def replay_expiry(legacy, previous, code, upstream, results):
+def early_expiry(legacy, previous: bytes) -> bytes:
+    """在 test8 上只追加经过核对的失效源处理，其他机制和原生代码不变。"""
+    if digest(previous) != TEST8_PAYLOAD:
+        raise ValueError("unexpected test8 source")
+    patch = (HERE / "EarlyExpiryPatch.lua").read_text(encoding="utf-8")
+    # 中文说明不进入 Lua 载荷。保留已验收版本的行号、缩进和末尾换行。
+    patch = re.sub(r"(?m)--! .*$", "", patch).rstrip("\n") + "\n"
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    result = legacy.once(previous.decode("ascii"), boundary, "\n" + patch + boundary).encode("ascii")
+    if digest(result) != TEST9_PAYLOAD:
+        raise ValueError("test9 differs from the frozen production payload")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def candidate(legacy, baseline: bytes) -> bytes:
+    return early_expiry(legacy, test8_candidate(legacy, baseline))
+
+
+def replay_early_expiry(legacy, previous, code, upstream, results):
+    from sks_motion_face_readers import source_replay
+
+    decisions = {}
+    author = official_sources(upstream)
+    for version, sources in (("1.26.0", author), ("1.24.0", legacy.official_sources()),
+                             ("1.23.0", legacy.older_sources())):
+        before = legacy.decisions(previous, sources, "test8 " + version)
+        after = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
+        expected = "matched" if version == "1.26.0" else "original"
+        if (set(after) != set(before) | {EARLY_FEATURE}
+                or any(after[k]["state"] != v["state"] for k, v in before.items())
+                or after[EARLY_FEATURE]["state"] != expected):
+            raise ValueError("unexpected SKS early-expiry contract: " + version)
+        decisions[version] = after[EARLY_FEATURE]
+
+    # 借用现有 FaceHold 替身完成七轮预热，后续使用本次实际生成的驱动和退场代码。
+    fixture = (HERE / "TestExpiredSource.lua").read_text(encoding="ascii")
+    marker = "    for _,r in ipairs(current.list) do r.joint.valid=false end"
+    if fixture.count(marker) != 1:
+        raise ValueError("expired-source fixture changed")
+    fixture = fixture.split(marker, 1)[0] + (HERE / "TestEarlyExpiry.lua").read_text(encoding="ascii")
+    lit = legacy.build_sks.lua
+    retirement = (HERE / "SksActorRetirement.lua").read_bytes()
+    if lit(retirement).encode("ascii") not in code:
+        raise ValueError("missing original test8 retirement helper")
+    cases = ("first normal tenth primary released live unknownmesh getterthrows guardthrows guardnil "
+             "partial unknown short stale forget renew replaced differentface differenttarget warm "
+             "menu shared duplicate other skip no_pose").split()
+    tail = '''
+local hold="ShapeKeySystem_Core.FaceHold"
+if pkg.preload[hold] then pkg.preload[hold](hold) end
+local a=assert(raw["ShapeKeySystem_Core.API"])
+local function section(start,finish)
+    local i=assert(a:find(start,1,true),start)
+    local j=assert(a:find(finish,i,true),finish)
+    return a:sub(i,j-1)
+end
+local drive=section("local function __wmp_early(","local function update_live(")
+assert(drive:find("pcall(__wmp_early",1,true)<drive:find("X.read(rig",1,true))
+local data={
+    transformed=assert(raw[hold]),
+    helper=assert(raw[":WMPSKSCompatibility/WMPDependencyCompatibility.SksAnimatedPoseBatch"]),
+    flow=section("local function retire_rig(","local function bind_raw(")..drive..
+        section("function SKS.prepare_motion()","function SKS.update_motion()")..
+        "return function() "..section("if not FaceHold.capturing() then","        update_live()").." end",
+    retire='''+lit(retirement)+''',cases='''+lit(cases)+'''
+}
+assert(not a:find("Rows11 path=",1,true))
+assert(load('''+lit(fixture.encode('ascii'))+''',"=early-test","t"))(data)
+'''
+    scenario = {"name": "early expiry", "features": {EARLY_FEATURE: "matched"}}
+    script = source_replay(code, author, scenario, tail)
+    trial = subprocess.run(["lua", "-E", "-"], input=script.encode("ascii"), capture_output=True)
+    if trial.returncode:
+        raise ValueError((trial.stdout + trial.stderr).decode("utf-8", "replace"))
+    lines = trial.stdout.decode("ascii").splitlines()
+    if f"PASS early expiry: {len(cases)} cases" not in lines:
+        raise ValueError("early-expiry fixture did not finish")
+    return {"versions": decisions, "cases": cases, "results": lines,
+            "test8_payload_sha256": digest(previous), "candidate_payload_sha256": digest(code)}
+
+
+def replay_expiry(legacy, previous, code, upstream, results, *, include_early=False):
     from sks_mechanisms import SETUP
     from sks_motion_face_readers import source_replay
 
@@ -321,7 +407,8 @@ def replay_expiry(legacy, previous, code, upstream, results):
     for version, sources in versions.items():
         control = legacy.decisions(previous, sources, "test6 " + version)
         changed = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
-        if set(changed) != set(control) | {feature} or any(
+        added = {feature, EARLY_FEATURE} if include_early else {feature}
+        if set(changed) != set(control) | added or any(
                 changed[k]["state"] != v["state"] for k, v in control.items()):
             raise ValueError("changed a previous SKS feature: " + version)
         if changed[feature]["state"] != ("matched" if version == "1.26.0" else "original"):
@@ -353,7 +440,7 @@ assert(load({test}, "=expired-tests", "t"))({{
             "results": replayed.stdout.decode("ascii").splitlines()}
 
 
-def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_expiry=False):
+def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_expiry=False, include_early=False):
     from sks_mechanisms import SETUP
     from sks_motion_face_readers import source_replay
 
@@ -390,6 +477,8 @@ assert(load({full}, "=public-pose-test", "t"))({{
         expected = "matched" if version == "1.26.0" else "original"
         same = all(after.get(k, {}).get("state") == v["state"] for k, v in before.items())
         added = {feature, "expired_source_joints"} if include_expiry else {feature}
+        if include_early:
+            added.add(EARLY_FEATURE)
         if not same or set(after) - set(before) != added or after[feature]["state"] != expected:
             raise ValueError(f"unexpected SKS mechanism change for {version}")
         proof["compatibility"][version] = after[feature]
@@ -551,24 +640,30 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (VERSION, TEST7_VERSION, TEST6_VERSION):
+        if version in (VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version in (VERSION, TEST7_VERSION):
+        if version in (VERSION, TEST8_VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
-        if version == VERSION:
+        if version in (VERSION, TEST8_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
 
 ### {TEST7_VERSION}""")
+        if version == VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 其他猎人离场时，若同一角色的脸部关节已全部失效且原装备网格也已失效，跳过该次表情读取，沿用原有清理和重新登记流程。
+
+### {TEST8_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -599,6 +694,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test8", action="store_true", help="rebuild the unmodified 1.1.1-test8 control")
     controls.add_argument("--test7", action="store_true", help="rebuild the unmodified 1.1.1-test7 control")
     controls.add_argument("--test6", action="store_true", help="rebuild the unmodified 1.1.1-test6 control")
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
@@ -616,23 +712,31 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6 else TEST7_VERSION if args.test7 else VERSION
-    previous = test4_candidate(legacy, baseline, control=version != VERSION)
+    version = (TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6
+               else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else VERSION)
+    previous = test4_candidate(legacy, baseline, control=version not in (VERSION, TEST8_VERSION))
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
-    if version in (VERSION, TEST7_VERSION, TEST6_VERSION):
+    if version in (VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
         code = ordered_walk(legacy, code)
-    if version in (VERSION, TEST7_VERSION):
+    if version in (VERSION, TEST8_VERSION, TEST7_VERSION):
         control = code
         code = expired_sources(legacy, control)
-    if version == VERSION:
+    if version in (VERSION, TEST8_VERSION):
         subprocess.run(["lua", "-E", str(HERE / "TestStage.lua"),
                         str(HERE / "SksActorRetirement.lua")], check=True, stdout=subprocess.DEVNULL)
+    if version == VERSION:
+        test8 = code
+        code = early_expiry(legacy, test8)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
-    if version in (VERSION, TEST7_VERSION):
-        results["1.26.0"]["expiry"] = replay_expiry(legacy, control, code, upstream, results)
+    if version in (VERSION, TEST8_VERSION, TEST7_VERSION):
+        results["1.26.0"]["expiry"] = replay_expiry(
+            legacy, control, code, upstream, results, include_early=version == VERSION)
     if not args.test4:
         results["1.26.0"]["deferred_pose"] = replay_deferred_pose(
-            legacy, previous, code, upstream, results, include_expiry=version in (VERSION, TEST7_VERSION))
+            legacy, previous, code, upstream, results,
+            include_expiry=version in (VERSION, TEST8_VERSION, TEST7_VERSION), include_early=version == VERSION)
+    if version == VERSION:
+        results["1.26.0"]["early_expiry"] = replay_early_expiry(legacy, test8, code, upstream, results)
     if args.match:
         report = results
     else:
