@@ -18,6 +18,7 @@ TEST13_VERSION = "1.1.1-test13"
 TEST14_VERSION = "1.1.1-test14"
 TEST15_VERSION = "1.1.1-test15"
 TEST16_VERSION = "1.1.1-test16"
+TEST17_VERSION = "1.1.1-test17"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -874,6 +875,8 @@ def frame_features(code):
     if b'current_part_walk' in code:
         features.add("current_part_walk")
     features.update(name for name in SCULPT_SCANS if name.encode("ascii") in code)
+    if b"buffered_signal_rules" in code:
+        features.add("buffered_signal_rules")
     return features
 
 
@@ -921,7 +924,9 @@ def replay_frames(legacy, previous, code, upstream, results):
         write_transformed(legacy, code, upstream, new)
         for path in old.glob("*.lua"):
             if path.name not in ("ShapeKeySystem_Core.API.lua", "ShapeKeySystem_Games.Wilds.Adapter.lua") and not (
-                    path.name == "ShapeKeySystem_Core.Scene.lua" and b"current_part_walk" in code):
+                    (path.name == "ShapeKeySystem_Core.Scene.lua" and b"current_part_walk" in code)
+                    or (path.name == "ShapeKeySystem_Core.BoneSignals.lua"
+                        and b"buffered_signal_rules" in code and current["buffered_signal_rules"]["state"] == "matched")):
                 if (new / path.name).read_bytes() != path.read_bytes():
                     raise ValueError("unexpected frame patch change in " + path.name)
         for name in FRAME_MODULES:
@@ -1019,7 +1024,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False) -> byt
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Keep control archives byte-for-byte reproducible, including their original setter DLL.
-    if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION):
+    if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
         dll = legacy.build_sks.build_native(
@@ -1033,8 +1038,8 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
     if code not in dll:
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
-    if version in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", fixed_channels=version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION))
+    if version in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION):
+        members[SETTER] = build_pose_setter(legacy, out / "native", fixed_channels=version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1055,43 +1060,43 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
 
 ### {TEST7_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 其他猎人离场时，若同一角色的脸部关节已全部失效且原装备网格也已失效，跳过该次表情读取，沿用原有清理和重新登记流程。
 
 ### {TEST8_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在单次扫描内复用同一部件的游戏对象，减少接口查询。仍会检查新加入、退场和更换装备的角色。
 
 ### {TEST9_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 联机猎人的捏脸网格失效时，确认归属后只清理该猎人的登记，保留原有快速重查和预热。
 
 ### {TEST10_VERSION}""")
-        if version in (TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION):
+        if version in (TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 合并联机猎人同一网格同一批次的表情通道检查。实际写入仍核对当前角色和权限。NPC、自定义写入和独立调用沿用原流程。扫描角色时复用本次读取的父节点。
@@ -1099,31 +1104,37 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 表情姿态按实际关节数分配。每组只在登记时整理一次关节表，每帧仍读取当前动作。源脸与目标部件各自管理，换脸或离场时释放。
 
 ### {VERSION}""")
-        if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION):
+        if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 复用表情配置模块，减少每帧计时、状态检查和按需录制的临时分配。保留原有统计和表情更新频率。
 
 ### {TEST12_VERSION}""")
-        if version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION):
+        if version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 减少表情骨骼的位置、旋转与缩放逐项检查的开销，保留原有读写顺序和异常处理。
 
 ### {TEST13_VERSION}""")
-        if version in (TEST15_VERSION, TEST16_VERSION):
+        if version in (TEST15_VERSION, TEST16_VERSION, TEST17_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 扫描表情时复用同一次扫描刚读到的网格与通道数。部件尚未就绪时沿用原流程，下一次扫描仍重新读取。
 
 ### {TEST14_VERSION}""")
-        if version == TEST16_VERSION:
+        if version in (TEST16_VERSION, TEST17_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 后台扫描时，捏脸界面中内容未变的普通条目可省去重复建表。打开界面、编辑或预览时仍重新生成条目。
 - 在 SKS 1.26 的同一次多部件扫描中，复用相同的形态键单通道索引和相同顺序的动态索引表，省去重复分配。
 
 ### {TEST15_VERSION}""")
+        if version == TEST17_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 表情标定时减少重复的数值计算。保留每个角色的实时采样，以及换装和离场检查。
+
+### {TEST16_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1155,6 +1166,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test17", action="store_true", help="simplify buffered calibration calculations")
     controls.add_argument("--test16", action="store_true", help="reuse unchanged Sculpt rows and per-scan indices")
     controls.add_argument("--test15", action="store_true", help="share a typed scan within a single part read")
     controls.add_argument("--test14", action="store_true", help="use fixed-size FaceHold channels with the test13 Lua payload")
@@ -1180,7 +1192,8 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    walk_parts = args.test15 or args.test16
+    reuse_indices = args.test16 or args.test17
+    walk_parts = args.test15 or reuse_indices
     frame_work = args.test13 or args.test14 or walk_parts
     version = (TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6
                else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else TEST9_VERSION if args.test9 else TEST10_VERSION if args.test10 else TEST12_VERSION if args.test12 or frame_work else VERSION)
@@ -1211,10 +1224,13 @@ def main():
     if walk_parts:
         control14 = code
         code = part_walk(legacy, code)
-    if args.test16:
+    if reuse_indices:
         control15 = code
         code = add_feature(legacy, code, "ViewRows.lua")
         code = add_feature(legacy, code, "DynamicIndex37.lua")
+        control16 = code
+        if args.test17:
+            code = add_feature(legacy, code, "SignalRules.lua")
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1238,7 +1254,7 @@ def main():
             for label, inputs in (("1.26.0", official_sources(upstream)), ("1.24.0", legacy.official_sources()),
                                   ("1.23.0", legacy.older_sources())):
                 old = legacy.decisions(control14, inputs, "prior " + label)
-                new = legacy.decisions(control15 if args.test16 else code, inputs, "test15 " + label)
+                new = legacy.decisions(control15 if reuse_indices else code, inputs, "test15 " + label)
                 if set(new) != set(old) | {"current_part_walk"} or any(
                         new[k]["state"] != row["state"] for k, row in old.items()):
                     raise ValueError("changed an existing SKS mechanism on " + label)
@@ -1247,11 +1263,23 @@ def main():
             results["1.26.0"]["parts"] = run(
                 legacy, control14, code, official_sources(upstream), require_hit=True)
             version = TEST15_VERSION
-        if args.test16:
+        if reuse_indices:
             from replay_sculpt_scans import replay_scans
             results["1.26.0"]["sculpt_scans"] = replay_scans(
-                legacy, control15, code, official_sources(upstream), SCULPT_SCANS)
+                legacy, control15, control16, official_sources(upstream), SCULPT_SCANS)
             version = TEST16_VERSION
+            if args.test17:
+                for label, inputs in (("1.26.0", official_sources(upstream)), ("1.24.0", legacy.official_sources()),
+                                      ("1.23.0", legacy.older_sources())):
+                    before = legacy.decisions(control16, inputs, "test16 " + label)
+                    after = legacy.decisions(code, inputs, "test17 " + label)
+                    capability = "buffered_signal_rules"
+                    if set(after) != set(before) | {capability} or any(
+                            after[k]["state"] != row["state"] for k, row in before.items()):
+                        raise ValueError("unrelated SKS mechanism changed on " + label)
+                    if after[capability]["state"] != ("matched" if label == "1.26.0" else "original"):
+                        raise ValueError("unexpected decision for reference calibration source " + label)
+                version = TEST17_VERSION
     if args.match:
         report = results
     else:
