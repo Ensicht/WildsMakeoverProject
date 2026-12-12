@@ -39,6 +39,7 @@ function Client:start(startup_paths)
     local runtime = host.environment()
     local script, load_error = loadfile("reframework/autorun/WildsMakeoverProject/Skeleton.lua", "t", runtime)
     if not script then return nil, load_error end
+    self.scope = scope
     self.api = Ubs.new(scope)
     local scan = {}
     local native = env.WMPStaticSession
@@ -46,7 +47,7 @@ function Client:start(startup_paths)
     Paths.run_skeleton_startup(runtime, function() script(self.api) end,
         scan, startup_paths, native and native.scan_startup_paths)
     if type(scope.WMPSkeleton) ~= "table" then return nil, "wmp_instance_repair_not_started" end
-    self.host, self.scope, self.scan = host, scope, scan
+    self.host, self.scan = host, scan
     self.initial = nil
     return host
 end
@@ -68,7 +69,18 @@ function Client:retire_loading_scene()
     return runtime.retire_loading_scene()
 end
 
+function Client:stop_for_uninstall()
+    if self.closed then return true end
+    self.closed, self.ready = true, false
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    local ok = not runtime or pcall(runtime.stop_for_uninstall)
+    if self.api then self.api.stop_for_uninstall() end
+    if not ok then return false, "ubs_shutdown_failed" end
+    return true
+end
+
 function Client:request(operation, settings, startup_paths)
+    if self.closed then return nil, "uninstall_pending" end
     if self.busy then return nil, "skeleton_busy" end
     self.busy = true
     local called, response = pcall(function()

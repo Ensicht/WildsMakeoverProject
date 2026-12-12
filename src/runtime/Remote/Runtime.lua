@@ -1,6 +1,6 @@
 local Runtime = {}
 Runtime.__index = Runtime
-Runtime.VERSION = "1.3.3-test25"
+Runtime.VERSION = "1.3.3-test26"
 local REPORT = "WildsMakeoverProject/HuntersReport.json"
 local CATALOG_WARMUP_WINDOW = 5
 local CATALOG_WARMUP_RETRY = 0.25
@@ -111,6 +111,7 @@ function Runtime:guard(stage, operation)
 end
 
 function Runtime:save_settings(candidate)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     -- WMP 注入统一配置。隔离运行的联机猎人模块只更新内存。
     local store = self.env.settings_store
     if store == nil then return true end
@@ -133,6 +134,7 @@ function Runtime:configure_error_report(enabled)
 end
 
 function Runtime:refresh_index(startup_paths)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     if self.env.saved_outfits then
         local ready, changed = self.env.saved_outfits:refresh()
         if not self.index or changed then
@@ -506,6 +508,7 @@ function Runtime:visibility_report(automatic_fault_report)
 end
 
 function Runtime:report(automatic_fault_report)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     local data = { version = self.VERSION, session_started = self.session_started, settings = self.config, stats = self.stats,
         natural_events_only = self.natural_events_only, submission_is_render_completion = false,
         per_frame_callback_registered = not self.natural_events_only,
@@ -531,7 +534,8 @@ function Runtime:report(automatic_fault_report)
     local captured, visibility = pcall(self.visibility_report, self, automatic_fault_report)
     if captured then data.visibility_snapshot = visibility
     else data.visibility_snapshot = { read_error = tostring(visibility):sub(1, 256), manual_only = true } end
-    local ok, result = pcall(self.env.json.dump_file, REPORT, data)
+    local write = self.env.write_report or pcall
+    local ok, result = write(self.env.json.dump_file, REPORT, data)
     if not ok or result == false then
         self:record_error("report_write", result)
         return false, "report_write_failed"
@@ -556,6 +560,12 @@ function Runtime:draw()
         apply = not self.natural_events_only and function() self:request_present() end or nil,
         report = function() self:report() end,
     })
+end
+
+function Runtime:stop_for_uninstall()
+    self.uninstall_pending, self.ready, self.installer.active = true, false, false
+    self:cancel_catalog_warmup("uninstall_pending")
+    self.live_reload:scene(self.selection.generation)
 end
 
 function Runtime:install()

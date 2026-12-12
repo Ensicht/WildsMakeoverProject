@@ -10,7 +10,18 @@ function Client.new(env)
         session = tostring(os.time()) .. ":" .. tostring({}), last_error = nil }, Client)
 end
 
+function Client:stop_for_uninstall()
+    if self.closed then return true end
+    self.closed, self.ready = true, false
+    -- Wake only an existing private host. It reads the process flag before
+    -- command dispatch, so this does not require another command or response file.
+    if self.loader then self.loader() end
+    self.uninstall_retired = true
+    return true
+end
+
 function Client:request(operation, settings, startup_skeleton_paths)
+    if self.closed then return nil, "uninstall_pending" end
     if self.busy then return nil, "skeleton_busy" end
     self.busy, self.sequence = true, self.sequence + 1
     local id = self.session .. ":" .. self.sequence

@@ -63,6 +63,12 @@ end
 function Client:close()
     if self.closed then return true, self.state.message end
     self.enabled = false
+    -- 卸载时私有桥已先行收尾。不要再往已停用的状态写入一条停止命令。
+    local private = self.options.skeleton
+    if private and private.uninstall_retired and not self.options.private_request then
+        self.closed = true
+        return true, "private_host_retired"
+    end
     local ok, reason = self:_request("stop")
     if ok then self.closed = true end
     return ok, reason

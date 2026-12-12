@@ -333,6 +333,7 @@ function App:resolve_catalog()
 end
 
 function App:refresh_catalog_index()
+    if self.closed then return false, "not_ready" end
     if self.outfit_sources then return self.outfit_sources:refresh() end
     local runtime = self.hunters.runtime
     local ok, reason = runtime:refresh_index()
@@ -341,14 +342,17 @@ function App:refresh_catalog_index()
 end
 
 function App:edit_replacement(...)
+    if self.closed then return false, "not_ready" end
     return self.replacement:edit(...)
 end
 
 function App:remove_replacement(removals)
+    if self.closed then return false, "not_ready" end
     return self.replacement:remove(removals)
 end
 
 function App:set_outfit_weights(ids, weight)
+    if self.closed then return false, "not_ready" end
     return self.replacement:set_weights(ids, weight)
 end
 

@@ -20,6 +20,7 @@ README_FILES = frozenset(("README.md", "README_ADVANCED.md"))
 MAX_BYTES = 64 * 1024 * 1024
 MAX_MEMBERS = 528
 GENERATED_INPUTS = {
+    "reframework/plugins/WMPUninstall.exe": "artifacts/native/WMPUninstall.exe",
     "reframework/plugins/WMPStaticSession.dll": "artifacts/native/WMPStaticSession.dll",
     PREFIX + "Compatibility/WMPLifetimeGuardStatus.dll": "artifacts/native-status/WMPLifetimeGuardStatus.dll",
     "licenses/nlohmann-json.txt": "src/static/NLOHMANN-LICENSE.txt",
@@ -83,8 +84,8 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         raise BuildError("invalid input inventory")
     files, seen, used_sources = {}, set(), set()
     native = native or {}
-    if any(name not in inputs or not name.endswith(".dll") for name in native):
-        raise BuildError("native override must name an existing DLL member")
+    if any(name not in inputs or (not name.endswith(".dll") and name != "reframework/plugins/WMPUninstall.exe") for name in native):
+        raise BuildError("native override must name a listed WMP binary")
     for name, entry in inputs.items():
         relative(name)
         if name.casefold() in seen or not isinstance(entry, dict):

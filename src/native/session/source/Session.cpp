@@ -27,6 +27,8 @@
 #include "LegacyStage.hpp"
 #include "LegacyNativeRoute.hpp"
 #include "ProcessResourcePublisher.hpp"
+#include "UninstallClient.hpp"
+#include "UninstallInterlock.hpp"
 #include "PublicationStartup.hpp"
 #include "OfficialPakInventory.generated.hpp"
 #include "PackedFootGeometry.hpp"
@@ -2733,6 +2735,28 @@ int with_global_frame(lua_State* state) {
         });
 }
 
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+static bool cleanup_capable = false;
+int uninstall_pending(lua_State* state) {
+    lua_pushboolean(state, uninstall::pending.load());
+    return 1;
+}
+
+int request_uninstall(lua_State* state) {
+    if (lua_gettop(state) != 0) return error_result(state, "unexpected_arguments");
+    try {
+        const auto root = personal_face::current_game_root();
+        if (!root || !ref || !initial_lua_seen.load()) return error_result(state, "uninstall_not_in_game");
+        if (!cleanup_capable) return error_result(state, "uninstall_sync_unavailable");
+        if (const auto error = uninstall::request(*root)) return error_result(state, error);
+        lua_pushboolean(state, true);
+        return 1;
+    } catch (...) {
+        return error_result(state, "uninstall_request_failed");
+    }
+}
+
+#endif
 int open_library(lua_State* state) {
     static const luaL_Reg methods[] = {{"start",start},{"outfit_source",outfit_source},
                                        {"skeleton_installed",skeleton_installed},{"peek",peek},{"inputs",inputs},{"publish",publish},{"materialize",materialize},
@@ -2740,6 +2764,7 @@ int open_library(lua_State* state) {
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
                                        {"lease_alma",lease_alma},
 #else
+                                       {"request_uninstall",request_uninstall},{"uninstall_pending",uninstall_pending},
                                        {"activate",activate},{"face",face},{"sha256",hash_bytes},{"baseline",baseline_resource},
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},
@@ -2849,6 +2874,14 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         _stricmp(init->version->game_name, "mhwilds") != 0 || !init->functions ||
         !init->functions->lock_lua || !init->functions->unlock_lua || !init->functions->on_lua_state_created)
         return false;
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+    // 与退出清理器共享安装目录标识。一般启动只登记一次；旧进程正在清理时才等待。
+    if (const auto root = personal_face::current_game_root()) {
+        static const uninstall::SessionGuard active_session(*root);
+        if (!active_session && active_session.error() == ERROR_TIMEOUT) return false;
+        cleanup_capable = static_cast<bool>(active_session);
+    }
+#endif
     ref = init->functions;
     sdk = init->sdk;
     if (ref->on_lua_state_created(state_created)) {
@@ -2856,7 +2889,13 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         // Native plug-in initialization precedes autorun, including SKS scans.
         if (const auto root = personal_face::current_game_root()) {
             const auto started = std::chrono::steady_clock::now();
-            const auto moved = publication::archive_retired_payloads(*root);
+            // 先清死进程留下的公开入口，再归档旧版发布目录；常规启动不改写有效资源。
+            const auto recovered = publication::recover_retired_resources(*root);
+            if (ref->log_info && (recovered.junctions || recovered.files || recovered.blocked)) {
+                ref->log_info("[WMPStaticSession] Retired roots detached=%zu files=%zu directories=%zu blocked=%zu",
+                              recovered.junctions, recovered.files, recovered.directories, recovered.blocked);
+            }
+            const auto moved = recovered.blocked ? 0 : publication::archive_retired_payloads(*root);
             if (moved && ref->log_info) {
                 const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now() - started).count();
