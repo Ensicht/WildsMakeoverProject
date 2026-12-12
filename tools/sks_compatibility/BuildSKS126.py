@@ -12,7 +12,9 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test10"
+VERSION = "1.1.1-test11"
+TEST10_VERSION = "1.1.1-test10"
+SCULPT_FEATURE = "sculpt_single_owner"
 TEST9_VERSION = "1.1.1-test9"
 TEST8_VERSION = "1.1.1-test8"
 EARLY_FEATURE = "early_expired_replica"
@@ -348,7 +350,57 @@ def early_expiry(legacy, previous: bytes) -> bytes:
 
 
 def candidate(legacy, baseline: bytes) -> bytes:
-    return typed_signature(legacy, early_expiry(legacy, test8_candidate(legacy, baseline)))
+    code = typed_signature(legacy, early_expiry(legacy, test8_candidate(legacy, baseline)))
+    return sculpt_retirement(legacy, code)
+
+
+def sculpt_retirement(legacy, code: bytes) -> bytes:
+    if digest(code) != "f76a655f2a7518452541caffaa70838e70f81ed0c9d5016e09a7b1057b024cc9":
+        raise ValueError("unexpected signature reader baseline")
+    patch = (HERE / "SculptRetirementPatch.lua").read_text(encoding="ascii")
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    result = legacy.once(code.decode("ascii"), boundary, "\n" + patch + "\n" + boundary).encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def replay_sculpt(legacy, before, code, upstream, results):
+    from sks_motion_face_readers import source_replay
+    import tempfile
+
+    official = official_sources(upstream)
+    for version, sources in (("1.26.0", official), ("1.24.0", legacy.official_sources()),
+                             ("1.23.0", legacy.older_sources())):
+        prior = legacy.decisions(before, sources, "test10 " + version)
+        current = legacy.decisions(code, sources, "sculpt " + version)
+        expected = "matched" if version == "1.26.0" else "original"
+        if set(current) != set(prior) | {SCULPT_FEATURE} or current[SCULPT_FEATURE]["state"] != expected:
+            raise ValueError("sculpt identity contract: " + version)
+        if any(current[k]["state"] != v["state"] for k, v in prior.items()):
+            raise ValueError("sculpt changed other features: " + version)
+    key = "ShapeKeySystem_Core/Sculpt.lua"
+    changed = official | {key: official[key].replace(b"sculpt mesh no longer ready:", b"changed failure:")}
+    if legacy.decisions(code, changed, "changed error")[SCULPT_FEATURE]["state"] != "original":
+        raise ValueError("modified error path must retain original handling")
+    tail = """
+for _,n in ipairs({"ShapeKeySystem_Core.Sculpt","ShapeKeySystem_Core.API"}) do
+    if pkg.preload[n] then pkg.preload[n](n) end
+    print("##"..n.."##")
+    print(assert(raw[n]))
+end
+"""
+    script = source_replay(code, official, {"name": "sculpt retirement", "features": {SCULPT_FEATURE: "matched"}}, tail)
+    run = subprocess.run(["lua", "-E", "-"], input=script.encode("ascii"), capture_output=True, check=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for name in ("ShapeKeySystem_Core.API", "ShapeKeySystem_Core.Sculpt"):
+            marker = ("##" + name + "##").encode("ascii")
+            if run.stdout.count(marker) != 1:
+                raise ValueError("missing transformed " + name)
+            body = run.stdout.split(marker)[1].split(b"##ShapeKeySystem_Core.", 1)[0]
+            (Path(tmp) / (name + ".lua")).write_bytes(body)
+        proof = subprocess.run(["lua", "-E", str(HERE / "TestSculptRetirement.lua"), tmp,
+                                str(HERE / "SksActorRetirement.lua")], check=True, capture_output=True)
+        results["1.26.0"]["sculpt_retirement"] = proof.stdout.decode("ascii").strip()
 
 
 def typed_signature(legacy, previous: bytes) -> bytes:
@@ -378,7 +430,8 @@ def replay_early_expiry(legacy, previous, code, upstream, results):
         before = legacy.decisions(previous, sources, "test8 " + version)
         after = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
         expected = "matched" if version == "1.26.0" else "original"
-        if (set(after) != set(before) | {EARLY_FEATURE}
+        extra = {SCULPT_FEATURE} if b"__wmp_sculpt_owner" in code else set()
+        if (set(after) != set(before) | {EARLY_FEATURE} | extra
                 or any(after[k]["state"] != v["state"] for k, v in before.items())
                 or after[EARLY_FEATURE]["state"] != expected):
             raise ValueError("unexpected SKS early-expiry contract: " + version)
@@ -443,6 +496,8 @@ def replay_expiry(legacy, previous, code, upstream, results, *, include_early=Fa
         control = legacy.decisions(previous, sources, "test6 " + version)
         changed = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
         added = {feature, EARLY_FEATURE} if include_early else {feature}
+        if b"__wmp_sculpt_owner" in code:
+            added.add(SCULPT_FEATURE)
         if set(changed) != set(control) | added or any(
                 changed[k]["state"] != v["state"] for k, v in control.items()):
             raise ValueError("changed a previous SKS feature: " + version)
@@ -514,6 +569,8 @@ assert(load({full}, "=public-pose-test", "t"))({{
         added = {feature, "expired_source_joints"} if include_expiry else {feature}
         if include_early:
             added.add(EARLY_FEATURE)
+        if b"__wmp_sculpt_owner" in code:
+            added.add(SCULPT_FEATURE)
         if not same or set(after) - set(before) != added or after[feature]["state"] != expected:
             raise ValueError(f"unexpected SKS mechanism change for {version}")
         proof["compatibility"][version] = after[feature]
@@ -675,36 +732,42 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
-        if version in (VERSION, TEST9_VERSION, TEST8_VERSION):
+        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
 
 ### {TEST7_VERSION}""")
-        if version in (VERSION, TEST9_VERSION):
+        if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 其他猎人离场时，若同一角色的脸部关节已全部失效且原装备网格也已失效，跳过该次表情读取，沿用原有清理和重新登记流程。
 
 ### {TEST8_VERSION}""")
-        if version == VERSION:
+        if version in (VERSION, TEST10_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在单次扫描内复用同一部件的游戏对象，减少接口查询。仍会检查新加入、退场和更换装备的角色。
 
 ### {TEST9_VERSION}""")
+        if version == VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 联机猎人的捏脸网格失效时，确认归属后只清理该猎人的登记，保留原有快速重查和预热。
+
+### {TEST10_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -735,6 +798,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test10", action="store_true", help="rebuild the unmodified 1.1.1-test10 control")
     controls.add_argument("--test9", action="store_true", help="rebuild the unmodified 1.1.1-test9 control")
     controls.add_argument("--test8", action="store_true", help="rebuild the unmodified 1.1.1-test8 control")
     controls.add_argument("--test7", action="store_true", help="rebuild the unmodified 1.1.1-test7 control")
@@ -755,32 +819,37 @@ def main():
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
     version = (TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6
-               else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else TEST9_VERSION if args.test9 else VERSION)
-    previous = test4_candidate(legacy, baseline, control=version not in (VERSION, TEST9_VERSION, TEST8_VERSION))
+               else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else TEST9_VERSION if args.test9 else TEST10_VERSION if args.test10 else VERSION)
+    previous = test4_candidate(legacy, baseline, control=version not in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION))
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
-    if version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
         code = ordered_walk(legacy, code)
-    if version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         control = code
         code = expired_sources(legacy, control)
-    if version in (VERSION, TEST9_VERSION, TEST8_VERSION):
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
         subprocess.run(["lua", "-E", str(HERE / "TestStage.lua"),
                         str(HERE / "SksActorRetirement.lua")], check=True, stdout=subprocess.DEVNULL)
-    if version in (VERSION, TEST9_VERSION):
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
         test8 = code
         code = early_expiry(legacy, test8)
-    if version == VERSION:
+    if version in (VERSION, TEST10_VERSION):
         code = typed_signature(legacy, code)
+    if version == VERSION:
+        control10 = code
+        code = sculpt_retirement(legacy, control10)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
-    if version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
-            legacy, control, code, upstream, results, include_early=version in (VERSION, TEST9_VERSION))
+            legacy, control, code, upstream, results, include_early=version in (VERSION, TEST10_VERSION, TEST9_VERSION))
     if not args.test4:
         results["1.26.0"]["deferred_pose"] = replay_deferred_pose(
             legacy, previous, code, upstream, results,
-            include_expiry=version in (VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION), include_early=version in (VERSION, TEST9_VERSION))
-    if version in (VERSION, TEST9_VERSION):
+            include_expiry=version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION), include_early=version in (VERSION, TEST10_VERSION, TEST9_VERSION))
+    if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
         results["1.26.0"]["early_expiry"] = replay_early_expiry(legacy, test8, code, upstream, results)
+    if version == VERSION:
+        replay_sculpt(legacy, control10, code, upstream, results)
     if args.match:
         report = results
     else:
