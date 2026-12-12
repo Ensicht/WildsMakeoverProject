@@ -12,7 +12,8 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test5"
+VERSION = "1.1.1-test6"
+TEST5_VERSION = "1.1.1-test5"
 TEST4_VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
@@ -271,8 +272,17 @@ def defer_watched_pose(legacy, before: bytes) -> bytes:
     return code
 
 
+def ordered_walk(legacy, code: bytes) -> bytes:
+    """Use only the children already observed by this signature call."""
+    old = (HERE / "SksSignatureAddressesPatch.lua").read_text(encoding="ascii")
+    patch = (HERE / "SksSignatureWalkPatch.lua").read_text(encoding="ascii")
+    updated = legacy.once(code.decode("ascii"), old, patch).encode("ascii")
+    legacy.build_sks.check_syntax(updated)
+    return updated
+
+
 def candidate(legacy, baseline: bytes) -> bytes:
-    return defer_watched_pose(legacy, test4_candidate(legacy, baseline))
+    return ordered_walk(legacy, defer_watched_pose(legacy, test4_candidate(legacy, baseline)))
 
 
 def replay_deferred_pose(legacy, previous, code, upstream, results):
@@ -300,7 +310,7 @@ assert(load({full}, "=public-pose-test", "t"))({{
     proof = {
         "scope": "Offline Lua and SDK stand-ins. Allocation bytes and times do not represent live frames.",
         "test4_payload_sha256": digest(previous),
-        "test5_payload_sha256": digest(code),
+        "candidate_payload_sha256": digest(code),
         "fixture": run.stdout.decode("ascii").splitlines(),
         "compatibility": {},
         "changed_contracts": {},
@@ -472,6 +482,12 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
+        if version == VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
+
+### {TEST5_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -501,7 +517,9 @@ def main():
     parser.add_argument("--expect-126", action="append", default=[], metavar="MECHANISM",
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
-    parser.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
+    controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
     if not args.match and args.out is None:
         parser.error("supply --out or --match")
@@ -516,8 +534,10 @@ def main():
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
     previous = test4_candidate(legacy, baseline)
-    version = TEST4_VERSION if args.test4 else VERSION
+    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else VERSION
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
+    if version == VERSION:
+        code = ordered_walk(legacy, code)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if not args.test4:
         results["1.26.0"]["deferred_pose"] = replay_deferred_pose(legacy, previous, code, upstream, results)

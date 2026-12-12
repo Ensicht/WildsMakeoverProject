@@ -118,13 +118,12 @@ local function fixture(source)
     local function sample(root)
         trace[#trace+1] = read(root)
         trace[#trace+1] = counts.mesh
-        trace[#trace+1] = counts.walk
         trace[#trace+1] = counts.address
     end
     sample(a)
     a.child.mesh.path = "same-address"
     for i=1,7 do sample(a) end
-    assert(trace[1] == trace[25] and trace[29] ~= trace[1], "full-check interval changed")
+    assert(trace[1] == trace[19] and trace[22] ~= trace[1], "full-check interval changed")
     sample(b)
     a.child.child.addr = a.child.child.addr + 1
     sample(a)
@@ -167,11 +166,16 @@ local function fixture(source)
     collectgarbage("restart")
     trace[#trace+1] = counts.address
     trace[#trace+1] = counts.mesh
-    trace[#trace+1] = counts.walk
-    return table.concat(trace, "|"), bytes
+    return table.concat(trace, "|"), bytes, counts.walk
 end
-local stock_trace, stock_bytes = fixture(input[adapter])
-local patch_trace, patch_bytes = fixture(raw[adapter])
+local stock_trace, stock_bytes, stock_walk = fixture(input[adapter])
+local patch_trace, patch_bytes, patch_walk = fixture(raw[adapter])
 assert(stock_trace == patch_trace, "signature values or call counts diverged")
+if raw[adapter]:find("__wmp_walk_generation",1,true) then
+    assert(patch_walk < stock_walk, "ordered child walk not reused")
+else
+    assert(patch_walk == stock_walk, "unexpected traversal change")
+end
+print(string.format("PASS ordered walk calls: %d -> %d",stock_walk,patch_walk))
 assert(patch_bytes < stock_bytes / 2)
 print(string.format("PASS signature walk: 1400 calls, %.0f -> %.0f bytes; full checks, order, nested reads, errors, eviction", stock_bytes, patch_bytes))
