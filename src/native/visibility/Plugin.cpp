@@ -34,3 +34,5 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 }
 
 #include "JointRead.hpp"
+
+#include "JointWrite.hpp"

@@ -1,3 +1,38 @@
+-- 按当前 Lua 状态发现可选入口。原生闭包只绑定元数据，关节由已有 sides 保持存活。
+local bind_proxy_writer
+local function prepare_proxy_writer(sdk_api, options, owner, sides)
+    if type(sdk_api.to_ptr) ~= "function" then return end
+    local bind = options.joint_write_bind
+    if bind == nil then
+        if bind_proxy_writer == nil then
+            bind_proxy_writer = false
+            if _VERSION == "Lua 5.4" and package and type(package.loadlib) == "function" then
+                bind_proxy_writer = package.loadlib("reframework/plugins/WMPVisibility.dll",
+                    "wmp_joint_write_bind") or false
+            end
+        end
+        bind = bind_proxy_writer
+    end
+    if type(bind) ~= "function" then return end
+    local joints = {}
+    for _,side in ipairs(sides) do
+        for _,proxy in ipairs(side.proxies) do
+            local ptr = sdk_api.to_ptr(proxy)
+            if type(ptr) ~= "userdata" then return end
+            joints[#joints+1] = ptr
+        end
+    end
+    local submit = bind(joints,sdk_api.to_ptr(owner))
+    if type(submit) ~= "function" then return end
+    return function(poses)
+        -- 只有明确未调用任何代理 setter 才能回原路。未知状态与写入异常均向外抛出。
+        local complete,stage = submit(joints,poses)
+        if complete == true then return true end
+        if complete == false and stage == "preflight" then return false end
+        error("Unknown proxy write status",0)
+    end
+end
+
 -- 只在所属 Lua 状态内发现已安装的可选入口。没有完整入口时沿用原读取。
 local read_joint_batch, check_joint_batch
 local function joint_provider(options)
@@ -969,8 +1004,10 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             end
         end
     end
-    local walk_batch, sit_batch, prepare_body
+    local walk_batch, sit_batch, prepare_body, submit_proxies
     if not expose and options and ownership then
+        local ok, writer = pcall(prepare_proxy_writer,sdk_api,options,root_transform,sides)
+        if ok then submit_proxies = writer end
         local prepare_drive
         prepare_drive, prepare_body = joint_batches(sdk_api,options,root_transform,call)
         if prepare_drive then
@@ -1061,6 +1098,17 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     end
 
     local local_poses = {{}, {}}
+    local function write_plain_proxies()
+        if submit_proxies and submit_proxies(local_poses) then return end
+        for i,side in ipairs(sides) do
+            for n,proxy in ipairs(side.proxies) do
+                local sample_pose = local_poses[i][n]
+                local p,q = sample_pose.p,sample_pose.q
+                set_position:call(proxy,Vector3f.new(p.x,p.y,p.z))
+                set_rotation:call(proxy,Quaternion.new(q.w,q.x,q.y,q.z))
+            end
+        end
+    end
     local function play_sit(sample, scale)
         local current = local_position(hip)
         if not current then return "pending" end
@@ -1137,14 +1185,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
             row.written = keep_rotation(row.last_rotation,q)
         end
-        for i,side in ipairs(sides) do
-            for n,proxy in ipairs(side.proxies) do
-                local sample_pose = local_poses[i][n]
-                local p,q = sample_pose.p,sample_pose.q
-                set_position:call(proxy,Vector3f.new(p.x,p.y,p.z))
-                set_rotation:call(proxy,Quaternion.new(q.w,q.x,q.y,q.z))
-            end
-        end
+        write_plain_proxies()
         if expose then expose(poses) end
         return "applied"
     end
@@ -1180,15 +1221,19 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             local result = world_poses[index]
             for i = 1,6 do
                 local parent = i == 5 and result[4] or row[i]
-                local_poses[index][i] = local_pose(result[i],parent.p,parent.q,i == 5 and 0 or correction,inverse_scale,true)
+                local_poses[index][i] = local_pose(result[i],parent.p,parent.q,i == 5 and 0 or correction,inverse_scale,not submit_proxies)
             end
         end
         if current then write_lift(current,scale.x,lift) end
-        for index, side in ipairs(sides) do
-            for i, proxy in ipairs(side.proxies) do
-                local pose = local_poses[index][i]
-                set_position:call(proxy,pose.p)
-                set_rotation:call(proxy,pose.q)
+        if submit_proxies then
+            write_plain_proxies()
+        else
+            for index, side in ipairs(sides) do
+                for i, proxy in ipairs(side.proxies) do
+                    local pose = local_poses[index][i]
+                    set_position:call(proxy,pose.p)
+                    set_rotation:call(proxy,pose.q)
+                end
             end
         end
         if expose then expose(world_poses) end

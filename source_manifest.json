@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "6081b63df93ec930f6cede71bd4acf64144a054c5f5f785dfe66da42e96d87d0",
+      "sha256": "33100b98f29f112717a7f52fe9f9fecf263ce52e732378f76189ff033278a3ee",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "690e8d5a61643cc0e626920d54d126e36fc456c9150d9c7ddd1718d5c9e2454f",
+      "sha256": "4d186fb47990e93edb9ee6570adf57efcfaf1db29fc811a06c2f1e245b775f63",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "5f8e6cb8912d282a44453048cead992602fd8bed04fed409bb015e2b799b67e8",
+      "sha256": "bb36f8d28b99d42c8ba613fa6e54703fd5abb2a893900d80afe55db1b3f29a8d",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -639,7 +639,7 @@
       "source": "src/runtime/NpcSmallHeelResource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedPose.lua": {
-      "sha256": "fa87bc7a18955b2143cf5ddee83d83f53935c4bda587b67d4fef455bdc94ed7c",
+      "sha256": "5dd126ca24feb906ee79779f96017330cc9a203c38a03ed5b41207244742ed3f",
       "source": "src/runtime/NpcSmallLinkedPose.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedRuntime.lua": {
@@ -739,7 +739,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "c5829deb66b4cf4863a929fd9c4a002fe983e5bf699562124d38094bdea8cb85",
+      "sha256": "e1e9d19ebfc8005b557b32f9e20de9df3bcd7124ae9721ac8bd1e3220ac313c7",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -927,7 +927,7 @@
       "source": "assets/runtime/reframework/plugins/WMPStockFaceGate.dll"
     },
     "reframework/plugins/WMPVisibility.dll": {
-      "sha256": "46a6728129a9fd92ee6f6205debb6770fa749c554c7899a0713592dd62cfb6c8",
+      "sha256": "b4863fb0c1f173ea77ae79c0f88241a16702e4195038468d863462849ef98e69",
       "source": "assets/runtime/reframework/plugins/WMPVisibility.dll"
     }
   },
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.3-test8"
+  "version": "1.3.3-test9"
 }

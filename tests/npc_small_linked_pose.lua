@@ -74,7 +74,35 @@ local function reader(sdk, tr, batch)
         return true
     end
     batch.calls,batch.items,batch.direct = 0,0,0
-    return sample,check
+    return sample,check,holders
+end
+
+-- 原生端替身与逐项路径共用同一个 setter，保留每笔写入的目标、顺序和数值。
+local function writer(control, holders, tr, setter)
+    if not control then return false end
+    control.calls = 0
+    local position = setter(nil,"set_LocalPosition(via.vec3)")
+    local rotation = setter(nil,"set_LocalRotation(via.Quaternion)")
+    return function(joints, owner)
+        assert(holders[owner]() == tr and #joints == 12)
+        return function(tokens, poses)
+            assert(tokens == joints and #poses == 2)
+            control.calls = control.calls + 1
+            local fail = control.fail
+            if fail == "preflight" or fail == "unknown" then return false,fail end
+            if fail == 0 then error("setter failed",0) end
+            for i,token in ipairs(tokens) do
+                local joint = holders[token]()
+                local pair = poses[i<=6 and 1 or 2][(i-1)%6+1]
+                local p,q = pair.p,pair.q
+                position:call(joint,vec(p.x,p.y,p.z))
+                if fail == i*2-1 then error("setter failed",0) end
+                rotation:call(joint,quat(q.w,q.x,q.y,q.z))
+                if fail == i*2 then error("setter failed",0) end
+            end
+            return true
+        end
+    end
 end
 
 local function actor(mode, thigh, observe, batch)
@@ -129,10 +157,11 @@ local function actor(mode, thigh, observe, batch)
     local function expose(result)
         if not state.first then state.first, state.frozen = result, snapshot(result) end
     end
-    local sample, check = reader(sdk,tr,batch)
+    local sample, check, holders = reader(sdk,tr,batch)
     state.tick, state.reset = pose.bind(sdk,read,root,tr,carrier,sockets,observe and expose,
         function() return state.current end, {mode=mode, heights={L=.09,R=.08},
             joint_read_batch=sample, joint_read_bind=check,
+            joint_write_bind=writer(batch and batch.writer,holders,tr,setter),
             ground_track=sit,ground_sample=sit.bind(state,read,{})})
     function state.step(phase, fraction)
         state.writes = {}
@@ -237,6 +266,42 @@ do
     assert(actor("toe",.19,true,observed).step("stand") == actor("toe",.19).step("stand"))
     assert(observed.calls == 0 and observed.direct == 1)
     print("PASS joint batches, nested actors, partial failure, recovery and binding denial")
+end
+
+-- 同一绑定上，只有明确的预检拒绝允许回退。抬髋和身体写入位于 24 笔代理写入之前。
+do
+    local control = {}
+    local test, expected = actor("ankle",.29,false,{writer=control}), actor("ankle",.29)
+    local function compare_step(phase)
+        local before = control.calls
+        assert(test.step(phase,.42) == expected.step(phase,.42), phase)
+        assert(control.calls == before + (phase=="reset" and 0 or 1))
+    end
+    for _,phase in ipairs({"stand","loop"}) do
+        compare_step(phase)
+        control.fail = "preflight"
+        compare_step(phase)
+        control.fail = nil
+        compare_step(phase)
+        compare_step("reset")
+        -- 首笔之前抛错或状态不明也不能重试。逐项对比已提交的完整前缀和显式归还。
+        for _,fault in ipairs({0,1,12,13,24,"unknown"}) do
+            control.fail = fault
+            expected.step(phase,.42)
+            local before = control.calls
+            local ok,err = pcall(test.step,phase,.42)
+            assert(not ok and err == (fault=="unknown" and "Unknown proxy write status" or "setter failed"))
+            local n = #expected.writes - 24 + (tonumber(fault) or 0)
+            assert(control.calls==before+1 and #test.writes==n)
+            assert(table.concat(test.writes)==table.concat(expected.writes,"",1,n))
+            compare_step("reset")
+            control.fail = nil
+        end
+    end
+    test.current = false
+    local calls = control.calls
+    assert(test.tick()=="rebind" and control.calls==calls)
+    print("PASS proxy writes, preflight fallback, no retry after errors and explicit reset")
 end
 
 -- 两边都要构造 SDK 输入，不能把替身本身的表分配算到求解器的复用比例中。
