@@ -105,6 +105,27 @@ local function writer(control, holders, tr, setter)
     end
 end
 
+-- 上身旋转保持时间线顺序。发生部分提交时只能归还已写入的前缀。
+local function rotation_writer(control, holders, tr, setter)
+    if not control then return false end
+    control.calls = 0
+    local rotation = setter(nil,"set_LocalRotation(via.Quaternion)")
+    return function(tokens, owner)
+        assert(holders[owner]() == tr and #tokens == 7)
+        return function(joints, values)
+            assert(tokens == joints and #values == #joints)
+            control.calls = control.calls + 1
+            if control.reject then return false,"preflight" end
+            for i, token in ipairs(tokens) do
+                if control.stop == i then return false,"partial",i-1 end
+                local q = values[i]
+                rotation:call(holders[token](),quat(q.w,q.x,q.y,q.z))
+            end
+            return true
+        end
+    end
+end
+
 local function actor(mode, thigh, observe, batch)
     local state = {MotionBankID=10, current=true, writes={}}
     local tr = joint("Actor",nil,zero)
@@ -162,6 +183,7 @@ local function actor(mode, thigh, observe, batch)
         function() return state.current end, {mode=mode, heights={L=.09,R=.08},
             joint_read_batch=sample, joint_read_bind=check,
             joint_write_bind=writer(batch and batch.writer,holders,tr,setter),
+            joint_rotation_bind=rotation_writer(batch and batch.rotation,holders,tr,setter),
             ground_track=sit,ground_sample=sit.bind(state,read,{})})
     function state.step(phase, fraction)
         state.writes = {}
@@ -179,6 +201,27 @@ local function actor(mode, thigh, observe, batch)
     end
     state.hip, state.tr = hip, tr
     return state
+end
+
+do
+    local a = actor("ankle",.29,false,{ writer={} })
+    local c = {}
+    local b = actor("ankle",.29,false,{ writer={}, rotation=c })
+    for _,phase in ipairs({"stand","enter","loop","exit","stand","reset"}) do
+        assert(a.step(phase,.55)==b.step(phase,.55))
+    end
+    assert(c.calls==3)
+    c.reject=true
+    assert(a.step("loop",.4)==b.step("loop",.4) and c.calls==4)
+    assert(a.step("reset")==b.step("reset"))
+    for _,n in ipairs({1,4,7}) do
+        local batch = { writer={}, rotation={stop=n} }
+        local x = actor("ankle",.29,false,batch)
+        local ok = pcall(x.step,"loop",.6)
+        assert(not ok and #x.writes==n and batch.rotation.calls==1 and batch.writer.calls==0)
+        x.step("reset")
+        assert(batch.rotation.calls==1)
+    end
 end
 
 -- 两种时间线接口输出一致。轮换演员并穿插过渡动作，防止临时结果跨绑定复用。

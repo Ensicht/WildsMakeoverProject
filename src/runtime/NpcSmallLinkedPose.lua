@@ -168,6 +168,49 @@ local function keep_rotation(dest, source)
     return dest
 end
 
+-- 地坐写入仅替换上身逐行旋转。关节列表按实际 body 排列，行数可少于时间线的 41 条。
+-- 原生端借用当前绑定的指针，不保存对象。现有 body 持有关节，根和构建代次逐帧核实。
+local bind_rotation_writer
+local function prepare_rotation_writer(sdk_api,options,owner,rows)
+    if #rows==0 or #rows>41 or type(sdk_api.to_ptr)~="function" then return end
+    local bind=options.joint_rotation_bind
+    if bind==nil then
+        if bind_rotation_writer==nil then
+            bind_rotation_writer=false
+            if _VERSION=="Lua 5.4" and package and type(package.loadlib)=="function" then
+                bind_rotation_writer=package.loadlib("reframework/plugins/WMPVisibility.dll",
+                    "wmp_joint_rotation_bind") or false
+            end
+        end
+        bind=bind_rotation_writer
+    end
+    if type(bind)~="function" then return end
+    local joints={}
+    for i,row in ipairs(rows) do
+        local ptr=sdk_api.to_ptr(row.joint)
+        if type(ptr)~="userdata" then return end
+        joints[i]=ptr
+    end
+    local submit=bind(joints,sdk_api.to_ptr(owner))
+    if type(submit)~="function" then return end
+    return function(rotations)
+        local complete,stage,count=submit(joints,rotations)
+        if complete==false and stage=="preflight" and count==nil then return false end
+        if complete==true and stage==nil and count==nil then
+            count=#rows
+        elseif complete~=false or stage~="partial" or math.type(count)~="integer" or count<0 or count>=#rows then
+            error("Unknown body rotation status",0)
+        end
+        -- 仅登记已经确认成功的行，失败行和后续行保留旧归属。不可把本帧临时表当作历史值。
+        for i=1,count do
+            local row=rows[i]
+            row.written=keep_rotation(row.last_rotation,rotations[i])
+        end
+        if not complete then error("Invoke threw an exception",0) end
+        return true
+    end
+end
+
 -- 公开数学接口和带观察器的绑定向调用方交付独立结果。
 -- 普通绑定完成后仅替换本实例的临时值构造器，骨架和初始姿势不占用暂存。
 local function new_solver()
@@ -1123,7 +1166,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         return world_poses,lift
     end
 
-    local body, sit_hip, arms
+    local body, sit_hip, arms, submit_rotations
     local function restore_sit()
         if not sit_hip then return end
         local current = local_position(hip)
@@ -1170,6 +1213,10 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         if not body then
             body,arms = sit_body(root_transform,call,sample.bones)
             if prepare_body then body.read_body = prepare_body(body) end
+            if not expose and ownership and options then
+                local ok,writer = pcall(prepare_rotation_writer,sdk_api,options,root_transform,body)
+                if ok then submit_rotations = writer end
+            end
         end
 
         local weight = ground_track.standing_weight(sample,vec)
@@ -1229,10 +1276,12 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         sit_hip = last_sit
         owned_lift,owned_input,owned_output = nil,nil,nil
         set_position:call(hip,Vector3f.new(position.x,position.y,position.z))
-        for i,row in ipairs(body) do
-            local q = rotations[i]
-            set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
-            row.written = keep_rotation(row.last_rotation,q)
+        if not (submit_rotations and submit_rotations(rotations)) then
+            for i,row in ipairs(body) do
+                local q = rotations[i]
+                set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
+                row.written = keep_rotation(row.last_rotation,q)
+            end
         end
         write_plain_proxies()
         if expose then expose(poses) end
