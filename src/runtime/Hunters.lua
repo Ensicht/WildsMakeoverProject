@@ -194,22 +194,33 @@ function Hunters:report()
     return self.runtime:report()
 end
 
--- This consumes Runtime's existing reset callback once; it is not hot-uninstall.
+-- Consume the existing reset callback once, including when shutdown precedes script reset.
 function Hunters:close(reason)
     if self.closed then return false, "hunters_closed" end
-    if self.attempted and not self.native_cleanup then return false, "runtime_reset_callback_unavailable" end
+    local uninstall = reason == "uninstall"
+    if self.attempted and not self.native_cleanup and not uninstall then
+        return false, "runtime_reset_callback_unavailable"
+    end
     self.closed = true
     self.pending_work, self.work = false, nil
     local cleanup, reset = self.native_cleanup, self.on_reset
-    self.native_cleanup, self.on_scene, self.on_reset = nil, nil, nil
+    self.native_cleanup, self.on_scene, self.on_reset, self.on_settled = nil, nil, nil, nil
+    local stopped = true
+    if uninstall then
+        local ok, err = pcall(self.runtime.stop_for_uninstall, self.runtime)
+        if not ok then self:record_error("runtime_stop", err); stopped = false end
+    end
     local ok, err = true, nil
     if cleanup then ok, err = pcall(cleanup) end
     if not ok then self:record_error("runtime_cleanup", err) end
     if reset then
         local called, failure = pcall(reset, reason or "owner_cleanup", self.runtime.selection.generation)
-        if not called then self:record_error("reset_listener", failure) end
+        if not called then
+            self:record_error("reset_listener", failure)
+            if uninstall then stopped = false end
+        end
     end
-    if not ok then return false, "runtime_cleanup_failed" end
+    if not ok or not stopped then return false, "runtime_cleanup_failed" end
     return true
 end
 

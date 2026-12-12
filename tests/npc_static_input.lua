@@ -1194,3 +1194,87 @@ verify_expression_projection(two,1,"ch00_500_0006",true,false,false)
 verify_expression_projection(two,1,nil,true,true,false)
 verify_expression_projection(one,0,"ch00_515_0000",true,true,false)
 print("PASS hot reload preserves hidden native facial actions by actual source prefab and ordinary face choices")
+
+-- Real creator inspection, sealed static input, binding and post-setup
+-- ownership. Only the SDK objects and the published data are synthetic.
+do
+    local function settlement(npc, name, stem, selector_stem, variant, expected)
+        local stock = prefix .. "Main/" .. npc .. "/Data/" .. npc
+        local private = prefix .. "WMPStatic/Private/" .. npc .. "/"
+        local asset = private .. stem .. "_VisualSetting.user.3"
+        local source = stock .. (npc == alma and "_00" or "") .. "_VisualSetting.user.3"
+        local has_face = variant == "face" or variant == "face_changed"
+        local assembly = assemble({{npc, asset, source, nil, has_face, {stem=stem, fixed_id=1}}})
+        local route = {prefab="natives/STM/GameDesign/Accessory/_Prefab/Player/" .. name .. ".pfb.18",
+            state=asset, target=private .. selector_stem .. "_Selector.user.3", status="leased"}
+        assembly.publication.settlement_entrances = {route}
+        local d, service = driver(assembly)
+        d.native = Native.new({typeof=function(k) return k end}, api, {
+            fixed_ids={[npc]=variant == "wrong_id" and 2 or 1}, family=function() return "human" end})
+        local key_visual = key(asset)
+        local replacement = assembly.resources[key_visual]
+        local incoming = visual(npc,0,5,0)
+        incoming.uri = key(source)
+        local data = object("app.user_data.NpcVisualSelector")
+        data.uri = key(stock .. "_VisualSelector.user.3")
+        local creator = object("app.NpcVisualCreator",{_VisualSetting=incoming, _VisualData=data})
+        local root = object("via.GameObject")
+        function root:call(method, ty)
+            if method == "get_Name" then return variant == "wrong_actor" and "Acc000_099" or name end
+            if method == "getComponent(System.Type)" and ty == "app.NpcVisualCreator" then return creator end
+        end
+        local who = owner(npc)
+        who.fields._Owner = root
+        if variant == "private" then
+            data.uri, incoming, creator.fields._VisualSetting = key(route.target), replacement, replacement
+        elseif variant == "wrong_state" then route.state = private .. "other_VisualSetting.user.3"
+        elseif variant == "wrong_selector" then data.uri = key(stock .. "_02_VisualSelector.user.3")
+        elseif variant == "wrong_private" then data.uri = key(private .. "1234567890abcdef_Selector.user.3")
+        elseif variant == "wrong_type" then data.name = N.visual
+        elseif variant == "wrong_target" then route.target = route.target:gsub(npc, "NPC101_00_999")
+        elseif variant == "missing" then assembly.publication.settlement_entrances = nil
+        elseif variant == "blocked" then route.status = "blocked"
+        elseif variant == "closed" then route.status = "prefab_lookup_closed"
+        elseif variant == "direct" then route.target = asset
+        elseif variant == "bad_slot" then
+            replacement.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[4].fields._ArmorID = 9
+        end
+        local tx = d:prepare("setup", who, incoming)
+        if expected then
+            assert(tx, variant .. ": " .. tostring(assembly.readback and assembly.readback[key_visual]))
+            equal(tx.entry.reason, expected, variant)
+            equal(tx.replacement, replacement, "same private object")
+            d:attach(tx)
+            who.current = tx.replacement
+            if variant == "face_changed" or variant == "selector_changed" then
+                creator.fields._VisualData = object(data.name)
+            end
+            if variant == "destroyed" then who.fields._IsDestroy = true end
+            d:finish(tx,true)
+            local accepted = variant ~= "face_changed" and variant ~= "selector_changed" and variant ~= "destroyed"
+            equal(tx.accepted, accepted, "settlement commit " .. variant)
+            equal(creator.fields._VisualSetting, accepted and replacement or incoming, "creator binding or rollback")
+            equal(d.count, accepted and 1 or 0, "actor ownership")
+        else
+            equal(tx,nil,"rejected " .. variant)
+            equal(assembly.readback[key_visual], variant == "bad_slot" and "native_equipment_slot_readback_mismatch"
+                or "parent_relay_native_identity_unverified", variant)
+            equal(creator.fields._VisualSetting, incoming, "rejection kept incoming")
+        end
+        equal(service.draws,nil,"settlement does not redraw")
+        equal(d.stats.dynamic_bind_calls,0,"settlement does not project")
+    end
+    local function check(npc, name, stem, selector_stem)
+        for _, case in ipairs({"stock", "closed", "private", "face", "face_changed", "selector_changed", "destroyed"}) do
+            settlement(npc, name, stem, selector_stem, case, case == "private" and "static_native" or "static_prepared_input")
+        end
+        for _, case in ipairs({"wrong_id","wrong_actor","wrong_state","wrong_selector","wrong_private",
+            "wrong_type","wrong_target","missing","blocked","direct","bad_slot"}) do
+            settlement(npc, name, stem, selector_stem, case)
+        end
+    end
+    check("NPC101_00_002", "Acc000_052", "5c51abf62cfa799d", "dfda15867720ad66")
+    check("NPC102_00_010", "Acc000_051", "d40c7e36709c0e51", "ec93871136722f42")
+    check(alma, "Acc000_050", "1768eaa571de2580", "ee30a96b1a9581ba")
+    print("PASS settlement creator selectors, private setup, rejection and rollback")
+end

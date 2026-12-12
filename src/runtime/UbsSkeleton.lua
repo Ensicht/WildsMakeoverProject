@@ -124,7 +124,7 @@ function Module.new(env)
         if Module.matches(actual, expected) then return actual, false end
     end
 
-    local checked, sees_cbs
+    local checked, sees_cbs, stopped
     local rig_paths, paused_rigs = {}, {}
     local make_before, make_wrapper, templates_before, templates_wrapper
     local feet_before, feet_wrapper
@@ -271,6 +271,7 @@ function Module.new(env)
     end
 
     local function provider()
+        if stopped then return nil, "uninstall_pending" end
         local native = env.ubs_native
         if type(native) ~= "table" or type(native.scan) ~= "function" then return nil, "ubs_native_unavailable" end
         if checked ~= native then
@@ -301,8 +302,17 @@ function Module.new(env)
     if env.re.on_application_entry then
         env.re.on_application_entry("UpdateMotion", restore_actor_rigs)
     end
+    function result.stop_for_uninstall()
+        if stopped then return end
+        -- Restore the author's callbacks even if the last expression release fails.
+        local ok, failure = pcall(expressions.close)
+        stopped = true
+        restore_observer()
+        if not ok then error(failure, 0) end
+    end
     if env.re.on_script_reset then
         env.re.on_script_reset(function()
+            if stopped then return end
             expressions.close()
             restore_observer()
         end)

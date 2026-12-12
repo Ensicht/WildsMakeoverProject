@@ -26,6 +26,9 @@ local function prepare(env, options)
         or type(api.activate) ~= "function" or type(api.outfit_source) ~= "function" then
         return {status="deferred", reason="early_static_session_unavailable"}
     end
+    if type(api.uninstall_pending) == "function" and api.uninstall_pending() then
+        return {status="not_required", reason="uninstall_pending"}
+    end
     local state = api.peek()
     if type(state) ~= "table" or type(state.stage) ~= "string" then
         return {status="deferred", reason="early_static_session_unreadable"}

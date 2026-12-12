@@ -4,6 +4,34 @@ assert(type(registry) == "table", "BoneSystem private registry missing")
 assert(type(sdk.fix_bone) == "function" and type(sdk.bind_face) == "function",
     "Not the initialized BoneSystem private Lua state")
 
+-- This VM can outlive the main REFramework Lua state. The process flag wins
+-- over every earlier command, including a previously accepted report request.
+local native
+local pending = rawget(_G, "__WMPUninstallPending")
+if pending == nil then
+    local loaded, api = pcall(function()
+        local open = package.loadlib("reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
+        if type(open) == "function" then return open() end
+    end)
+    native = loaded and api or nil
+    pending = native and native.uninstall_pending or false
+    _G.__WMPUninstallPending = pending
+end
+if type(pending) == "function" and pending() then
+    local skeleton = rawget(_G, "WMPSkeleton")
+    if skeleton then pcall(skeleton.stop_for_uninstall) end
+    local expressions = rawget(_G, "WMPNpcExpressions")
+    if expressions then
+        if expressions.observe_stock and sdk.bind_face == expressions.observe_stock then
+            sdk.bind_face = expressions.original_bind_face
+        end
+        pcall(expressions.close, expressions)
+    end
+    local configure = rawget(_G, "WMPConfigureCompatibility")
+    if configure then pcall(configure, {operation="stop", enabled=false}) end
+    return
+end
+
 if rawget(_G, "__WMPBoneSystemBridgeAttempted") then
     assert(rawget(_G, "__WMPBoneSystemBridgeReady"), "Previous bridge attempt failed; reset scripts")
     assert(rawget(_G, "__WildsMakeoverProjectSkeletonBridge"), "WildsMakeoverProject private host missing"):dispatch()
@@ -127,7 +155,7 @@ local function attach()
         local observe = expressions.native:stock_observer()
         if observe then
             adapters.on_scene_load(function() expressions.native:clear_stock() end)
-            expressions.observe_stock = observe
+            expressions.observe_stock, expressions.original_bind_face = observe, stock_bind
         end
         return expressions
     end)
@@ -165,12 +193,6 @@ local function attach()
     local command_ok, command = pcall(json.load_file, bridge_module.COMMAND)
     if not command_ok then command = nil end
     local startup_paths = type(command) == "table" and command.operation == "status" and command.startup_skeleton_paths
-    -- 原版 BoneSystem 有自己的 Lua 状态，通过现有模块入口取得只读资源接口。
-    local loaded, native = pcall(function()
-        local open = package.loadlib("reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
-        if type(open) == "function" then return open() end
-    end)
-    if not loaded then native = nil end
     backend.packed_foot_mesh = native and native.packed_foot_mesh
     bridge_module.run_skeleton_startup(environment, function() script(backend) end,
         startup.glob, startup_paths, native and native.scan_startup_paths)

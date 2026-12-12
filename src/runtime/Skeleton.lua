@@ -8029,6 +8029,7 @@ if re and re.on_application_entry then
     re.on_application_entry("LateUpdateBehavior", nonhuman_forefoot.update_small_linked)
     if scene_transition_hook_installed then
         re.on_application_entry("UpdateMotion", function()
+            if API.uninstall_pending then return end
             scene_transition.initialize_context()
             if scene_transition.update() then
                 return
@@ -8040,6 +8041,7 @@ if re and re.on_application_entry then
         hook_state.update = "installed UpdateMotion with deferred scene quarantine release, constructed-skeleton readiness, and GUI050000 quest-list pause"
     else
         re.on_application_entry("UpdateMotion", function()
+            if API.uninstall_pending then return end
             update_scene_generation_fallback()
             if scene_transition.update() then
                 return
@@ -8084,6 +8086,17 @@ _G.WMPSkeleton = {
         return API.configure_expressions(settings)
     end,
     set_enabled = set_skeleton_enabled,
+    stop_for_uninstall = function()
+        if API.uninstall_pending then return end
+        API.uninstall_pending = true
+        config.write_report = false
+        scene_transition.active = true
+        set_skeleton_enabled(false)
+        scene_generation = scene_generation + 1
+        scene_transition.detach_cache("uninstall_pending")
+        API.retire_npc_reload_generation()
+        scene_transition.drop_quarantine()
+    end,
     export_report = function()
         local previous = config.write_report
         config.write_report = true

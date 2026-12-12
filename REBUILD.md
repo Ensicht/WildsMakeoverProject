@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.2.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.2.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -13,7 +13,27 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 原生模块复编
 
-源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.2 沿用 1.3.0 已实机验收的静态装配 DLL，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
+源码 ZIP 包含 10 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
+
+### 退出清理器与静态装配模块
+
+`WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。清理器由 WMP 调用，等游戏进程结束后才清理文件，无需手动运行。
+
+1.3.2 的这两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
+
+~~~powershell
+python -B tools/rebuild_native.py --target uninstall --target session --msvc-root "C:/VS/VC/Tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10" --mingw "C:/llvm-mingw/bin" --out out/native
+~~~
+
+对照 `out/native/native-rebuild.json`，两个目标的 `identical` 都应为 `true`。失败时查看对应子目录的 `compile.log` 和实际摘要。只复编这两个目标时，打包还需要其余 9 个 DLL。
+
+改动清理器或共用代码后，按以下顺序更新发行输入。
+
+1. 先单独编译 `--target uninstall`。确认编译成功，取 `out/native/uninstall/WMPUninstall.exe` 的 SHA-256。新文件与旧清单不同，构建器会报告摘要不符。
+2. 将这 32 个字节按原顺序写入 `src/native/session/source/UninstallToolDigest.hpp` 的 `tool_digest`，再单独编译 `--target session`，得到 `out/native/session/WMPStaticSession.dll`。
+3. 在 `source_manifest.json` 中更新 `reframework/plugins/` 下这两项的 SHA-256，再运行上面的双目标命令核对。将这两个文件按各自子目录放入包含其余原生输入的构建目录，使用 `tools/build_release.py --native` 指向该目录，构建后再用 `--check` 复核。
+
+`lua54 tests/uninstall.lua` 核对菜单确认、取消、登记失败和停用。原生退出握手测试 `tests/native_uninstall.cpp` 仅在独立测试目录中使用。`tests/native_static_recovery.cpp` 用新的本地 NTFS 目录核对旧静态资源的清理和保留范围，两个测试都不需要安装游戏。
 
 ## 首次菜单语言
 

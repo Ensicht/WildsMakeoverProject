@@ -54,6 +54,7 @@ function Main:variant_outfits(id)
 end
 
 function Main:refresh_personal_faces(ids, force)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     local runtime = self.hunters and self.hunters.runtime
     if self.personal_faces and runtime and self.personal_faces:arm(ids, runtime.state.appearance, runtime.now(), force) then
         self.hunters:wake()
@@ -61,6 +62,7 @@ function Main:refresh_personal_faces(ids, force)
 end
 
 function Main:configure_face_sources(ids, matching, saved)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     local runtime = self.hunters and self.hunters.runtime
     local appearance = runtime and runtime.state.appearance
     if appearance and appearance.bind_fixed_faces and not appearance.fixed_faces then
@@ -79,10 +81,67 @@ end
 function Main:watch_saved_outfits()
     if self.closed or not self.saved_outfits then return end
     self.saved_outfits:watch(function()
+        if self.closed then return end
         if self.outfit_sources and self.outfit_sources:requested() == "saved" then
             self.outfit_sources:refresh()
         end
     end)
+end
+
+-- REF logs invalid UTF-8 and returns false. Preserve valid spans and spell
+-- out the exact offending bytes, including an incomplete trailing sequence.
+local function report_text(text)
+    local _, bad = utf8.len(text)
+    if not bad then return text end
+    local pieces, start = {}, 1
+    repeat
+        pieces[#pieces+1] = text:sub(start, bad-1)
+        pieces[#pieces+1] = ("\\x%02X"):format(text:byte(bad))
+        start = bad + 1
+        _, bad = utf8.len(text, start)
+    until not bad
+    pieces[#pieces+1] = text:sub(start)
+    return table.concat(pieces)
+end
+
+local function report_copy(source, seen)
+    if seen[source] then return seen[source] end
+    seen[source] = source
+    local out
+    for k, v in next, source do
+        local key = type(k) == "string" and report_text(k) or k
+        local value = v
+        if type(v) == "string" then value = report_text(v)
+        elseif type(v) == "table" then value = report_copy(v, seen) end
+        if key ~= k or value ~= v then
+            if not out then
+                out = {}
+                for field, item in next, source do out[field] = item end
+                seen[source] = out
+            end
+            if key ~= k then
+                -- A valid literal escape may already be a key in the receipt.
+                local stem, n = key, 1
+                while out[key] ~= nil do
+                    n = n + 1
+                    key = stem .. "#" .. n
+                end
+                out[k] = nil
+            end
+            out[key] = value
+        end
+    end
+    return out or source
+end
+
+local function write_report(dump, path, value)
+    local ok, result = pcall(dump, path, value)
+    if not ok or result == false then
+        -- The normal path performs no second walk of the publication or actor list.
+        local repaired = report_copy(value, {})
+        if repaired ~= value then return pcall(dump, path, repaired) end
+    end
+    return ok, result
 end
 
 function Main:install(entry_us)
@@ -94,7 +153,12 @@ function Main:install(entry_us)
     local timing, pending_static
     local ok, err = pcall(function()
         local config_start = clock_us and clock_us()
-        local storage = self.options.storage or FileStorage.new(env)
+        local files = self.options.storage or FileStorage.new(env)
+        -- A retained settings or saved-outfit callback must not recreate files after confirmation.
+        local storage = setmetatable({save = function(...)
+            if self.uninstall_pending then return false, "uninstall_pending" end
+            return files.save(...)
+        end}, {__index=files})
         local store, reason, migration, config_timing, startup_paths = (m.Config.open_rules or m.Config.open)(
             storage, m.Settings, clock_us, native_session and native_session.outfit_source)
         self.migration = migration or store and store.migration
@@ -152,6 +216,7 @@ function Main:install(entry_us)
         else self.pool:configure(self.store.value.random) end
         if timing then timing:advance("hunter_modules_and_metadata") end
         local hunter_env = m.Hunters.build_environment(env, self.store, self.pool)
+        hunter_env.write_report = write_report
         if timing then hunter_env.startup_timing = timing end
         if startup_paths then hunter_env.startup_avm_paths = startup_paths.avm end
         hunter_env.handles_lbs = self.skeleton.handles_lbs == true
@@ -205,16 +270,26 @@ function Main:install(entry_us)
             if reclamation:arm(task) then self.hunters:wake() end
         end, function()
             self.closed, self.ready = true, false
-            if reclamation then reclamation:cancel("runtime_closed") end
-            self.hunter_lookup:close()
+            local function retire(target, operation, ...)
+                if not target then return end
+                if not self.uninstall_pending then return target[operation](target, ...) end
+                -- One unavailable provider must not strand the remaining hook owners.
+                local ok, result, reason = pcall(target[operation], target, ...)
+                if not ok or result == false then
+                    self.uninstall_incomplete = true
+                    self:error("uninstall_" .. operation, ok and (reason or "shutdown_failed") or result)
+                end
+            end
+            retire(reclamation, "cancel", "runtime_closed")
+            retire(self.hunter_lookup, "close")
             local api = self.hunters.runtime.api
-            if api and api.close_hunter_lookup then api:close_hunter_lookup() end
+            if api and api.close_hunter_lookup then retire(api, "close_hunter_lookup") end
             if self.hooks then self.hooks.active = false end
-            if self.visibility then self.visibility:close() end
-            if self.compatibility then self.compatibility:close() end
-            if self.expression_policy then self.expression_policy:close() end
-            if self.live_reload then self.live_reload:scene() end
-            if self.driver then self.driver:scene(self.driver.generation + 1) end
+            retire(self.visibility, "close")
+            retire(self.compatibility, "close")
+            retire(self.expression_policy, "close")
+            retire(self.live_reload, "scene")
+            if self.driver then retire(self.driver, "scene", self.driver.generation + 1) end
         end, function()
             local value = self.store.value
             self:refresh_personal_faces(value.face_matching and FaceRules.references(value.face_matching)
@@ -433,6 +508,7 @@ function Main:install(entry_us)
 end
 
 function Main:write_startup_receipt(timing, waiting, late)
+    if self.uninstall_pending then return false, "uninstall_pending" end
     local native = self.env.WMPStaticSession
     local keep_initial = self.active_npc_mode == "static" and native and type(native.startup_timing) == "function"
         and type(native.startup_clock_us) ~= "function"
@@ -441,7 +517,7 @@ function Main:write_startup_receipt(timing, waiting, late)
         if timing then timing:advance(late and "late_startup_receipt_snapshot" or "startup_receipt_snapshot") end
         local value = self:snapshot(false, true)
         if timing then timing:advance(late and "late_startup_receipt_dump" or "startup_receipt_dump") end
-        local ok, failure = pcall(self.env.json.dump_file, "WildsMakeoverProject/Startup.json", value)
+        local ok, failure = write_report(self.env.json.dump_file, "WildsMakeoverProject/Startup.json", value)
         if not ok or failure == false then self:error("startup_receipt", ok and "write_failed" or failure) end
         if timing then timing:advance(next_stage, nil, (not ok or failure == false) and "write_failed" or "written") end
     elseif timing then timing:advance(next_stage) end
@@ -472,6 +548,7 @@ end
 function Main:snapshot(full, startup)
     local state = self.store and self:skeleton_state()
     return { version = Main.VERSION, ready = self.ready, closed = self.closed, status = self.status,
+        uninstall_pending = self.uninstall_pending,
         npc = self.driver and self.driver:report() or nil,
         npc_live_reload = self.live_reload and self.live_reload:report() or nil,
         hunter_live_reload = self.hunters and self.hunters.runtime:live_report() or nil,
@@ -513,7 +590,7 @@ function Main:report()
     if self.skeleton then
         local called, response, reason = pcall(self.skeleton.request, self.skeleton, "report")
         skeleton_ok = called and type(response) == "table" and response.ok == true
-        skeleton_reason = not called and failure_text(response) or reason
+        skeleton_reason = not called and App.failure_text(response) or reason
             or type(response) == "table" and response.reason or "skeleton_report_failed"
         value.skeleton = called and type(response) == "table" and response or { ok = false, reason = skeleton_reason }
     end
@@ -522,9 +599,9 @@ function Main:report()
         local called, result, reason = pcall(self.hunters.report, self.hunters)
         hunters_ok = called and result == true
         hunters_reason = reason
-        if not called then hunters_reason = failure_text(result) end
+        if not called then hunters_reason = App.failure_text(result) end
     end
-    local ok, result = pcall(self.env.json.dump_file, "WildsMakeoverProject/Report.json", value)
+    local ok, result = write_report(self.env.json.dump_file, "WildsMakeoverProject/Report.json", value)
     if not ok or result == false then return false, "aggregate_report_write_failed" end
     if not hunters_ok then return false, hunters_reason or "hunters_report_write_failed" end
     if not skeleton_ok then return false, skeleton_reason end
@@ -535,14 +612,65 @@ function Main:inspect_actor(spec)
     return ActorEvidence.read(self, spec)
 end
 
+function Main:request_uninstall()
+    if self.uninstall_pending then return true, "uninstall_pending" end
+    if self.closed or not self.ready or self.requesting_uninstall then return false, "not_ready" end
+    local native = self.env.WMPStaticSession
+    if not native or type(native.request_uninstall) ~= "function" or type(native.uninstall_pending) ~= "function" then
+        return false, "uninstall_unavailable"
+    end
+    self.requesting_uninstall = true
+    local called, accepted, reason = pcall(native.request_uninstall)
+    self.requesting_uninstall = nil
+    if not called or accepted ~= true then
+        return false, App.failure_text(called and (reason or "uninstall_request_failed") or accepted)
+    end
+
+    -- The native request is durable. Never pass this shutdown through a persisted setting.
+    self.uninstall_pending, self.closed, self.ready, self.status = true, true, false, "uninstall_pending"
+    self.store.value.general.enabled = false
+    if self.hooks then self.hooks.active = false end
+    if self.personal_faces then self.personal_faces.job = nil end
+    if self.outfit_sources then self.outfit_sources.job = nil end
+    local function stop(owner, close)
+        local ok, result, failure = pcall(close, owner, "uninstall")
+        if not ok or result == false then
+            self.uninstall_incomplete = true
+            self:error("uninstall_shutdown", ok and (failure or "shutdown_failed") or result)
+        end
+    end
+    -- Stop the private host before the shared listener retires outstanding reloads.
+    if self.skeleton and self.skeleton.stop_for_uninstall then
+        stop(self.skeleton, self.skeleton.stop_for_uninstall)
+    end
+    stop(self.hunters, self.hunters.close)
+    return true, self.status
+end
+
 function Main:draw()
-    if self.closed and self.status ~= "initialization_failed" then return end
+    if self.closed and not self.uninstall_pending and self.status ~= "initialization_failed" then return end
     if not self.menu then self.menu = self.modules.Menu.new(self.env.sdk) end
     self.menu:draw(self.env.imgui, self)
 end
 
 function Main.start(env, options, entry_us)
     env = env or _G
+    local native = env.WMPStaticSession
+    if native and type(native.uninstall_pending) == "function" and native.uninstall_pending() then
+        -- A script reset can replace the entire Lua state before the game exits.
+        -- Only the read-only notice survives. Do not open the store or install any hooks.
+        local menu = require("WildsMakeoverProject.Menu").new(env.sdk)
+        if env.json and env.json.load_file then
+            local path = require("WildsMakeoverProject.Config.SkeletonSettings").PATH
+            local ok, value = pcall(env.json.load_file, path)
+            if ok and type(value) == "table" and type(value.general) == "table" then
+                menu.uninstall_language = value.general.language
+            end
+        end
+        local stopped = {ready=false, closed=true, status="uninstall_pending", uninstall_pending=true}
+        env.re.on_draw_ui(function() menu:draw(env.imgui, stopped) end)
+        return stopped
+    end
     assert(rawget(env, "WildsMakeoverProject") == nil, "WildsMakeoverProject already loaded")
     local self = Main.new(env, options)
     env.WildsMakeoverProject = {

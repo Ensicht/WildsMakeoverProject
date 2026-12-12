@@ -1680,3 +1680,4 @@ public:
     }
 };
 }
+#include "RetiredResourceRecovery.hpp"
