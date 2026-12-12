@@ -9,7 +9,7 @@ local Module = {}
 local PARTS = {3471977595, 2156620752, 639293466, 1274174449}
 local MAGIC, REFRESH = 0x48434231, 0.25
 
-local function address(object)
+local function instance_address(object)
     return object and math.tointeger(object:get_address())
 end
 
@@ -48,6 +48,7 @@ function Module.new(env, provider, on_scan)
     local config = read_config(env)
     local reader = { sdk = env.sdk }
     local native = Native.new(env.sdk, config, Receiver, function() return Reader.origin(reader) end, true)
+    local address = native.address or instance_address
     local hunter = HunterGate.new(env, on_scan)
     local records, copies, retiring = {}, {}, {}
     local load = env.package.loadlib
@@ -105,15 +106,32 @@ function Module.new(env, provider, on_scan)
         return true
     end
 
-    local function npc_write(fn, value)
-        return fn(MAGIC, address(value.edit_root), address(value.receiver), address(value.face),
-            address(value.part), value.bind_hash, value.life, "", 0)
+    -- Older adapters only expose snapshot resolution. Pass that snapshot back to
+    -- its own identity reader. The current adapter needs no shared scratch state.
+    local function parts(scope, validating)
+        if type(native.face_identity_parts) == "function" and type(scope.resolve_parts) == "function" then
+            local face, part, hash, edit, driver, life = scope.resolve_parts(validating)
+            return face, part, hash, nil, edit, driver, life
+        end
+        local value = scope.resolve(false, validating)
+        if value then
+            return value.face, value.part, value.bind_hash, value, value.edit_root, value.receiver, value.life
+        end
+    end
+
+    local function identity(face, part, snapshot)
+        if snapshot then return native.face_identity(snapshot) end
+        return native.face_identity_parts(face, part)
+    end
+
+    local function npc_write(fn, face, part, hash, edit, driver, life)
+        return fn(MAGIC, address(edit), address(driver), address(face), address(part), hash, life, "", 0)
     end
 
     local function current(record, root, now)
         if record.scope then
-            local value = record.scope.resolve(false, false)
-            if value then return value end
+            local face, part, hash, snapshot, edit, driver, life = parts(record.scope, false)
+            if face then return face, part, hash, snapshot, edit, driver, life end
             record.scope = nil
         end
         if now < record.next_probe then return end
@@ -125,41 +143,46 @@ function Module.new(env, provider, on_scan)
         local driver_address = address(driver)
         if not part or not driver_address then return end
         local scope = native.create_scope(root, { BindPart = selected }, driver_address, record.context)
-        local value = scope and scope.resolve(false, true)
-        if not value or npc_write(verify, value) ~= 1 then return end
+        if not scope then return end
+        local face, target, bind_hash, snapshot, edit, receiver, life = parts(scope, true)
+        if not face or npc_write(verify, face, target, bind_hash, edit, receiver, life) ~= 1 then return end
         record.scope = scope
         stats.npc_bound = stats.npc_bound + 1
-        return value
+        return face, target, bind_hash, snapshot, edit, receiver, life
     end
 
     local function permitted_root(record)
         if not instance_enabled or settings.enabled == false then return end
-        local root = record.context.resolve(false)
-        if not root or hunter.bound_to(address(root), record.context.life) then return end
+        local context = record.context
+        local resolve = context.resolve
+        local root, checked = resolve(false)
+        if not root then return end
+        local id = resolve == context.checked_resolver and checked
+        if hunter.bound_to(id or address(root), context.life) then return end
         if record.fallback and (not settings.disable_npc_sks
             or native.expression_policy:is_priority_npc(root)) then return end
-        if native.expression_policy:allow_expression(root) ~= false then return root end
+        if native.expression_policy:allow_expression(root) ~= false then return root, id end
     end
 
     -- Returns true only when this lifetime still needs WMP's local copier.
     local function review(record, now, scan_revision)
-        local root = permitted_root(record)
+        local root, id = permitted_root(record)
         if not root then
             clear_native(record)
             return false
         end
 
-        local actor = hunter.npc_actor(address(root))
+        local actor = hunter.npc_actor(id or address(root))
         if not actor then return clear_native(record) end
-        local value = current(record, root, now)
-        if not value then return clear_native(record) end
-        local source, mesh = native.face_identity(value)
+        local face, part, hash, snapshot = current(record, root, now)
+        if not face then return clear_native(record) end
+        local source, mesh = identity(face, part, snapshot)
         if not source or not mesh then return clear_native(record) end
         local recipe = record.recipe
         if not recipe or recipe.actor ~= actor or recipe.source ~= source or recipe.mesh ~= mesh
-            or recipe.hash ~= value.bind_hash then
+            or recipe.hash ~= hash then
             if not clear_native(record) then return false end
-            recipe = {actor = actor, source = source, mesh = mesh, hash = value.bind_hash}
+            recipe = {actor = actor, source = source, mesh = mesh, hash = hash}
             record.recipe, record.attempted = recipe, nil
         end
         if query and query(source, mesh) == true then
@@ -172,11 +195,11 @@ function Module.new(env, provider, on_scan)
         end
         if recipe.unsupported or record.attempted == scan_revision then return true end
         record.attempted = scan_revision
-        if not recipe.names then recipe.names = joint_names(root, value.face) end
+        if not recipe.names then recipe.names = joint_names(root, face) end
         if not recipe.names then return true end
 
         local ok, count = pcall(hunter.bind_npc, actor, record.context.life, recipe.hash, recipe.names,
-            address(value.part))
+            address(part))
         if not ok then
             -- An interrupted registration may have installed its native table.
             record.bound = actor
@@ -197,16 +220,16 @@ function Module.new(env, provider, on_scan)
     local function update_copy(record, now)
         local root = permitted_root(record)
         if not root then return end
-        local value = current(record, root, now)
-        if not value then return end
+        local face, part, hash, snapshot, edit, driver, life = current(record, root, now)
+        if not face then return end
         if query then
-            local source, mesh = native.face_identity(value)
+            local source, mesh = identity(face, part, snapshot)
             if source and mesh and query(source, mesh) == true then
                 stats.denied = stats.denied + 1
                 return
             end
         end
-        local count = npc_write(copy, value)
+        local count = npc_write(copy, face, part, hash, edit, driver, life)
         if type(count) == "number" and count >= 0 then stats.npc_copies = stats.npc_copies + 1
         else record.scope = nil end
     end

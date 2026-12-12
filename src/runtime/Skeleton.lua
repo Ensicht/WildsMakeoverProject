@@ -4013,6 +4013,7 @@ end
 -- 骨架提交、表情归属与角色专属修正
 -- =============================================================================
 
+local managed = assert(loadfile("reframework/autorun/WildsMakeoverProject/ManagedAccess.lua", "t", _ENV))()
 API.expression_sequence = 0
 function API.expression_scope(entry, root)
     if not entry or not entry.character then return end
@@ -4025,18 +4026,18 @@ function API.expression_scope(entry, root)
     if current_entry() ~= entry then return end
     API.retire_expression_scope(entry)
     local generation = scene_generation
-    local expected_root = root and root:get_address()
+    local expected_root = root and managed.address(root)
     API.expression_sequence = API.expression_sequence + 1
     local life = API.expression_sequence
     entry.expression_life = life
     entry.expression_retirement = { sequence = 0, callbacks = {} }
-    return { life = life, event = event_key ~= nil, resolve = function(validating)
+    local function resolve(validating)
         local current = current_entry()
         if scene_transition.active or generation ~= scene_generation or not current
             or current.expression_life ~= life or not current.character
             or not is_valid_managed_object(current.character) then return end
         if not validating and not current.applied then return end
-        if current.character:call("get_Valid") ~= true then return end
+        if managed.call(current.character, "get_Valid") ~= true then return end
         if event_key then
             if not config.enabled or config.auto_apply_bone == false then return end
             local _, controller = safe_field(current.character, "_VisualController")
@@ -4044,10 +4045,16 @@ function API.expression_scope(entry, root)
             if scene_object_key(controller) ~= current.controller_id
                 or scene_object_key(input) ~= current.input_id then return end
         end
-        local current_root = current.character:call("get_GameObject")
-        local actual_root = current_root and current_root:get_address()
-        if actual_root == expected_root then return current_root end
-    end, subscribe_retirement = function(callback)
+        local current_root = managed.call(current.character, "get_GameObject")
+        local actual_root = current_root and managed.address(current_root)
+        if actual_root == expected_root then
+            -- 只在这次调用内传回刚核对过的根地址。脚本代理仍逐次取值。
+            if managed.has_address and type(current_root) == "userdata" then return current_root, actual_root end
+            return current_root
+        end
+    end
+    return { life = life, event = event_key ~= nil, resolve = resolve,
+        checked_resolver = resolve, subscribe_retirement = function(callback)
         local current = current_entry()
         if type(callback) ~= 'function' or scene_transition.active or generation ~= scene_generation
             or not current or current.expression_life ~= life then return end
@@ -5632,6 +5639,16 @@ local nonhuman_forefoot = (function()
         R = {x=-.11299999803304672, y=-.11999999731779099, z=0},
     }
 
+    -- 这一条路径只读当前的动作组件、根、变换和关节。与通用 safe_call 分开，
+    -- 后者还要支持非托管对象、值类型和带尾部空参数的调用。
+    local function read_linked(object, method, ...)
+        if not object then return nil end
+        local ok, value = pcall(managed.call, object, method, ...)
+        if ok then return value end
+        stats.last_error = tostring(value)
+        return nil
+    end
+
     local function linked_runtime()
         if linked then return linked end
         local directory = "reframework/autorun/WildsMakeoverProject/"
@@ -5642,26 +5659,27 @@ local nonhuman_forefoot = (function()
         performance.nonhuman_small_linked = stats
         linked = lifecycle.new(function(root, transform, carrier, sockets, current_carrier, options)
             local motion = get_component(root, "via.motion.Motion")
-            if read(motion, "get_JointsConstructed") ~= true then return end
-            local epoch = tonumber(read(motion, "get_SkeletonConstructCount"))
+            if read_linked(motion, "get_JointsConstructed") ~= true then return end
+            local epoch = tonumber(read_linked(motion, "get_SkeletonConstructCount"))
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local function owns_joints(restoring)
                 if restoring and (address(get_component(root, "via.motion.Motion")) ~= motion_id
                     or address(current_carrier()) ~= carrier_id) then return false end
-                return read(motion, "get_JointsConstructed") == true
-                    and tonumber(read(motion, "get_SkeletonConstructCount")) == epoch
+                return read_linked(motion, "get_JointsConstructed") == true
+                    and tonumber(read_linked(motion, "get_SkeletonConstructCount")) == epoch
             end
             if options.adult_sole then
                 load_adult_sole()
-                local tick, reset = adult_sole_binding.new(sdk,read,transform,owns_joints,adult_sole_math,
+                local tick, reset = adult_sole_binding.new(sdk,read_linked,transform,owns_joints,adult_sole_math,
                     nonhuman_family.adult_sole_reference)
                 if tick and tick() == "applied" then return tick,reset end
                 return
             end
+            options.root_address = managed.address
             options.ground_track = ground
-            options.ground_sample = ground.bind(motion, read, stats)
-            return pose.bind(sdk, read, root, transform, carrier, sockets, nil, owns_joints, options)
+            options.ground_sample = ground.bind(motion, read, stats, true)
+            return pose.bind(sdk, read_linked, root, transform, carrier, sockets, nil, owns_joints, options)
         end, function(entry)
             return entry.scene_generation == scene_generation
                 and entry.dictionary_generation == dictionary_generation and not entry.player_character_rejected

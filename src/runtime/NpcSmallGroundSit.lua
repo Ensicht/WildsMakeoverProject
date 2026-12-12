@@ -16,7 +16,7 @@ local function track_data(metrics)
     return data
 end
 
-function M.bind(motion, read, metrics)
+function M.bind(motion, read, metrics, private_sample)
     local last, bridge, output, seated
     return function()
         local layer = read(motion, "getLayer(System.UInt32)", 0)
@@ -44,8 +44,16 @@ function M.bind(motion, read, metrics)
         local clip = data.clips[kind]
         local time = math.max(0, math.min(1, frame / route[2])) * (#clip.frames-1)
         local first = math.floor(time)
-        local pose = {kind=kind, clip=clip, bones=data.bones, first=first, mix=time-first,
-            lengths=data.clips.loop.lengths}
+        -- 同一绑定同步消费的时钟可复用上一帧。换段必须新建，保证过渡源冻结。
+        -- 观察工具和其他调用方继续拿到独立快照。
+        local pose
+        if private_sample and last and last.kind==kind and last.clip==clip then
+            pose = last
+            pose.first,pose.mix = first,time-first
+        else
+            pose = {kind=kind, clip=clip, bones=data.bones, first=first, mix=time-first,
+                lengths=data.clips.loop.lengths}
+        end
         -- A confirmed phase change always retires the old blend. If we joined
         -- after the transition interval, continue at the current adult frame.
         local frames = 10
@@ -161,6 +169,51 @@ function M.hand_target(frame, side, make)
         seated, weight = frame.source, 1 - frame.weight
     end
     if seated then return frame_point(seated, side == "L" and 1 or 4, make or value, points), weight end
+end
+
+
+-- 只绑定项目自带的坐定轨道。布局固化本次绑定的骨序、父子关系和静止方向，
+-- 采样每次仍用当前动画帧、朝向及父骨读数。暂存不保存任何游戏对象或地址。
+local original_components = M.rotation_components
+local native_sample
+function M.prepare_seated_rows(rows, options)
+    local track = options.ground_track or M
+    local compute = options.seated_sample
+    if compute == nil then
+        if native_sample == nil then
+            native_sample = false
+            if _VERSION=="Lua 5.4" and package and type(package.loadlib)=="function" then
+                native_sample = package.loadlib("reframework/plugins/WMPVisibility.dll",
+                    "wmp_seated_sample") or false
+            end
+        end
+        compute = native_sample
+    end
+    if type(compute)~="function" or not data or #rows==0 then return end
+    local layout, inputs, directions, rotations = {}, {}, {}, {}
+    local clip = data.clips.loop
+    for i,row in ipairs(rows) do
+        local parent = row.ancestor and row.ancestor.slot or 0
+        if not row.direct_parent then
+            if not row.sampled_parent then return end
+            parent = -parent
+            inputs[2*i-1] = row.sampled_parent
+            inputs[2*i] = row.sampled_before
+        end
+        local b = row.base
+        layout[i] = string.pack("<I4i4dddd", row.index, parent, b.x,b.y,b.z,b.w)
+        directions[i] = {x=0,y=0,z=0,w=0}
+        rotations[i] = {x=0,y=0,z=0,w=0}
+    end
+    local spec = table.concat(layout)
+    return function(sample,heading)
+        if sample.clip~=clip or sample.source or track.rotation_components~=original_components then return end
+        inputs[0] = heading
+        local ok,done = pcall(compute,spec,clip.rotations,clip.rotation_count,sample.first,
+            sample.mix,inputs,directions,rotations)
+        inputs[0] = nil
+        if ok and done==true then return directions,rotations end
+    end
 end
 
 return M

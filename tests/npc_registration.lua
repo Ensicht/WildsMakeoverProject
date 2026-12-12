@@ -130,6 +130,52 @@ local function fixture(count, methods)
     return run
 end
 
+-- Normal and event actors use separate registries. Never reuse a previous
+-- owner across character loss, root change, event input swap or retirement.
+if not source then
+    local f=fixture(1,false)
+    f.tick(0)
+    local api,entry=f.backend,f.backend.npc_update_entries[1]
+    local c=f.actor[1]
+    local old=c.call
+    function c:call(key)
+        if key=="get_Valid" then return not self.stale end
+        return old(self,key)
+    end
+    local root=c.root
+    root.get_address=function() return 190 end
+    local scope=assert(api.expression_scope(entry,root))
+    entry.applied=false
+    assert(not scope.resolve(false) and scope.resolve(true)==root)
+    entry.applied=true
+    assert(scope.resolve(false)==root)
+    c.stale=true
+    assert(not scope.resolve(true))
+    c.stale=nil
+    c.root={get_address=function() return 191 end}
+    assert(not scope.resolve(false))
+    c.root=root
+    assert(scope.resolve(false)==root)
+    local retired=0
+    scope.subscribe_retirement(function() retired=retired+1 end)
+    local newer=assert(api.expression_scope(entry,root))
+    assert(retired==1 and not scope.resolve(true) and newer.resolve(false)==root)
+    local input={get_address=function() return 192 end}
+    local controller={get_address=function() return 193 end,
+        get_field=function(_,key) if key=="_VisualSetting" then return input end end}
+    function c:get_field(key) if key=="_VisualController" then return controller end end
+    local e={character=c,applied=true,event_face_key="preview",controller_id="193",input_id="192"}
+    api.event_face_entries.preview=e
+    local event=assert(api.expression_scope(e,root))
+    assert(event.event and event.resolve(false)==root)
+    input={get_address=function() return 194 end}
+    assert(not event.resolve(true) and newer.resolve(false)==root)
+    api.retire_event_face("preview")
+    assert(not event.resolve(true))
+    f.scene()
+    assert(not newer.resolve(false) and retired==1)
+end
+
 -- Fractional times are exact multiples of 1/64 to test both sides of the
 -- original inspection (>= interval) and expiration (> TTL) boundaries.
 for _, mode in ipairs({false, true, "incompatible", "fault"}) do

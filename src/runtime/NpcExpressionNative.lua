@@ -32,8 +32,12 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
         'via.motion.ChildSecondary','via.render.Mesh','app.HunterCharacter'}) do
         if sdk.find_type_definition(name) then types[name] = sdk.typeof(name) end
     end
+    local read = ExpressionNative.managed_read or function(object, ...) return object:call(...) end
+    local address = ExpressionNative.identity or function(object)
+        return object and math.tointeger(object:get_address())
+    end
     local function component(root,name)
-        return root and types[name] and root:call('getComponent(System.Type)',types[name])
+        return root and types[name] and read(root, 'getComponent(System.Type)',types[name])
     end
     local function call(object,method,...)
         if not object then return false end
@@ -43,22 +47,22 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
         local value=component(root,'app.CharacterEditRegionRoot')
         if value then return value end
         local owner=component(root,'app.CharacterEditRegion')
-        return owner and owner:call('getRoot')
+        return owner and read(owner, 'getRoot')
     end
-    local function address(object)
-        return object and math.tointeger(object:get_address())
-    end
-    local function face_identity(value)
-        local source = value.face:call('get_Transform')
-        local mesh = component(value.part, 'via.render.Mesh')
+    local function face_identity_parts(face, part)
+        local source = read(face, 'get_Transform')
+        local mesh = component(part, 'via.render.Mesh')
         return address(source), address(mesh)
     end
+    local function face_identity(value)
+        return face_identity_parts(value.face, value.part)
+    end
     local function anchors(object)
-        local transform=object and object:call('get_Transform')
+        local transform=object and read(object, 'get_Transform')
         if not transform then return false end
         for _,name in ipairs(ANCHORS) do
-            local joint=transform:call('getJointByName',name)
-            if not joint or joint:call('get_Valid')~=true then return false end
+            local joint=read(transform, 'getJointByName',name)
+            if not joint or read(joint, 'get_Valid')~=true then return false end
         end
         return true
     end
@@ -70,10 +74,10 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
     local function select_receiver(root,data)
         if player_model(root) then return end
         local edit=region(root)
-        local face=edit and edit:call('getPartsObject',935285574)
+        local face=edit and read(edit, 'getPartsObject',935285574)
         if not face or not anchors(face) then return end
         local preferred=read_config(data,'BindPart') or 1
-        local part=PARTS[preferred] and edit:call('getPartsObject',PARTS[preferred])
+        local part=PARTS[preferred] and read(edit, 'getPartsObject',PARTS[preferred])
         if part and part~=face and component(part,'via.render.Mesh')
             and (component(part,'via.motion.Motion') or component(part,'via.motion.ChildSecondary'))
             and anchors(part) then return preferred end
@@ -94,31 +98,42 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
             if generation ~= scope_generation then
                 -- Resolve through the owner only on a scope event; never pin an old root.
                 local current = context.resolve(true)
-                scope_gameplay = current and current:call('get_Valid') == true
+                scope_gameplay = current and read(current, 'get_Valid') == true
                     and address(current) == expected_root and gameplay(current) or false
                 scope_generation = generation
             end
             return scope_gameplay
         end
         -- Only the existing owner registry supplies roots. Never revive saved addresses.
-        local function resolve(sample_distance, validating)
-            local current=context.resolve(validating)
-            if not current or current:call('get_Valid')~=true or address(current)~=expected_root then return end
+        local function resolve_parts(validating)
+            local resolve = context.resolve
+            local current, checked = resolve(validating)
+            if not current or read(current, 'get_Valid')~=true then return end
+            -- 仅本次调用的原始解析函数可以提供地址。旧适配器的额外返回值没有此含义。
+            local id = resolve == context.checked_resolver and checked or address(current)
+            if id ~= expected_root then return end
             local edit=region(current)
-            local face=edit and edit:call('getPartsObject',935285574)
-            local part=edit and edit:call('getPartsObject',hash)
+            local face=edit and read(edit, 'getPartsObject',935285574)
+            local part=edit and read(edit, 'getPartsObject',hash)
             local receiver=part and (component(part,'via.motion.Motion') or component(part,'via.motion.ChildSecondary'))
             if not face or not part or not receiver or address(receiver)~=expected_receiver then return end
+            return face,part,hash,edit,receiver,context.life,current
+        end
+        -- Public callers can retain their snapshot. UBS uses the same checks and consumes
+        -- the parts on the current call stack, including during nested callbacks.
+        local function resolve(sample_distance, validating)
+            local face,part,bind_hash,edit,receiver,life,current=resolve_parts(validating)
+            if not face then return end
             local point
             if sample_distance and gameplay(current) then
-                local transform=current:call('get_Transform')
-                point=transform and transform:call('get_Position')
+                local transform=read(current, 'get_Transform')
+                point=transform and read(transform, 'get_Position')
             end
-            return {live=true,npc=true,npc_root=expected_root,life=context.life,subject=current,
+            return {live=true,npc=true,npc_root=expected_root,life=life,subject=current,
                 edit_root=edit,receiver=receiver,
-                face=face,part=part,bind_hash=hash,position=point}
+                face=face,part=part,bind_hash=bind_hash,position=point}
         end
-        return {resolve=resolve,life=context.life,subscribe_retirement=context.subscribe_retirement,
+        return {resolve=resolve,resolve_parts=resolve_parts,life=context.life,subscribe_retirement=context.subscribe_retirement,
             allow_fallback=allow_fallback}
     end
     -- The original BoneSystem route owns HunterCharacter receivers. A stock
@@ -128,39 +143,40 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
         if not motion or address(motion) ~= expected then return end
         local kind = motion:get_type_definition():get_full_name()
         if kind ~= 'via.motion.Motion' and kind ~= 'via.motion.ChildSecondary' then return end
-        local part = motion:call('get_GameObject')
-        if not part or part:call('get_Valid') ~= true then return end
+        local part = read(motion, 'get_GameObject')
+        if not part or read(part, 'get_Valid') ~= true then return end
         local part_address = address(part)
-        local walker = part:call('get_Transform')
+        local walker = read(part, 'get_Transform')
         local edit, root
         for _ = 1, 6 do
-            local object = walker and walker:call('get_GameObject')
+            local object = walker and read(walker, 'get_GameObject')
             if not object then break end
             edit = edit or region(object)
             if component(object, 'app.HunterCharacter') then root = object; break end
-            walker = walker:call('get_Parent')
+            walker = read(walker, 'get_Parent')
         end
         if not edit or not root then return end
         local slot
         for _, hash in ipairs(PARTS) do
-            if address(edit:call('getPartsObject', hash)) == part_address then slot = hash; break end
+            if address(read(edit, 'getPartsObject', hash)) == part_address then slot = hash; break end
         end
         if not slot then return end
 
         return function()
-            if root:call('get_Valid') ~= true or not component(root, 'app.HunterCharacter') then return end
-            local current = edit:call('getPartsObject', slot)
-            if address(current) ~= part_address or not current or current:call('get_Valid') ~= true then return end
+            if read(root, 'get_Valid') ~= true or not component(root, 'app.HunterCharacter') then return end
+            local current = read(edit, 'getPartsObject', slot)
+            if address(current) ~= part_address or not current or read(current, 'get_Valid') ~= true then return end
             local current_motion = component(current, kind)
             if address(current_motion) ~= expected then return end
-            local face = edit:call('getPartsObject', 935285574)
-            if not face or face:call('get_Valid') ~= true then return nil, nil, true end
-            local source, mesh = face_identity({face = face, part = current})
+            local face = read(edit, 'getPartsObject', 935285574)
+            if not face or read(face, 'get_Valid') ~= true then return nil, nil, true end
+            local source, mesh = face_identity_parts(face, current)
             return source, mesh, true
         end
     end
 
-    return {select_receiver=select_receiver,create_scope=create_scope,face_identity=face_identity,
+    return {address=address,select_receiver=select_receiver,create_scope=create_scope,face_identity=face_identity,
+        face_identity_parts=face_identity_parts,
         stock_scope=stock_scope, on_scene_load=function(callback) scene_cleanup = callback end,
         allow_fallback=function(root) return gameplay(root, true) end,
         expression_policy=expression_policy, recital_target=policy.recital_target,

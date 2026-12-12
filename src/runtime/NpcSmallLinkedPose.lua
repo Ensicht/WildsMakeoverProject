@@ -1,4 +1,7 @@
 -- 按当前 Lua 状态发现可选入口。原生闭包只绑定元数据，关节由已有 sides 保持存活。
+-- 只复用构造函数。每个关节每次写入都新建自己的向量和四元数。
+local new_vector = Vector3f and Vector3f.new or function(...) return Vector3f.new(...) end
+local new_rotation = Quaternion and Quaternion.new or function(...) return Quaternion.new(...) end
 local bind_proxy_writer
 local function prepare_proxy_writer(sdk_api, options, owner, sides)
     if type(sdk_api.to_ptr) ~= "function" then return end
@@ -116,12 +119,37 @@ local function joint_batches(sdk_api,options,owner,call)
         return finish()
     end
 
+    -- 按 position_in_pose 的顺序收集两条腕链。正槽是位置，负槽是旋转。
+    local function hands(arms)
+        local add,finish = plan()
+        local inputs = {}
+        local function visit(row)
+            if row.name == "Hip" then return true end
+            local parent = row.ancestor
+            if not parent or not visit(parent) then return false end
+            inputs[row.slot] = inputs[row.slot] or add(row.joint,"P")
+            inputs[parent.slot] = inputs[parent.slot] or add(parent.joint,"P")
+            inputs[-parent.slot] = inputs[-parent.slot] or add(parent.joint,"R")
+            return true
+        end
+        if not visit(arms[1].hand) or not visit(arms[2].hand) then return end
+        local sample = finish()
+        if not sample then return end
+        return function(locations)
+            -- 批读失败时不暴露任何输出，原有逐项读取会填充本帧空缓存。
+            if sample() then
+                for slot,value in pairs(inputs) do locations[slot] = value end
+            end
+        end
+    end
+
     local function prepare(builder,...)
         local ok,invoke = pcall(builder,...)
         if ok then return invoke end
     end
     return function(...) return prepare(drive,...) end,
-           function(rows) return prepare(upper,rows) end
+           function(rows) return prepare(upper,rows) end,
+           function(arms) return prepare(hands,arms) end
 end
 
 -- Linked render-only leg pose; the caller owns admission and retirement.
@@ -277,7 +305,7 @@ local function local_pose(dest, p, q, lift, inv_scale, sdk_output, output)
         return output
     end
     if sdk_output then
-        return transform(Vector3f.new(x*inv_scale,y*inv_scale,z*inv_scale),Quaternion.new(w,a,b,c))
+        return transform(new_vector(x*inv_scale,y*inv_scale,z*inv_scale),new_rotation(w,a,b,c))
     end
     return transform(vec(x*inv_scale,y*inv_scale,z*inv_scale),vec(a,b,c,w))
 end
@@ -794,8 +822,17 @@ local function align_seated_hands(arms, sample, track, heading, target_hip, legs
     if #arms == 0 or not track.hand_target then return end
     local locations = hand_locations
     for key in pairs(locations) do locations[key] = nil end
-    for _, arm in ipairs(arms) do
-        local offset, weight = track.hand_target(sample, arm.side,vec)
+    local offset, weight = track.hand_target(sample, arms[1].side,vec)
+    local second, second_weight
+    if arms[2] then
+        second, second_weight = track.hand_target(sample, arms[2].side,vec)
+        -- 只有双手同时接触才批读。单侧或过渡权重为零时不预读另一条链。
+        if arms.read_hands and offset and weight > 0 and second and second_weight > 0 then
+            arms.read_hands(locations)
+        end
+    end
+    for i, arm in ipairs(arms) do
+        if i == 2 then offset, weight = second, second_weight end
         if offset and weight > 0 then
             local upper, forearm, hand = arm.upper, arm.forearm, arm.hand
             local a, b, c = upper.slot, forearm.slot, hand.slot
@@ -870,11 +907,30 @@ local function sit_body(transform, call, names)
     return rows, seated_arms(named)
 end
 
-local function body_targets(rows, sample, track, heading, call, weight, local_rotation)
+local function body_targets(rows, sample, track, heading, call, weight, local_rotation, hip_parent)
     -- rows 在此绑定上不变，每个父级总是早于子级求解，未完成时不提交。
     local world, targets = rows.world, rows.targets
-    local hip
+    local hip, sampled_parent
     local sampled = rows.read_body and rows.read_body()
+    if sampled and weight==0 and sample.kind=="loop" and rows.sample_loop then
+        local directions, values = rows.sample_loop(sample,heading)
+        if directions then
+            -- 手臂求解稍后会替换其中六项。写入列表独立于批算暂存和原版输出，
+            -- 避免回退或下一帧求解时覆盖已经复用的临时向量。
+            for i,row in ipairs(rows) do
+                local current = row.sampled
+                if not rotation_close(current,row.written) then
+                    row.original = keep_rotation(row.saved_original,current)
+                end
+                targets[i] = values[i]
+                if row.name=="Hip" then
+                    hip = directions[i]
+                    if not row.ancestor and row.parent==hip_parent then sampled_parent=row.sampled_parent end
+                end
+            end
+            return targets,hip,directions,sampled_parent
+        end
+    end
     for i,row in ipairs(rows) do
         local current = sampled and row.sampled or local_rotation(row.joint)
         if not current then return end
@@ -902,9 +958,13 @@ local function body_targets(rows, sample, track, heading, call, weight, local_ro
         end
         world[i] = target
         targets[i] = rotation
-        if row.name=="Hip" then hip=target end
+        if row.name=="Hip" then
+            hip=target
+            -- 仅复用当前批次读取的真实父骨旋转，不能用已合成的上身目标旋转。
+            if sampled and not ancestor and row.parent==hip_parent then sampled_parent=parent end
+        end
     end
-    return targets,hip,world
+    return targets,hip,world,sampled_parent
 end
 
 
@@ -1080,19 +1140,27 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             end
         end
     end
-    local walk_batch, sit_batch, prepare_body, submit_proxies
+    local walk_batch, sit_batch, prepare_body, prepare_hands, submit_proxies
     if not expose and options and ownership then
         local ok, writer = pcall(prepare_proxy_writer,sdk_api,options,root_transform,sides)
         if ok then submit_proxies = writer end
         local prepare_drive
-        prepare_drive, prepare_body = joint_batches(sdk_api,options,root_transform,call)
+        prepare_drive, prepare_body, prepare_hands = joint_batches(sdk_api,options,root_transform,call)
         if prepare_drive then
             walk_batch = prepare_drive(sides,hip,walking_hip_parent)
-            if ground_sample then sit_batch = prepare_drive(sides) end
+            if ground_sample then
+                -- 踝部模式的站姿批次已包含髋位。蹄尖模式仅在坐姿批次增加髋部读数。
+                if walking_hip_parent then sit_batch = walk_batch
+                else sit_batch = prepare_drive(sides,hip,true) end
+            end
         end
     end
+    local address = options and options.root_address
     local function owns_root()
-        return call(root, "get_Valid") == true and same(call(root,"get_Transform"), root_transform)
+        if call(root, "get_Valid") ~= true then return false end
+        local current = call(root,"get_Transform")
+        if address and current and root_transform then return address(current) == address(root_transform) end
+        return same(current, root_transform)
     end
     local function still_raised(current)
         return owned_output and distance(current, owned_output) < 1e-5
@@ -1102,14 +1170,14 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         if still_raised(current) then current = owned_input end
         if lift <= 0 then
             if owned_output and still_raised(local_position(hip)) then
-                set_position:call(hip, Vector3f.new(current.x,current.y,current.z))
+                set_position:call(hip, new_vector(current.x,current.y,current.z))
             end
             owned_lift, owned_input, owned_output = nil,nil,nil
             return
         end
         local displacement = rotate(inverse(world_rotation(hip_parent)), vec(0,lift/scale,0))
         local output = add(current,displacement)
-        set_position:call(hip,Vector3f.new(output.x,output.y,output.z))
+        set_position:call(hip,new_vector(output.x,output.y,output.z))
         owned_lift, owned_input, owned_output = lift,keep_point(saved_input,current),keep_point(last_lift,output)
     end
     -- 每个实例复用自己的求解输入。驱动关节只采一次，写出前完成全部空间转换。
@@ -1172,13 +1240,13 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local current = local_position(hip)
         if current and length(sub(current,sit_hip.output))<1e-5 then
             local original = sit_hip.original
-            set_position:call(hip,Vector3f.new(original.x,original.y,original.z))
+            set_position:call(hip,new_vector(original.x,original.y,original.z))
         end
         sit_hip = nil
         for _,row in ipairs(body) do
             local q = row.original
             if q and rotation_close(call(row.joint,"get_LocalRotation"),row.written) then
-                set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
+                set_rotation:call(row.joint,new_rotation(q.w,q.x,q.y,q.z))
             end
             row.original,row.written = nil,nil
         end
@@ -1196,23 +1264,34 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             for n,proxy in ipairs(side.proxies) do
                 local sample_pose = local_poses[i][n]
                 local p,q = sample_pose.p,sample_pose.q
-                set_position:call(proxy,Vector3f.new(p.x,p.y,p.z))
-                set_rotation:call(proxy,Quaternion.new(q.w,q.x,q.y,q.z))
+                set_position:call(proxy,new_vector(p.x,p.y,p.z))
+                set_rotation:call(proxy,new_rotation(q.w,q.x,q.y,q.z))
             end
         end
     end
     local function play_sit(sample, scale)
-        local current = local_position(hip)
+        -- 同一次求解只读一次髋部和腿部。批读不完整时丢弃整组结果。
+        local sample_world,h,current
+        if sit_batch then sample_world,h,current = sit_batch() end
+        if not sample_world then
+            sample_world = world
+            current = local_position(hip)
+        end
         if not current then return "pending" end
         local original = still_raised(current) and owned_input or current
         if sit_hip and length(sub(current,sit_hip.output))<1e-5 then original=sit_hip.original end
         local actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
-        local h = world(hip)
+        h = h or world(hip)
         local heading,side_axis = ground_heading(actor)
         if not heading then return "pending" end
         if not body then
             body,arms = sit_body(root_transform,call,sample.bones)
             if prepare_body then body.read_body = prepare_body(body) end
+            if body.read_body and ground_track.prepare_seated_rows then
+                local ok,run = pcall(ground_track.prepare_seated_rows,body,options)
+                if ok and type(run)=="function" then body.sample_loop=run end
+            end
+            if prepare_hands and #arms == 2 then arms.read_hands = prepare_hands(arms) end
             if not expose and ownership and options then
                 local ok,writer = pcall(prepare_rotation_writer,sdk_api,options,root_transform,body)
                 if ok then submit_rotations = writer end
@@ -1232,7 +1311,6 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 native_h.q = compose(parent.q,hip_row.original)
             end
             local delta = compose(native_h.q,inverse(h.q))
-            local sample_world = sit_batch and sit_batch() or world
             local function native_driver(joint, side, index)
                 local source = sample_world(joint)
                 cached_drivers[side == sides[1] and 1 or 2][index] = source
@@ -1244,7 +1322,8 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 standing = {poses=pose,hip=add(native_h.p,vec(0,lift,0)),weight=weight}
             end
         end
-        local rotations,hip_q,body_world = body_targets(body,sample,ground_track,heading,call,standing and weight or 0,local_rotation)
+        local rotations,hip_q,body_world,sampled_parent = body_targets(body,sample,ground_track,heading,
+            call,standing and weight or 0,local_rotation,hip_parent)
         if not rotations or not hip_q then return "pending" end
         local poses,target_hip = ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing,heading,side_axis)
         if not poses then return "unreachable" end
@@ -1252,8 +1331,6 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             align_seated_hands(arms, sample, ground_track, heading, target_hip, poses, rotations, body_world, call)
         end
 
-        -- 过渡阶段在计算站姿时已经读取腿链。坐定时才在此处第一次读取。
-        local sample_world = not cached_drivers and sit_batch and sit_batch() or world
         local hip_turn, inverse_scale = compose(hip_q,inverse(h.q)), 1/scale
         for i,side in ipairs(sides) do
             local output = local_poses[i]
@@ -1269,17 +1346,18 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 output[n] = local_pose(dest,p,q,0,inverse_scale,false,submit_proxies and output[n])
             end
         end
-        local delta = mul(rotate(inverse(hip_parent_rotation or world_rotation(hip_parent)),sub(target_hip,h.p)),1/scale)
+        local parent_q = hip_parent_rotation or sampled_parent or world_rotation(hip_parent)
+        local delta = mul(rotate(inverse(parent_q),sub(target_hip,h.p)),1/scale)
         local position = add(current,delta)
         keep_point(last_sit.original,original)
         keep_point(last_sit.output,position)
         sit_hip = last_sit
         owned_lift,owned_input,owned_output = nil,nil,nil
-        set_position:call(hip,Vector3f.new(position.x,position.y,position.z))
+        set_position:call(hip,new_vector(position.x,position.y,position.z))
         if not (submit_rotations and submit_rotations(rotations)) then
             for i,row in ipairs(body) do
                 local q = rotations[i]
-                set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
+                set_rotation:call(row.joint,new_rotation(q.w,q.x,q.y,q.z))
                 row.written = keep_rotation(row.last_rotation,q)
             end
         end
@@ -1351,7 +1429,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         if not owns_root() or (ownership and not ownership(true)) then return end
         restore_sit()
         if owned_output and still_raised(local_position(hip)) then
-            set_position:call(hip,Vector3f.new(owned_input.x,owned_input.y,owned_input.z))
+            set_position:call(hip,new_vector(owned_input.x,owned_input.y,owned_input.z))
         end
         owned_lift, owned_input, owned_output = nil,nil,nil
         for _, side in ipairs(sides) do

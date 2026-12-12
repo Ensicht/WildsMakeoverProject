@@ -68,6 +68,16 @@ function M.allow_native_sks_admission(subject)
     return decide(native_admission, subject)
 end
 
+-- 私有批次只合并已识别玩家的纯数值入队。实际提交仍按当前策略核验。
+local admit_mesh = M.allow_native_sks_admission
+function M.can_queue_player_weights(subject)
+    if not installed or not enabled or context_failed or not policy or not native_admission
+        or M.allow_native_sks_admission ~= admit_mesh or policy.allow_native_sks_admission ~= native_admission
+        or type(policy.cached_sks_player) ~= "function" then return false end
+    local ok, value = pcall(policy.cached_sks_player, policy, subject)
+    return ok and value == true
+end
+
 function M.native_sks_mode(subject)
     if not installed or context_failed or not native_mode then return nil end
     local ok, mode = pcall(native_mode, policy, subject, enabled)

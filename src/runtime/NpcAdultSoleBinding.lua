@@ -33,6 +33,7 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
         if q then return q.x,q.y,q.z,q.w end
     end
 
+    local new_rotation = Quaternion.new
     local left,right = shoes[1],shoes[2]
     local function tick()
         if not owns_joints(false) then return "rebind" end
@@ -41,8 +42,8 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
         if not lx then return "pending" end
         local rx,ry,rz,rw = solve(right)
         if not rx then return "pending" end
-        set_rotation:call(left.heel,Quaternion.new(lw,lx,ly,lz))
-        set_rotation:call(right.heel,Quaternion.new(rw,rx,ry,rz))
+        set_rotation:call(left.heel,new_rotation(lw,lx,ly,lz))
+        set_rotation:call(right.heel,new_rotation(rw,rx,ry,rz))
         return "applied"
     end
 
@@ -50,7 +51,7 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
         if not owns_joints(true) then return end
         for _,shoe in ipairs(shoes) do
             local q=shoe.rest
-            set_rotation:call(shoe.heel,Quaternion.new(q.w,q.x,q.y,q.z))
+            set_rotation:call(shoe.heel,new_rotation(q.w,q.x,q.y,q.z))
         end
     end
 

@@ -13,6 +13,12 @@ from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 VERSION = "1.1.1-test11"
+TEST12_VERSION = "1.1.1-test12"
+TEST13_VERSION = "1.1.1-test13"
+TEST14_VERSION = "1.1.1-test14"
+SCAN_NAMES = "wilds_scan_names"
+SIGNATURE_WORKSPACE = "wilds_signature_workspace"
+HOLD_LISTS = "native_facehold_lists"
 TEST10_VERSION = "1.1.1-test10"
 SCULPT_FEATURE = "sculpt_single_owner"
 TEST9_VERSION = "1.1.1-test9"
@@ -28,9 +34,10 @@ BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
 COMPANION = "reframework/plugins/WMPSKSCompatibility.dll"
+SETTER = "reframework/plugins/WMPSksSetter.dll"
 RUNTIME = {
     COMPANION,
-    "reframework/plugins/WMPSksSetter.dll",
+    SETTER,
     "reframework/data/ShapeKeySystem/wmp-binding-root.marker",
 }
 
@@ -364,6 +371,121 @@ def sculpt_retirement(legacy, code: bytes) -> bytes:
     return result
 
 
+def replay_player_weights(legacy, previous, code, upstream, results):
+    """Exercise the generated Writer, not a hand-copied version of the loop."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        old, new = Path(tmp) / "prior", Path(tmp) / "current"
+        write_transformed(legacy, previous, upstream, old)
+        write_transformed(legacy, code, upstream, new)
+        run = subprocess.run(["lua", "-E", str(HERE / "TestPlayerWeightQueue.lua"), str(old), str(new)],
+                             capture_output=True, check=True)
+        results["1.26.0"]["player_weight_queue"] = run.stdout.decode("ascii").strip()
+        run = subprocess.run(["lua", "-E", str(HERE / "TestScanNames.lua"), str(old), str(new), str(legacy.HERE.parents[1])],
+                             capture_output=True)
+        if run.returncode:
+            raise ValueError(run.stderr.decode("utf-8", errors="replace"))
+        results["1.26.0"][SCAN_NAMES] = run.stdout.decode("ascii").splitlines()
+        adapter = "ShapeKeySystem_Games.Wilds.Adapter.lua"
+        # Isolate storage from the adapted name reader in the same candidate.
+        reference = Path(tmp) / "before-storage"
+        write_transformed(legacy, player_weights(legacy, previous, workspace=False), upstream, reference)
+        run = subprocess.run(["lua", "-E", str(HERE / "TestSignatureWalk.lua"), str(reference / adapter),
+                              str(new / adapter), "--workspace"], capture_output=True)
+        if run.returncode:
+            raise ValueError(run.stderr.decode("utf-8", errors="replace"))
+        results["1.26.0"][SIGNATURE_WORKSPACE] = run.stdout.decode("ascii").splitlines()
+
+        run = subprocess.run(["lua", "-E", str(HERE / "TestHoldInputs.lua"), str(old), str(new),
+                              str(legacy.HERE.parents[1])], capture_output=True)
+        if run.returncode:
+            raise ValueError((run.stdout + run.stderr).decode("utf-8", errors="replace"))
+        results["1.26.0"][HOLD_LISTS] = run.stdout.decode("ascii").splitlines()
+
+        # An upstream filter may replace the setter before the original buffer
+        # patch captures the methods. Also cover a new callback in the loop.
+        changes = (
+            (b"function W.flush(batch)", b"local orig=W.set_weight; local function filter(m,i,...) "
+             b"if i==2 then return false end return orig(m,i,...) end; W.set_weight=filter\nfunction W.flush(batch)"),
+            (b"local s = slots[k]", b"if W.on_write then W.on_write() end; local s = slots[k]"),
+        )
+        for anchor, replacement in changes:
+            data = BytesIO()
+            with ZipFile(BytesIO(upstream)) as original, ZipFile(data, "w") as mutated:
+                for name in original.namelist():
+                    part = original.read(name)
+                    if name.endswith("/ShapeKeySystem_Core/Writer.lua"):
+                        if part.count(anchor) != 1:
+                            raise ValueError("missing Writer control")
+                        part = part.replace(anchor, replacement)
+                    mutated.writestr(name, part)
+            current = Path(tmp) / "custom"
+            write_transformed(legacy, code, data.getvalue(), current)
+            writer = (current / "ShapeKeySystem_Core.Writer.lua").read_bytes()
+            if b".can_queue_player(" in writer or b"local __wmp_sks_private_batch" not in writer:
+                raise ValueError("custom Writer did not retain per-channel policy")
+
+
+def reuse_reference(legacy, code: bytes) -> bytes:
+    """Reuse the validated reference as scratch only after the first successful hold."""
+    source = code.decode("ascii")
+    # 校验姿态只交给本次调用，两个部件都采到后才交换。失败时不把它当作已提交的表情。
+    edits = (
+        ('    if not native.validate(pointers) then return end',
+         """    if native.pack_joints then
+        pointers = native.pack_joints(pointers, joints)
+        if not pointers then return end
+    elseif not native.validate(pointers) then return end"""),
+        ("neutral = neutral, scratch = actual }", "neutral = neutral, scratch = actual }, reference"),
+        ("local source = plan(entry.joints,", "local source, source_ref = plan(entry.joints,"),
+        ("local target\n    local pose = entry.tpose", "local target, target_ref\n    local pose = entry.tpose"),
+        ("target = plan(pose.joints,", "target, target_ref = plan(pose.joints,"),
+        ("target_pose = pose, watched = {}, names = {} }",
+         "target_pose = pose, watched = {}, names = {} }, source_ref, target_ref"),
+        ("    if saved == nil then\n        local ok, initialized = pcall(initialize,",
+         "    local source_ref, target_ref\n    if saved == nil then\n"
+         "        local ok, initialized\n        ok, initialized, source_ref, target_ref = pcall(initialize,"),
+        ("saved.source.animated = saved.source.animated, animated",
+         "saved.source.animated = saved.source.animated or source_ref, animated"),
+        ("target.animated = target.animated, target_animated",
+         "target.animated = target.animated or target_ref, target_animated"),
+    )
+    for before, after in edits:
+        source = legacy.edit_helper(source, "SksAnimatedPoseBatch", before, after)
+    result = source.encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def player_weights(legacy, code: bytes, *, workspace=True) -> bytes:
+    # Extend only the native private-buffer path. An unrecognized loop retains the old per-channel route.
+    source = code.decode("ascii")
+    patch = (HERE / "PlayerWeightQueue.lua").read_text(encoding="ascii")
+    owner, loop, begin, queue = [part.strip() for part in patch.split("-- section --")]
+    anchor = "function C.park(scope, candidates)"
+    source = legacy.edit_helper(source, "SksCompanion", anchor, owner + "\n\n" + anchor)
+    head, marker, body = source.rpartition("local function weight_buffers(get, plan)")
+    if not marker:
+        raise ValueError("private buffer patch missing")
+    end = body.index('id = "native_weight_buffers"')
+    span, rest = body[:end], body[end:]
+    here = '    local declaration = find(d, "local @batch for", t, write)'
+    span = legacy.once(span, here, here + "\n    " + loop)
+    span = legacy.once(span, '"local __wmp_sks_private_batch", t)', '"local __wmp_sks_private_batch, __wmp_queue", t)')
+    private = "__wmp_sks_private_batch = @batch and @batch.__wmp_owned_writer and @batch"
+    span = legacy.once(span, private, private + "\n]=] .. (supported and [=[\n        " + begin + "\n]=] or '') .. [=[")
+    span = legacy.once(span, "if __wmp_sks_current_writer(@mesh,", queue + "\nif __wmp_added or __wmp_sks_current_writer(@mesh,")
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    scan = (HERE / "ScanNamesPatch.lua").read_text(encoding="ascii")
+    scan += "\n" + (HERE / "HoldInputsPatch.lua").read_text(encoding="ascii")
+    if workspace:
+        scan += "\n" + (HERE / "SignatureWorkspacePatch.lua").read_text(encoding="ascii")
+    result = legacy.once(head + marker + span + rest, boundary, "\n" + scan + "\n" + boundary).encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
 def replay_sculpt(legacy, before, code, upstream, results):
     from sks_motion_face_readers import source_replay
     import tempfile
@@ -374,7 +496,8 @@ def replay_sculpt(legacy, before, code, upstream, results):
         prior = legacy.decisions(before, sources, "test10 " + version)
         current = legacy.decisions(code, sources, "sculpt " + version)
         expected = "matched" if version == "1.26.0" else "original"
-        if set(current) != set(prior) | {SCULPT_FEATURE} or current[SCULPT_FEATURE]["state"] != expected:
+        extra = {SCAN_NAMES, SIGNATURE_WORKSPACE, HOLD_LISTS} if b"__wmp_read_object_name" in code else set()
+        if set(current) != set(prior) | frame_features(code) | {SCULPT_FEATURE} | extra or current[SCULPT_FEATURE]["state"] != expected:
             raise ValueError("sculpt identity contract: " + version)
         if any(current[k]["state"] != v["state"] for k, v in prior.items()):
             raise ValueError("sculpt changed other features: " + version)
@@ -431,7 +554,9 @@ def replay_early_expiry(legacy, previous, code, upstream, results):
         after = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
         expected = "matched" if version == "1.26.0" else "original"
         extra = {SCULPT_FEATURE} if b"__wmp_sculpt_owner" in code else set()
-        if (set(after) != set(before) | {EARLY_FEATURE} | extra
+        if b"__wmp_read_object_name" in code:
+            extra.update((SCAN_NAMES, SIGNATURE_WORKSPACE, HOLD_LISTS))
+        if (set(after) != set(before) | frame_features(code) | {EARLY_FEATURE} | extra
                 or any(after[k]["state"] != v["state"] for k, v in before.items())
                 or after[EARLY_FEATURE]["state"] != expected):
             raise ValueError("unexpected SKS early-expiry contract: " + version)
@@ -465,7 +590,8 @@ local data={
     transformed=assert(raw[hold]),
     helper=assert(raw[":WMPSKSCompatibility/WMPDependencyCompatibility.SksAnimatedPoseBatch"]),
     flow=section("local function retire_rig(","local function bind_raw(")..drive..
-        section("function SKS.prepare_motion()","function SKS.update_motion()")..
+        section(a:find("local function __wmp_prepare_motion()",1,true)
+            and "local function __wmp_prepare_motion()" or "function SKS.prepare_motion()", "function SKS.update_motion()")..
         "return function() "..section("if not FaceHold.capturing() then","        update_live()").." end",
     retire='''+lit(retirement)+''',cases='''+lit(cases)+'''
 }
@@ -498,7 +624,9 @@ def replay_expiry(legacy, previous, code, upstream, results, *, include_early=Fa
         added = {feature, EARLY_FEATURE} if include_early else {feature}
         if b"__wmp_sculpt_owner" in code:
             added.add(SCULPT_FEATURE)
-        if set(changed) != set(control) | added or any(
+        if b"__wmp_read_object_name" in code:
+            added.update((SCAN_NAMES, SIGNATURE_WORKSPACE, HOLD_LISTS))
+        if set(changed) != set(control) | frame_features(code) | added or any(
                 changed[k]["state"] != v["state"] for k, v in control.items()):
             raise ValueError("changed a previous SKS feature: " + version)
         if changed[feature]["state"] != ("matched" if version == "1.26.0" else "original"):
@@ -530,7 +658,7 @@ assert(load({test}, "=expired-tests", "t"))({{
             "results": replayed.stdout.decode("ascii").splitlines()}
 
 
-def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_expiry=False, include_early=False):
+def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_expiry=False, include_early=False, num_buffers=4):
     from sks_mechanisms import SETUP
     from sks_motion_face_readers import source_replay
 
@@ -540,7 +668,7 @@ def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_e
     prior = ("local previous = (function()\nlocal payload = " + legacy.build_sks.lua(previous)
              + '\nlocal scenario = {name="test4",features={}}\n' + SETUP + "\nreturn raw\nend)()\n")
     full = legacy.build_sks.lua((HERE / "TestNativeFaceHold.lua").read_bytes())
-    trial = (HERE / "TestDeferredWatch.lua").read_text(encoding="ascii")
+    trial = f"local num_buffers = {num_buffers}\n" + (HERE / "TestDeferredWatch.lua").read_text(encoding="ascii")
     public_replay = f"""
 assert(load({full}, "=public-pose-test", "t"))({{
     original=input["ShapeKeySystem_Core.FaceHold"],
@@ -571,7 +699,9 @@ assert(load({full}, "=public-pose-test", "t"))({{
             added.add(EARLY_FEATURE)
         if b"__wmp_sculpt_owner" in code:
             added.add(SCULPT_FEATURE)
-        if not same or set(after) - set(before) != added or after[feature]["state"] != expected:
+        if b"__wmp_read_object_name" in code:
+            added.update((SCAN_NAMES, SIGNATURE_WORKSPACE, HOLD_LISTS))
+        if not same or set(after) - set(before) != frame_features(code) | added or after[feature]["state"] != expected:
             raise ValueError(f"unexpected SKS mechanism change for {version}")
         proof["compatibility"][version] = after[feature]
     for module, old, new in (
@@ -660,6 +790,15 @@ local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances"
 if state.features.deferred_watched_pose and state.features.deferred_watched_pose.state == "matched" then
     modules[#modules+1] = "ShapeKeySystem_Core.BoneSignals"
 end
+if state.features.metric_sort_storage and state.features.metric_sort_storage.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.Perf"
+end
+if state.features.idle_condition_tables and state.features.idle_condition_tables.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.CondExpr"
+end
+if state.features.lazy_signal_context and state.features.lazy_signal_context.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.NativeSignals"
+end
 for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
@@ -699,19 +838,180 @@ end
     return hashes
 
 
+FRAME_MODULES = ("Perf", "CondExpr", "NativeSignals")
+FRAME_FEATURES = ("outfit_profile_module", "tick_laps", "wilds_primary_reads",
+                  "metric_sort_storage", "idle_condition_tables", "lazy_signal_context")
+
+
+def frame_improvements(legacy, code: bytes) -> bytes:
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    patch = (HERE / "FrameWorkPatch.lua").read_text(encoding="ascii").rstrip()
+    result = legacy.once(code.decode("ascii"), boundary, "\n" + patch + "\n" + boundary).encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def frame_features(code):
+    return set(FRAME_FEATURES) if b"__wmp_fourth" in code else set()
+
+
+def build_frame_companion(legacy, code: bytes, root: Path) -> Path:
+    """Compile a private reader with exactly three additional SKS module paths."""
+    root.mkdir(parents=True, exist_ok=True)
+    orig = legacy.HERE.parents[1] / "src"
+    bootstrap = (orig / "Bootstrap.cpp").read_text("utf8")
+    reader = (orig / "SksSourceReader.hpp").read_text("utf8")
+    marker = '        L"ShapeKeySystem_Core/API.lua",'
+    extra = ''.join(f'\n        L"ShapeKeySystem_Core/{name}.lua",' for name in FRAME_MODULES)
+    (root / "SksSourceReader.hpp").write_text(legacy.once(reader, marker, marker + extra), "utf8")
+    (root / "Bootstrap.cpp").write_text(bootstrap, "utf8")
+    rows = [",".join(map(str, code[i:i+40])) for i in range(0, len(code), 40)]
+    (root / "Payload.hpp").write_text(
+        "static constexpr char kPayload[] = {\n" + ",\n".join(rows) + ",\n0};\n", "ascii")
+    compiler, sdk, library, env = legacy.build_sks.toolchain()
+    flags = ("SOURCE_READER", "CORE_PLAYBACK_READER", "MESH_GUARD_READER", "EYE_INPUT_READER",
+             "WATCH_FIELDS_READER", "WILDS_ADAPTER_READER", "SCULPT_TARGET_READER",
+             "MESH_STATE_READER", "RIG_PROFILE_READER", "OUTFIT_PROGRAM_READER", "MOTION_DISCOVERY",
+             "FACEHOLD_LAYOUT", "RIG_JOINT_READER", "BINDING_ABSENCE")
+    target = root / "WMPSKSCompatibility.dll"
+    args = [str(compiler), "/nologo", "/std:c++17", "/EHsc", "/W4", "/WX", "/O2", "/MT", "/utf-8", "/LD"]
+    args += ["/DWMP_SKS_" + f for f in flags]
+    args += [f"/I{sdk / 'include'}", f"/I{sdk / 'dependencies/lua/src'}", f"/I{orig}", "Bootstrap.cpp",
+             str(library), "bcrypt.lib", f"/Fe:{target}", "/link", "/INCREMENTAL:NO", "/Brepro"]
+    subprocess.run(args, cwd=root, env=env, check=True)
+    dll = target.read_bytes()
+    for name in FRAME_MODULES:
+        if ("ShapeKeySystem_Core/" + name + ".lua").encode("utf-16-le") not in dll:
+            raise ValueError("missing reader module " + name)
+    return target
+
+
+def replay_frames(legacy, previous, code, upstream, results):
+    from sks_motion_face_readers import source_replay
+    import tempfile
+    official = official_sources(upstream)
+    current = results["1.26.0"]["candidate"]
+    if not all(current[k]["state"] == "matched" for k in FRAME_FEATURES):
+        raise ValueError("one or more SKS frame optimizations failed to load")
+    with tempfile.TemporaryDirectory() as tmp:
+        old, new = Path(tmp) / "old", Path(tmp) / "new"
+        write_transformed(legacy, previous, upstream, old)
+        write_transformed(legacy, code, upstream, new)
+        for path in old.glob("*.lua"):
+            if path.name not in ("ShapeKeySystem_Core.API.lua", "ShapeKeySystem_Games.Wilds.Adapter.lua"):
+                if (new / path.name).read_bytes() != path.read_bytes():
+                    raise ValueError("unexpected frame patch change in " + path.name)
+        for name in FRAME_MODULES:
+            key = "ShapeKeySystem_Core/" + name + ".lua"
+            (old / key.replace("/", ".")).write_bytes(official[key])
+        check = subprocess.run(
+            ["lua", "-E", str(HERE / "TestFrameWork.lua"), str(old), str(new),
+             str(legacy.HERE.parents[1] / "src/SksOutfitProfiles.lua")], capture_output=True)
+        if check.returncode:
+            raise ValueError((check.stdout + check.stderr).decode("utf8", "replace"))
+        proof = {"functional": check.stdout.decode("ascii").splitlines(), "cases": []}
+        # Older adapters have fewer metrics and use the author's actor options.
+        # Compare each with its own control, including its own feature decisions.
+        core = ("API", "CondExpr", "Perf", "NativeSignals")
+        modules = ["ShapeKeySystem_Core." + name for name in core] + ["ShapeKeySystem_Games.Wilds.Adapter"]
+        for label, inputs in (("1.24.0", legacy.official_sources()), ("1.23.0", legacy.older_sources())):
+            before = legacy.decisions(previous, inputs, "previous frame policy")
+            after = legacy.decisions(code, inputs, "current frame policy")
+            if not all(after[k]["state"] == v["state"] for k, v in before.items()):
+                raise ValueError("preexisting mechanism mismatch on " + label)
+            if not all(after[k]["state"] == "matched" for k in FRAME_FEATURES):
+                raise ValueError("missing frame mechanism on sealed " + label)
+            for blob, directory in ((previous, old), (code, new)):
+                tail = f"local modules = {legacy.build_sks.lua(modules)}\n" + """
+for _,n in ipairs(modules) do
+    if n ~= "ShapeKeySystem_Core.API" and pkg.preload[n] then pkg.preload[n](n) end
+    local b = assert(raw[n] or input[n])
+    print("frame", n, (b:gsub(".",function(c)return string.format("%02x",c:byte()) end)))
+end
+"""
+                replay = source_replay(blob, inputs, {"name": label, "features": {}}, tail)
+                control = subprocess.run(["lua", "-E", "-"], input=replay.encode("ascii"), capture_output=True, check=True)
+                pending = set(modules)
+                for row in control.stdout.splitlines():
+                    if row.startswith(b"frame\t"):
+                        _, name, content = row.decode("ascii").split("\t")
+                        pending.remove(name)
+                        (directory / (name + ".lua")).write_bytes(bytes.fromhex(content))
+                if pending:
+                    raise ValueError("missing frame modules for " + label)
+            check = subprocess.run(check.args, capture_output=True)
+            if check.returncode:
+                raise ValueError((check.stdout + check.stderr).decode("utf8", "replace"))
+            proof[label] = check.stdout.decode("ascii").splitlines()
+    def case(name, sources, disabled=(), **options):
+        expected = {k: "original" if k in disabled else "matched" for k in FRAME_FEATURES}
+        expected["native_expression_policy"] = "matched"
+        tested = source_replay(code, sources, dict(name=name, features=expected, **options), "")
+        check = subprocess.run(["lua", "-E", "-"], input=tested.encode("ascii"), capture_output=True)
+        if check.returncode:
+            raise ValueError(name + " " + check.stderr.decode("utf8", "replace"))
+        proof["cases"].append(name)
+    case("different game", official, game="other")
+    for name, feature in zip(FRAME_MODULES, FRAME_FEATURES[3:]):
+        module = "ShapeKeySystem_Core." + name
+        key = "ShapeKeySystem_Core/" + name + ".lua"
+        case("first " + name, official, first=module)
+        case("loaded " + name, official, [feature], loaded=module)
+        case("preloaded " + name, official, [feature], preloaded=module)
+        case("missing " + name, {k:b for k,b in official.items() if k != key}, [feature], absent=module)
+    for key, before, after, feature in (
+        ("ShapeKeySystem_Core/Perf.lua", b"* 0.95", b"* 0.975", "metric_sort_storage"),
+        ("ShapeKeySystem_Core/CondExpr.lua", b"local changed = false", b"local changed = false; publish(want_of)", "idle_condition_tables"),
+        ("ShapeKeySystem_Core/NativeSignals.lua", b"function N.tick(adapter, stable, context)",
+         b"function N.tick(adapter, stable, context, other)", "lazy_signal_context"),
+        ("ShapeKeySystem_Games/Wilds/Adapter.lua", b'call("get_IsSetUp")', b'call("custom_ready")', "wilds_primary_reads"),
+        ("ShapeKeySystem_Core/API.lua", b"local function lap(name)", b"local function lap(name, extra)", "tick_laps"),
+    ):
+        modified = legacy.once(official[key], before, after)
+        case("custom " + key, official | {key: modified}, [feature])
+    results["1.26.0"]["frame_replay"] = proof
+
+
+def build_pose_setter(legacy, destination: Path, *, fixed_channels=False) -> bytes:
+    """Build the production setter against the same REFramework SDK as the companion."""
+    destination.mkdir(parents=True, exist_ok=True)
+    compiler, sdk, library, env = legacy.build_sks.toolchain()
+    source = HERE / "pose" / "AnimatedPosePlugin.cpp"
+    dll = destination / "WMPSksSetter.dll"
+    args = [
+        str(compiler), "/nologo", "/std:c++20", "/EHsc", "/W4", "/WX", "/O2", "/MT",
+        "/utf-8", "/fp:precise", "/DNOMINMAX", "/DWIN32_LEAN_AND_MEAN", "/external:W0",
+        "/DWMP_SKS_POSE_BATCH", "/DWMP_SKS_RAW_POSITIONS", "/DWMP_SKS_EYE_ROTATION",
+        "/DNDEBUG", "/LD",
+    ]
+    for root in ("include", "shared", "dependencies/glm", "dependencies/lua/src"):
+        args.append(f"/external:I{sdk / root}")
+    if fixed_channels:
+        args.append("/DWMP_SKS_FIXED_CHANNELS")
+    args += [str(source), str(library), f"/Fo:{destination / 'Setter.obj'}", f"/Fe:{dll}",
+             "/link", "/INCREMENTAL:NO", "/Brepro"]
+    subprocess.run(args, cwd=destination, env=env, check=True)
+    return dll.read_bytes()
+
+
 def package(legacy, code, members, results, out, readme, version=VERSION):
-    # Same native readers as the 1.1.0 companion. Only its authored Lua payload changes.
-    dll = legacy.build_sks.build_native(
-        "SKS", code, output_dir=out / "native",
-        sks_source_reader=True, sks_core_playback_reader=True,
-        sks_mesh_guard_reader=True, sks_eye_input_reader=True, sks_watch_fields_reader=True,
-        sks_wilds_adapter_reader=True, sks_sculpt_target_reader=True, sks_mesh_state_reader=True,
-        sks_rig_profile_reader=True, sks_outfit_program_reader=True, sks_motion_discovery=True,
-        sks_facehold_layout=True, sks_rig_joint_reader=True, sks_binding_absence=True,
-    ).read_bytes()
+    # Keep control archives byte-for-byte reproducible, including their original setter DLL.
+    if version in (TEST13_VERSION, TEST14_VERSION):
+        dll = build_frame_companion(legacy, code, out / "native").read_bytes()
+    else:
+        dll = legacy.build_sks.build_native(
+            "SKS", code, output_dir=out / "native",
+            sks_source_reader=True, sks_core_playback_reader=True,
+            sks_mesh_guard_reader=True, sks_eye_input_reader=True, sks_watch_fields_reader=True,
+            sks_wilds_adapter_reader=True, sks_sculpt_target_reader=True, sks_mesh_state_reader=True,
+            sks_rig_profile_reader=True, sks_outfit_program_reader=True, sks_motion_discovery=True,
+            sks_facehold_layout=True, sks_rig_joint_reader=True, sks_binding_absence=True,
+        ).read_bytes()
     if code not in dll:
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
+    if version in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION):
+        members[SETTER] = build_pose_setter(legacy, out / "native", fixed_channels=version == TEST14_VERSION)
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -732,42 +1032,62 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
-        if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
 
 ### {TEST7_VERSION}""")
-        if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 其他猎人离场时，若同一角色的脸部关节已全部失效且原装备网格也已失效，跳过该次表情读取，沿用原有清理和重新登记流程。
 
 ### {TEST8_VERSION}""")
-        if version in (VERSION, TEST10_VERSION):
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在单次扫描内复用同一部件的游戏对象，减少接口查询。仍会检查新加入、退场和更换装备的角色。
 
 ### {TEST9_VERSION}""")
-        if version == VERSION:
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 联机猎人的捏脸网格失效时，确认归属后只清理该猎人的登记，保留原有快速重查和预热。
 
 ### {TEST10_VERSION}""")
+        if version in (TEST14_VERSION, TEST13_VERSION, TEST12_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+合并联机猎人同一网格同一批次的表情通道检查。实际写入仍核对当前角色和权限。NPC、自定义写入和独立调用沿用原流程。扫描角色时复用本次读取的父节点。
+
+- 表情姿态按实际关节数分配。每组只在登记时整理一次关节表，每帧仍读取当前动作。源脸与目标部件各自管理，换脸或离场时释放。
+
+### {VERSION}""")
+        if version in (TEST13_VERSION, TEST14_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 复用表情配置模块，减少每帧计时、状态检查和按需录制的临时分配。保留原有统计和表情更新频率。
+
+### {TEST12_VERSION}""")
+        if version == TEST14_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 减少表情骨骼的位置、旋转与缩放逐项检查的开销，保留原有读写顺序和异常处理。
+
+### {TEST13_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -778,6 +1098,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         "archive": archive.name,
         "sha256": digest(raw),
         "companion_sha256": digest(dll),
+        "setter_sha256": digest(members[SETTER]),
         "baseline_sha256": BASE_SHA256,
         "official_1_26_sha256": UPSTREAM_SHA256,
         "runtime": sorted(RUNTIME),
@@ -798,6 +1119,9 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test14", action="store_true", help="use fixed-size FaceHold channels with the test13 Lua payload")
+    controls.add_argument("--test13", action="store_true", help="reduce recurring allocations in the SKS tick")
+    controls.add_argument("--test12", action="store_true", help="test player queues, scan reuse and per-joint pose storage")
     controls.add_argument("--test10", action="store_true", help="rebuild the unmodified 1.1.1-test10 control")
     controls.add_argument("--test9", action="store_true", help="rebuild the unmodified 1.1.1-test9 control")
     controls.add_argument("--test8", action="store_true", help="rebuild the unmodified 1.1.1-test8 control")
@@ -818,38 +1142,51 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
+    frame_work = args.test13 or args.test14
     version = (TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6
-               else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else TEST9_VERSION if args.test9 else TEST10_VERSION if args.test10 else VERSION)
-    previous = test4_candidate(legacy, baseline, control=version not in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION))
+               else TEST7_VERSION if args.test7 else TEST8_VERSION if args.test8 else TEST9_VERSION if args.test9 else TEST10_VERSION if args.test10 else TEST12_VERSION if args.test12 or frame_work else VERSION)
+    previous = test4_candidate(legacy, baseline, control=version not in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION))
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
         code = ordered_walk(legacy, code)
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         control = code
         code = expired_sources(legacy, control)
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
         subprocess.run(["lua", "-E", str(HERE / "TestStage.lua"),
                         str(HERE / "SksActorRetirement.lua")], check=True, stdout=subprocess.DEVNULL)
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
         test8 = code
         code = early_expiry(legacy, test8)
-    if version in (VERSION, TEST10_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION):
         code = typed_signature(legacy, code)
-    if version == VERSION:
+    if version in (TEST12_VERSION, VERSION):
         control10 = code
         code = sculpt_retirement(legacy, control10)
+    if version == TEST12_VERSION:
+        control11 = code
+        code = reuse_reference(legacy, player_weights(legacy, control11))
+    if frame_work:
+        control12 = code
+        code = frame_improvements(legacy, code)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
-            legacy, control, code, upstream, results, include_early=version in (VERSION, TEST10_VERSION, TEST9_VERSION))
+            legacy, control, code, upstream, results, include_early=version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION))
     if not args.test4:
         results["1.26.0"]["deferred_pose"] = replay_deferred_pose(
             legacy, previous, code, upstream, results,
-            include_expiry=version in (VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION), include_early=version in (VERSION, TEST10_VERSION, TEST9_VERSION))
-    if version in (VERSION, TEST10_VERSION, TEST9_VERSION):
+            num_buffers=3 if version == TEST12_VERSION else 4,
+            include_expiry=version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION), include_early=version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION))
+    if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
         results["1.26.0"]["early_expiry"] = replay_early_expiry(legacy, test8, code, upstream, results)
-    if version == VERSION:
+    if version in (TEST12_VERSION, VERSION):
         replay_sculpt(legacy, control10, code, upstream, results)
+    if version == TEST12_VERSION:
+        replay_player_weights(legacy, control11, control12 if frame_work else code, upstream, results)
+    if frame_work:
+        replay_frames(legacy, control12, code, upstream, results)
+        version = TEST14_VERSION if args.test14 else TEST13_VERSION
     if args.match:
         report = results
     else:

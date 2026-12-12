@@ -15,7 +15,8 @@ local function extract(s,header)
 end
 local code=extract(source,"function S.__wmp_save_warm(")..extract(source,"function S.forget_meshes(")..extract(source,"local function tick_active(")..extract(source,"function S.tick(")..
     extract(api,"local function request_rescan(")..extract(api,"local function __wmp_sculpt_owner(")..
-    "return function()\n"..region(api,"if cfg.enabled and #Sculpt.K.targets > 0 then",'lap("sculpt")').."end"
+    "return function()\n"..region(api,"if cfg.enabled and #Sculpt.K.targets > 0 then",api:find("local function __wmp_lap(",1,true)
+        and 'section = __wmp_lap(section,' or 'lap("sculpt")').."end"
 local retired=assert(loadfile(arg[2]))()
 local function noop()end
 local function new(id)

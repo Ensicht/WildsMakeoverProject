@@ -1,7 +1,7 @@
 -- Run with lua -E TestSignatureWalk.lua test5.Adapter.lua candidate.Adapter.lua
 -- Offline only. Both inputs are complete preloaded Wilds adapters, not fragments.
 -- No SDK or game files are loaded. Timings include the Lua SDK stand-ins.
-assert(#arg == 2, "expected paths to test5 and candidate preloaded Wilds Adapter.lua")
+assert(#arg == 2 or (#arg == 3 and arg[3] == "--workspace"), "expected paths to test5 and candidate preloaded Wilds Adapter.lua")
 local function adapter(path)
     local modules = {
         ["ShapeKeySystem_Games.FaceMirror"] = {new=function(def) return def end},
@@ -398,6 +398,89 @@ local function measure(w,roots,rounds)
     local bytes=math.floor((collectgarbage("count")-heap)*1024+.5)
     collectgarbage("restart")
     return {bytes=bytes,ms=math.floor(elapsed*1000000+.5)/1000,checksum=checksum}
+end
+
+if arg[3] == "--workspace" then
+    -- Same forced full-check cadence. Include the first root that exceeds the native cache.
+    compare("npc_owner_change_nested", function(w)
+        local root,other=w.npc(456),w.npc(123)
+        local function arm(target,op)
+            target.when=op
+            target.nested=function()
+                w.scan(other,"nested")
+                root.first.addr=root.first.addr+5
+                assert(w.A.face_root(root.first)==root)
+                root.nodes[4].first=w.npc(332)
+            end
+            root.addr=root.addr+1
+            w.scan(root,"replacement")
+            assert(not target.nested)
+            w.scan(root,"recovered")
+        end
+        arm(root.first,"address")
+        arm(root.nodes[2],"getComponent(System.Type)")
+        arm(root.first.mesh,"get_BlendShapeChannelNum")
+        root.first.mesh.fault="getMesh"
+        root.addr=root.addr+1
+        w.scan(root,"retired",true)
+        w.scan(root,"rebound")
+    end)
+    compare("npc_inplace_mesh_address", function(w)
+        local r=w.npc(324)
+        local original=w.scan(r,"base")
+        r.first.mesh=w.mesh(r.first.mesh.addr,22,"other")
+        for i=1,6 do assert(original==w.scan(r,"reuse")) end
+        local next_sig=w.scan(r,"due")
+        assert(original~=next_sig and next_sig:find("other",1,true))
+        r.first.mesh.n=0
+        for i=1,6 do assert(next_sig==w.scan(r,"still cached")) end
+        assert(next_sig~=w.scan(r,"again"))
+        r.first.addr=r.first.addr+77
+        assert(w.A.face_root(r.first)==r)
+        w.scan(r,"replaced")
+    end)
+    compare("owner_eviction_reentry",function(w)
+        local roots={}
+        for i=1,20 do roots[i]=w.npc(20*i) end
+        local r=roots[1]
+        for i=1,7 do w.scan(r,"prime") end
+        local t=r.nodes[2]
+        t.when="getComponent(System.Type)"
+        t.nested=function()
+            for i=2,#roots do w.scan(roots[i],"reenter") end
+            w.scan(r,"new independent entry")
+        end
+        w.scan(r,"eviction during reentry")
+        assert(not t.nested)
+        for j=1,2 do for i=1,#roots do w.scan(roots[i],"verify") end end
+    end)
+
+    compare("late_channels_after_wrap",function(w)
+        local roots=w.crowd(17)
+        local first=roots[1].nodes[3]
+        local old=w.scan(roots[1],"empty channel")
+        assert(old:find("ch03_027_3012#0",1,true))
+        for i=2,17 do w.scan(roots[i],"new root") end
+        first.mesh.n=48
+        local fresh=w.scan(roots[1],"same address, channel now ready")
+        assert(fresh~=old and not fresh:find("ch03_027_3012#0",1,true))
+        first.mesh.n=0
+        for i=1,6 do assert(w.scan(roots[1],"reuse after refill")==fresh) end
+        assert(w.scan(roots[1],"full again")==old)
+    end)
+    for _,size in ipairs({14,16,17,85}) do
+        local a,b=world(arg[1],false),world(arg[2],false)
+        local left,right=a.crowd(size),b.crowd(size)
+        measure(a,left,5);measure(b,right,5)
+        local x,y=measure(a,left,21),measure(b,right,21)
+        assert(x.checksum==y.checksum)
+        for k,v in pairs(a.counts) do assert(b.counts[k] == v,k) end
+        assert(y.bytes < x.bytes, "storage did not reduce the heap")
+        local checks = a.counts.component
+        assert(checks == (size<=16 and 3 or 21)*size*5)
+        print(("STORAGE roots=%d rounds=21 queries=%d bytes=%d->%d"):format(size,checks,x.bytes,y.bytes))
+    end
+    return
 end
 
 local function median(samples)

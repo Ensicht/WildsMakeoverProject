@@ -37,3 +37,4 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 
 #include "JointWrite.hpp"
 #include "JointRotation.hpp"
+#include "SeatedSample.hpp"

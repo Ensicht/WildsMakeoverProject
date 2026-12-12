@@ -214,6 +214,15 @@ function Policy:allow_native_sks_admission(subject)
     return self:_allow(subject, true, false, true)
 end
 
+-- 仅供 SKS 同一次原生批写判断。沿用本次准入查过的角色，不再次分类或持有实例。
+local standard_admission, standard_allow = Policy.allow_native_sks_admission, Policy._allow
+function Policy:cached_sks_player(subject)
+    if not self.enabled or self.context_mode ~= "gameplay" or self._allow ~= standard_allow
+        or self.allow_native_sks_admission ~= standard_admission then return false end
+    local record = subject.face and self.records[subject.face]
+    return record ~= nil and record.kind == "player"
+end
+
 -- nil leaves the rig to SKS (player, unknown owner, previews and cutscenes).
 -- A soft pause keeps existing expression weights. Stop also suppresses the
 -- first automatic frame and is independent of the distance/view settings.

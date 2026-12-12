@@ -1,9 +1,9 @@
 -- Only mock the native values and synchronous SDK calls. Use both exact
 -- transformed helper bodies, public pose, binding closure and B.evaluate.
-local function fixture(mods, enabled)
+local function fixture(mods, enabled, expected_blocks)
     local env = setmetatable({}, {__index=_G})
     env._G,env.pre_fixture = env,{}
-    local counts = {vectors=0,quats=0,at=0,apply=0,capture=0,read=0}
+    local counts = {vectors=0,quats=0,at=0,apply=0,capture=0,read=0,alloc=0}
     local vc,qc={},{}
     local function vector(x,y,z)
         counts.vectors=counts.vectors+1
@@ -16,10 +16,11 @@ local function fixture(mods, enabled)
     local tick=0
     local native = {
         validate=function() return true end,
-        from_bytes=function(data) return {bytes=data} end,
+        from_bytes=function(data) counts.alloc=counts.alloc+1; return {bytes=data} end,
         equal=function() return true end,
         capture=function(joints,scratch)
             counts.capture=counts.capture+1
+            if not scratch then counts.alloc=counts.alloc+1 end
             local data=scratch or {}
             data.step=tick
             return data
@@ -31,6 +32,24 @@ local function fixture(mods, enabled)
             return v,i*v,-v, 3*v,2*v,-v,0.875, 1,1+v,1-v
         end,
     }
+    local packed = 0
+    if expected_blocks == 3 and enabled then
+        function native.pack_joints(pointers, list)
+            assert(#pointers == #list)
+            for i, item in ipairs(list) do assert(pointers[i] == item.joint:get_address()) end
+            packed = packed + 1
+            return {owner = list, values = pointers}
+        end
+        local capture, apply = native.capture, native.apply
+        function native.capture(list, buffer)
+            assert(list.owner and #list.owner == #list.values)
+            return capture(list.values, buffer)
+        end
+        function native.apply(list, ...)
+            assert(list.owner and #list.owner == #list.values)
+            return apply(list.values, ...)
+        end
+    end
     env.sks_void_setter={bind_animated_pose_batch=function() return native end}
     env.sdk={to_ptr=function(p) return p end}
     env.Vector3f,env.Quaternion={new=vector},{new=quat}
@@ -106,6 +125,9 @@ local function fixture(mods, enabled)
         return total
     end
     for i=1,12 do advance() end
+    assert(packed == (native.pack_joints and #actors or 0), "unexpected joint list processing")
+    local blocks = expected_blocks or 4
+    assert(counts.alloc == blocks * #actors, "unexpected number of pose buffers")
     local a=actors[1]
     local p,q,s=hold.pose(1,"j1")
     assert(getmetatable(p)==vc and getmetatable(q)==qc and getmetatable(s)==vc)
@@ -167,10 +189,12 @@ local function fixture(mods, enabled)
         local bytes=math.floor((collectgarbage("count")-initial)*1024)
         collectgarbage("restart")
         assert(counts.read==n*12 and counts.at==n*60 and counts.apply==n*36 and counts.capture==n*12)
+        assert(counts.alloc==0, "stable hold allocated new pose buffers")
+        assert(packed == (native.pack_joints and #actors+1 or 0), "repeated joint list packing")
         return bytes,counts.vectors+counts.quats,total,math.floor(1000*elapsed+0.5)
     end
 end
-local base,scalar,stock=fixture(previous,true),fixture(raw,true),fixture(raw,false)
+local base,scalar,stock=fixture(previous,true),fixture(raw,true,num_buffers),fixture(raw,false,num_buffers)
 local oc,onc,ov=stock(60)
 local bc,bnc,bv=base(60)
 local ac,anc,av=scalar(60)

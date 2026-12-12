@@ -52,16 +52,31 @@ local function reader(sdk, tr, batch)
         holders[id] = pin
         return id
     end
+    local hand_plan
     local function check(joints,spec,out,owner)
+        for i,token in ipairs(joints) do
+            if holders[token]().Name == "L_Hand" and spec:sub(i,i) == "P" then
+                hand_plan = joints
+                batch.hand_spec = spec
+                if batch.deny_hands then return false end
+                break
+            end
+        end
         batch.bound = holders[owner]() == tr and #joints == #spec and #out == #spec
         return batch.bound and not batch.deny
     end
     local fields = {P="Position",R="Rotation",p="LocalPosition",r="LocalRotation"}
     local function sample(joints,spec,out)
         batch.calls = batch.calls + 1
-        if batch.fail then
+        local fail = batch.fail
+        if joints == hand_plan then
+            batch.hand_calls = batch.hand_calls + 1
+            if batch.on_hands then batch.on_hands() end
+            fail = batch.fail_hands or fail
+        end
+        if fail then
             for _,v in ipairs(out) do v.x = 1e6 end
-            if batch.fail == "throw" then error("partial read") end
+            if fail == "throw" then error("partial read") end
             return false
         end
         for i,ptr in ipairs(joints) do
@@ -74,6 +89,7 @@ local function reader(sdk, tr, batch)
         return true
     end
     batch.calls,batch.items,batch.direct = 0,0,0
+    batch.hand_calls,batch.left,batch.right = 0,0,0
     return sample,check,holders
 end
 
@@ -111,7 +127,7 @@ local function rotation_writer(control, holders, tr, setter)
     control.calls = 0
     local rotation = setter(nil,"set_LocalRotation(via.Quaternion)")
     return function(tokens, owner)
-        assert(holders[owner]() == tr and #tokens == 7)
+        assert(holders[owner]() == tr and #tokens == (control.count or 7))
         return function(joints, values)
             assert(tokens == joints and #values == #joints)
             control.calls = control.calls + 1
@@ -126,7 +142,33 @@ local function rotation_writer(control, holders, tr, setter)
     end
 end
 
-local function actor(mode, thigh, observe, batch)
+-- 完整的 41 条上身轨道。左肩多一个不在时间线里的中间关节。
+local function full_body(tr)
+    local function link(name,parent)
+        local x = #name*.007
+        local j = joint(name,parent,vec(x,.47+x,.2))
+        j.BaseLocalRotation = quat(math.cos(x),math.sin(x),0,0)
+        tr[name] = j
+        return j
+    end
+    local spine = tr.Hip
+    for _,name in ipairs({"Spine_0","Spine_1","Spine_2","Neck_0","Neck_1","Head"}) do
+        spine = link(name,spine)
+    end
+    for _,side in ipairs({"L_","R_"}) do
+        local shoulder = link(side.."Shoulder",tr.Spine_2)
+        tr[side.."UpperArm"].Parent = side=="L_" and link("Spacer",shoulder) or shoulder
+        local palm = link(side.."Palm",tr[side.."Hand"])
+        for _,finger in ipairs({"Thumb","IndexF","MiddleF","RingF"}) do
+            local parent = palm
+            for i=1,3 do parent = link(side..finger..i,parent) end
+        end
+    end
+    assert(#data.bones == 41)
+    for _,name in ipairs(data.bones) do assert(tr[name],name) end
+end
+
+local function actor(mode, thigh, observe, batch, setup)
     local state = {MotionBankID=10, current=true, writes={}}
     local tr = joint("Actor",nil,zero)
     local root = {Valid=true, Transform=tr}
@@ -155,10 +197,17 @@ local function actor(mode, thigh, observe, batch)
             tr[target] = joint(target,i==5 and tr[prefix.."SoleHeel"] or native,zero)
         end
     end
+    if setup then setup(tr) end
     local function read(j, method, key)
         if method=="getJointByName(System.String)" then return j[key] end
         if method=="getLayer(System.UInt32)" then return state end
-        if batch and j==tr.L_Knee and method=="get_Position" then batch.direct = batch.direct+1 end
+        if batch and method=="get_LocalPosition" and j==hip then batch.hip=(batch.hip or 0)+1 end
+        if batch and method=="get_Rotation" and j==hip.Parent then batch.parent=(batch.parent or 0)+1 end
+        if batch and method=="get_Position" then
+            if j==tr.L_Knee then batch.direct = batch.direct+1 end
+            if j==tr.L_Hand then batch.left = batch.left+1 end
+            if j==tr.R_Hand then batch.right = batch.right+1 end
+        end
         if state.callback and j==tr.L_Knee and method=="get_Position" then
             local run = state.callback
             state.callback = nil
@@ -339,6 +388,106 @@ do
     print("PASS joint batches, nested actors, partial failure, recovery and binding denial")
 end
 
+-- 同一批次必须使用本帧的髋位。拒绝、部分填充和抛错均须恢复原生读法。
+for _,mode in ipairs({"ankle","toe"}) do
+    local group = {}
+    local test = actor(mode,.29,false,group,full_body)
+    local control = actor(mode,.29,false,nil,full_body)
+    for n=1,20 do
+        local failed = n%5==1 or n%5==2
+        group.fail = n%5==1 and "reject" or n%5==2 and "throw" or nil
+        local h,p=group.hip or 0,group.parent or 0
+        for _,t in ipairs({test,control}) do
+            t.hip.Position = vec(.02*n,.68+n*.0031,.01*n)
+            t.hip.LocalPosition = vec(.01*n,.60+n*.002,.005*n)
+            t.hip.Rotation = quat(math.cos(n*.05),0,math.sin(n*.05),0)
+            t.hip.Parent.Rotation = quat(math.cos(n*.02),math.sin(n*.02),0,0)
+        end
+        assert(test.step("loop",n*.041)==control.step("loop",n*.041))
+        assert((group.hip or 0)-h==(failed and 1 or 0))
+        if not failed then assert((group.parent or 0)==p) end
+    end
+    -- 原生读数暂时缺失时不得沿用上一帧的结果。
+    group.fail = "reject"
+    local saved = test.hip.LocalPosition
+    test.hip.LocalPosition = nil
+    test.writes = {}
+    assert(test.tick()=="pending" and #test.writes==0)
+    test.hip.LocalPosition = saved
+    group.fail = nil
+    assert(test.step("loop",.94)==control.step("loop",.94))
+    assert(test.step("reset")==control.step("reset"))
+end
+print("PASS changing hip and parent rotations, both foot modes, failed batch recovery")
+
+-- 同帧双腕与逐项读取比较所有有序写入，包括转场和归还。只让腕链失败，其余批读保持可用。
+do
+    local batch = {writer={},rotation={count=41}}
+    local test = actor("ankle",.29,false,batch,full_body)
+    local expected = actor("ankle",.29,false,nil,full_body)
+    local writes = 0
+    local function check(phase, time, calls, left, right)
+        local c,l,r = batch.hand_calls,batch.left,batch.right
+        assert(test.step(phase,time)==expected.step(phase,time),phase)
+        assert(batch.hand_calls-c==calls and batch.left-l==left and batch.right-r==right,phase)
+        writes = writes + #test.writes
+    end
+    check("stand",nil,0,0,0)
+    check("enter",.9,0,0,0)
+    check("loop",0,0,0,0)
+    check("loop",.004,1,0,0)
+    local _,positions = batch.hand_spec:gsub("P","")
+    local _,rotations = batch.hand_spec:gsub("R","")
+    assert(positions==12 and rotations==10 and #batch.hand_spec==22)
+
+    local inner, control = actor("toe",.19,false,{}), actor("toe",.19)
+    local nested, other_writes
+    batch.on_hands = function()
+        batch.on_hands = nil
+        nested = test.tick()
+        other_writes = inner.step("loop",.4)
+    end
+    check("loop",.25,1,0,0)
+    assert(nested=="pending" and other_writes==control.step("loop",.4))
+    for i,fault in ipairs({"reject","throw"}) do
+        local p = vec(-.29,.72,.04*i)
+        test.tr.L_Hand.Position,expected.tr.L_Hand.Position = p,p
+        batch.fail_hands = fault
+        check("loop",.35,1,1,1)
+        batch.fail_hands = nil
+        check("loop",.45,1,0,0)
+    end
+    local target = sit.hand_target
+    for _,active in ipairs({"L","R","none"}) do
+        sit.hand_target = function(frame,side,make)
+            if side==active then return target(frame,side,make) end
+        end
+        check("loop",.6,0,active=="L" and 1 or 0,active=="R" and 1 or 0)
+    end
+    sit.hand_target = target
+    check("loop",.7,1,0,0)
+    check("exit",0,1,0,0)
+    check("exit",.6,0,0,0)
+    check("stand",nil,0,0,0)
+    check("loop",.45,1,0,0)
+    local calls = batch.calls
+    test.current = false
+    assert(test.tick()=="rebind" and batch.calls==calls)
+    test.current = true
+    check("reset",nil,0,0,0)
+
+    local denied = {deny_hands=true}
+    local plain = actor("toe",.19,false,denied)
+    assert(plain.step("loop",.4)==actor("toe",.19).step("loop",.4))
+    assert(denied.hand_spec and denied.hand_calls==0 and denied.left==1 and denied.right==1)
+    local function one_arm(tr) tr.L_Hand = nil end
+    local missing = {}
+    local right = actor("toe",.19,false,missing,one_arm)
+    assert(right.step("loop",.4)==actor("toe",.19,false,nil,one_arm).step("loop",.4))
+    assert(not missing.hand_spec and missing.left==0 and missing.right==1)
+    print(("PASS seated hands, 41 tracks, %d ordered writes, single arm and partial read recovery"):format(writes))
+end
+
 -- 同一绑定上，只有明确的预检拒绝允许回退。抬髋和身体写入位于 24 笔代理写入之前。
 do
     local control = {}
@@ -377,8 +526,8 @@ end
 
 -- 两边都要构造 SDK 输入，不能把替身本身的表分配算到求解器的复用比例中。
 if arg[1]=="--allocation" then
-    local function allocation(mode, phase, observe)
-        local test = actor(mode,.29,observe)
+    local function allocation(mode, phase, observe, batch, setup)
+        local test = actor(mode,.29,observe,batch,setup)
         test.step(phase,.42)
         test.writes = nil
         for i=1,4 do assert(test.tick()=="applied") end
@@ -394,6 +543,12 @@ if arg[1]=="--allocation" then
         sdk_bytes = nil
         return bytes, mock
     end
+    -- 替身 getter 直接返回已有表，只验批读没有增加逐帧分配，不推算实机节省。
+    local direct = allocation("ankle","loop",false,{deny_hands=true},full_body)
+    local batch = {}
+    local grouped = allocation("ankle","loop",false,batch,full_body)
+    print(("seated hands: direct %.0f, grouped %.0f B/tick"):format(direct,grouped))
+    assert(batch.hand_calls==69 and grouped<=direct,"hand batch allocation grew")
     for _,mode in ipairs({"ankle","toe"}) do
         for _,phase in ipairs({"stand","loop"}) do
             local separate,a = allocation(mode,phase,true)
