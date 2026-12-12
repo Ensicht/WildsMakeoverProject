@@ -20,6 +20,7 @@ TEST15_VERSION = "1.1.1-test15"
 TEST16_VERSION = "1.1.1-test16"
 TEST17_VERSION = "1.1.1-test17"
 TEST18_VERSION = "1.1.1-test18"
+TEST19_VERSION = "1.1.1-test19"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -797,6 +798,9 @@ local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances"
 if state.features.deferred_watched_pose and state.features.deferred_watched_pose.state == "matched" then
     modules[#modules+1] = "ShapeKeySystem_Core.BoneSignals"
 end
+if state.features.rig_refresh_scratch and state.features.rig_refresh_scratch.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.Profile"
+end
 if state.features.scene_channel_keys and state.features.scene_channel_keys.state=="matched" then
     modules[#modules+1]="ShapeKeySystem_Core.Names"
 end
@@ -883,7 +887,7 @@ def frame_features(code):
     features.update(name for name in SCULPT_SCANS if name.encode("ascii") in code)
     if b"buffered_signal_rules" in code:
         features.add("buffered_signal_rules")
-    for feature in ("sculpt_copy_rows", "scene_channel_keys"):
+    for feature in ("sculpt_copy_rows", "scene_channel_keys", "sculpt_scalar_inventory", "rig_refresh_scratch"):
         if feature.encode() in code:
             features.add(feature)
     return features
@@ -1037,7 +1041,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False) -> byt
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Keep control archives byte-for-byte reproducible, including their original setter DLL.
-    if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
+    if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
         dll = legacy.build_sks.build_native(
@@ -1051,8 +1055,8 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
     if code not in dll:
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
-    if version in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", fixed_channels=version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION))
+    if version in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
+        members[SETTER] = build_pose_setter(legacy, out / "native", fixed_channels=version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1073,43 +1077,43 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
 
 ### {TEST7_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 其他猎人离场时，若同一角色的脸部关节已全部失效且原装备网格也已失效，跳过该次表情读取，沿用原有清理和重新登记流程。
 
 ### {TEST8_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION, TEST10_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在单次扫描内复用同一部件的游戏对象，减少接口查询。仍会检查新加入、退场和更换装备的角色。
 
 ### {TEST9_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION, VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 联机猎人的捏脸网格失效时，确认归属后只清理该猎人的登记，保留原有快速重查和预热。
 
 ### {TEST10_VERSION}""")
-        if version in (TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION):
+        if version in (TEST19_VERSION, TEST18_VERSION, TEST17_VERSION, TEST16_VERSION, TEST15_VERSION, TEST14_VERSION, TEST13_VERSION, TEST12_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 合并联机猎人同一网格同一批次的表情通道检查。实际写入仍核对当前角色和权限。NPC、自定义写入和独立调用沿用原流程。扫描角色时复用本次读取的父节点。
@@ -1117,44 +1121,51 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 表情姿态按实际关节数分配。每组只在登记时整理一次关节表，每帧仍读取当前动作。源脸与目标部件各自管理，换脸或离场时释放。
 
 ### {VERSION}""")
-        if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
+        if version in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 复用表情配置模块，减少每帧计时、状态检查和按需录制的临时分配。保留原有统计和表情更新频率。
 
 ### {TEST12_VERSION}""")
-        if version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
+        if version in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 减少表情骨骼的位置、旋转与缩放逐项检查的开销，保留原有读写顺序和异常处理。
 
 ### {TEST13_VERSION}""")
-        if version in (TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
+        if version in (TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 扫描表情时复用同一次扫描刚读到的网格与通道数。部件尚未就绪时沿用原流程，下一次扫描仍重新读取。
 
 ### {TEST14_VERSION}""")
-        if version in (TEST16_VERSION, TEST17_VERSION, TEST18_VERSION):
+        if version in (TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 后台扫描时，捏脸界面中内容未变的普通条目可省去重复建表。打开界面、编辑或预览时仍重新生成条目。
 - 在 SKS 1.26 的同一次多部件扫描中，复用相同的形态键单通道索引和相同顺序的动态索引表，省去重复分配。
 
 ### {TEST15_VERSION}""")
-        if version in (TEST17_VERSION, TEST18_VERSION):
+        if version in (TEST17_VERSION, TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 表情标定时减少重复的数值计算。保留每个角色的实时采样，以及换装和离场检查。
 
 ### {TEST16_VERSION}""")
-        if version == TEST18_VERSION:
+        if version in (TEST18_VERSION, TEST19_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次捏脸重建中复用相邻部件完全相同的只读通道索引。进入可写状态前拆开，保留各部件的权重与写入历史。
 - 场景扫描时复用通道名称处理函数，继续按原时机读取全部部件。
 
 ### {TEST17_VERSION}""")
+        if version == TEST19_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 多人场景扫描时在同一次刷新内复用计算表情参数的临时表，每个角色仍单独计算。
+- 重建捏脸时，核对名称、索引和部件后再复用匹配的只读数据。各部件的权重、预设和写入历史保持独立。
+
+### {TEST18_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1186,6 +1197,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test19", action="store_true", help="reuse verified sculpt indices and per-refresh traversal state")
     controls.add_argument("--test18", action="store_true", help="share immutable copy rows and avoid scene closures")
     controls.add_argument("--test17", action="store_true", help="simplify buffered calibration calculations")
     controls.add_argument("--test16", action="store_true", help="reuse unchanged Sculpt rows and per-scan indices")
@@ -1213,7 +1225,8 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    signals = args.test17 or args.test18
+    inventory = args.test18 or args.test19
+    signals = args.test17 or inventory
     reuse_indices = args.test16 or signals
     walk_parts = args.test15 or reuse_indices
     frame_work = args.test13 or args.test14 or walk_parts
@@ -1254,10 +1267,15 @@ def main():
         if signals:
             code = add_feature(legacy, code, "SignalRules.lua")
             control17 = code
-            if args.test18:
+            if inventory:
                 code = add_feature(legacy, code, "CopyRows39.lua")
                 with_copies = code
                 code = add_feature(legacy, code, "SceneChannelKeys.lua")
+                control18 = code
+                if args.test19:
+                    code = add_feature(legacy, code, "Scalar40.lua")
+                    scalar = code
+                    code = add_feature(legacy, code, "RigRefreshStrict.lua")
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1307,12 +1325,12 @@ def main():
                     if after[capability]["state"] != ("matched" if label == "1.26.0" else "original"):
                         raise ValueError("unexpected decision for reference calibration source " + label)
                 version = TEST17_VERSION
-                if args.test18:
+                if inventory:
                     from replay_copy_rows import replay_copies
                     from replay_parts import run as replay_scope
                     official = official_sources(upstream)
                     results["1.26.0"]["copy_rows"] = replay_copies(legacy, control17, with_copies, official)
-                    results["1.26.0"]["channel_scope"] = replay_scope(legacy, with_copies, code, official)
+                    results["1.26.0"]["channel_scope"] = replay_scope(legacy, with_copies, control18, official)
                     variants = [("1.26", official, True), ("1.24", legacy.official_sources(), False),
                                 ("1.23", legacy.older_sources(), False)]
                     for mod, old, new in (("Names", b"if last ~= first", b"if last and last ~= first"),
@@ -1323,12 +1341,18 @@ def main():
                         variants.append((mod, official | {path: official[path].replace(old, new)}, False))
                     for label, inputs, active in variants:
                         before = legacy.decisions(with_copies, inputs, "copy " + label)
-                        after = legacy.decisions(code, inputs, "combined " + label)
+                        after = legacy.decisions(control18, inputs, "combined " + label)
                         if (after.pop("scene_channel_keys")["state"] != ("matched" if active else "original")
                                 or set(before) != set(after)
                                 or any(after[k]["state"] != x["state"] for k, x in before.items())):
                             raise ValueError("unexpected scene decision " + label)
                     version = TEST18_VERSION
+                    if args.test19:
+                        from replay_scalars import replay_scalars
+                        from replay_rigs import replay_rigs
+                        results["1.26.0"]["scalar_inventory"] = replay_scalars(legacy, control18, scalar, official)
+                        results["1.26.0"]["rig_refresh"] = replay_rigs(legacy, control18, code, official)
+                        version = TEST19_VERSION
     if args.match:
         report = results
     else:

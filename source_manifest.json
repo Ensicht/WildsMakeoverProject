@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "0f41b8327a87f9b28fbe8ce416b5fb154c10d068d249d5f8925fcd6689350247",
+      "sha256": "a99984aa51365b20860452bfcc63c76b9348dcd84daa0b9d8cbeb050ca2adc38",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "502944fcd9c74716a374b33c64861504bdab06f2054caa87e1068b7c36671bd8",
+      "sha256": "aec0e36b1f5a05078c52689e2848875427425cc9bfd480ae63979d9294c8bfb6",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "b1cd8aa8dde95fdbd275ef4f578f53f53c49cc8817b335e0043937c718c5b287",
+      "sha256": "f391a111862dcf2d818884490816d359af05b8e4498964582cf90ac4c3bfb631",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -743,7 +743,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "cf552b9f0db52ed1240ea0a7142b09e09dc2c7e72c162e4409fe8450ba60d5e2",
+      "sha256": "e70b8f689dceec297c4c36045c6088a33b21b71102134a183f942525cbafa1e8",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -952,5 +952,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.3-test24"
+  "version": "1.3.3-test25"
 }
