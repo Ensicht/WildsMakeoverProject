@@ -1,8 +1,55 @@
 -- Linked render-only leg pose; the caller owns admission and retirement.
+-- 每个绑定各有一套临时值。按实际姿态的最高用量增长，下一帧从头使用。
+-- 暂存仅供同一帧的解算与局部变换，不把这些表交给 SDK 或留到下一帧。
+local function frame_storage()
+    local values, transforms = {}, {}
+    local value_count, transform_count = 0, 0
+    local function value(x, y, z, w)
+        value_count = value_count + 1
+        local v = values[value_count]
+        if not v then
+            v = {x=x, y=y, z=z, w=w}
+            values[value_count] = v
+        else
+            v.x, v.y, v.z, v.w = x, y, z, w
+        end
+        return v
+    end
+    local function transform(p, q)
+        transform_count = transform_count + 1
+        local t = transforms[transform_count]
+        if not t then
+            t = {p=p, q=q}
+            transforms[transform_count] = t
+        else
+            t.p, t.q = p, q
+        end
+        return t
+    end
+    local function begin_frame()
+        value_count, transform_count = 0, 0
+    end
+    return value, transform, begin_frame
+end
+
+local function keep_point(dest, source)
+    dest.x, dest.y, dest.z = source.x, source.y, source.z
+    return dest
+end
+
+local function keep_rotation(dest, source)
+    dest.x, dest.y, dest.z, dest.w = source.x, source.y, source.z, source.w
+    return dest
+end
+
+-- 公开数学接口和带观察器的绑定向调用方交付独立结果。
+-- 普通绑定完成后仅替换本实例的临时值构造器，骨架和初始姿势不占用暂存。
+local function new_solver()
 local M = {}
 local identity = {x=0,y=0,z=0,w=1}
 
-local function vec(x, y, z) return {x = x, y = y, z = z} end
+local function vec(x, y, z, w) return {x=x, y=y, z=z, w=w} end
+local function transform(p, q) return {p=p, q=q} end
 local function add(a, b) return vec(a.x+b.x, a.y+b.y, a.z+b.z) end
 local function sub(a, b) return vec(a.x-b.x, a.y-b.y, a.z-b.z) end
 local function mul(a, s) return vec(a.x*s, a.y*s, a.z*s) end
@@ -13,18 +60,16 @@ local function unit(a)
     local n = length(a)
     if n > 1e-6 and n < math.huge then return mul(a, 1/n) end
 end
-local function quaternion(v, w) return {x = v.x, y = v.y, z = v.z, w = w} end
-local function inverse(q) return {x = -q.x, y = -q.y, z = -q.z, w = q.w} end
+local function quaternion(v, w) return vec(v.x, v.y, v.z, w) end
+local function inverse(q) return vec(-q.x, -q.y, -q.z, q.w) end
 -- 保留原向量表达式的运算顺序，只创建最终返回值。
 local function compose(a, b)
     local ax, ay, az, aw = a.x, a.y, a.z, a.w
     local bx, by, bz, bw = b.x, b.y, b.z, b.w
-    return {
-        x = (ax*bw + bx*aw) + (ay*bz - az*by),
-        y = (ay*bw + by*aw) + (az*bx - ax*bz),
-        z = (az*bw + bz*aw) + (ax*by - ay*bx),
-        w = aw*bw - (ax*bx + ay*by + az*bz),
-    }
+    return vec((ax*bw + bx*aw) + (ay*bz - az*by),
+        (ay*bw + by*aw) + (az*bx - ax*bz),
+        (az*bw + bz*aw) + (ax*by - ay*bx),
+        aw*bw - (ax*bx + ay*by + az*bz))
 end
 local function rotate(q, p)
     local qx, qy, qz, qw = q.x, q.y, q.z, q.w
@@ -187,8 +232,8 @@ function M.solve(rig, hip, toe_world, knee_guide, thigh, knee_basis, foot, scale
     local shin = add(knee, mul(rotate(q2, rig.bind[2].p), k))
     local instep = add(ankle, mul(rotate(q3, rig.bind[4].p), k))
     local q4 = compose(q3, rig.bind[4].q)
-    return {{p=hip,q=q1},{p=add(hip,knee),q=q2},{p=add(hip,shin),q=compose(q2,rig.bind[2].q)},
-        {p=add(hip,ankle),q=q3},{p=add(hip,instep),q=q4},{p=toe_world,q=compose(q4,rig.bind[5].q)}}
+    return {transform(hip,q1),transform(add(hip,knee),q2),transform(add(hip,shin),compose(q2,rig.bind[2].q)),
+        transform(add(hip,ankle),q3),transform(add(hip,instep),q4),transform(toe_world,compose(q4,rig.bind[5].q))}
 end
 
 local ground_up = vec(0,1,0)
@@ -237,11 +282,11 @@ end
 local function ankle_yaw(foot, rest, lateral)
     local q = compose(foot, inverse(rest))
     local norm = math.sqrt(q.y*q.y + q.w*q.w)
-    if norm > 1e-6 then return {x=0,y=q.y/norm,z=0,w=q.w/norm} end
+    if norm > 1e-6 then return vec(0,q.y/norm,0,q.w/norm) end
     local side = unit(reject(lateral, ground_up))
     if not side then return end
     local half = .5 * math.atan(-side.z, side.x)
-    return {x=0,y=math.sin(half),z=0,w=math.cos(half)}
+    return vec(0,math.sin(half),0,math.cos(half))
 end
 
 function M.solve_ankle(rig, hip, hoof, guide, thigh, knee, foot, scale, native, lateral, planted, seated)
@@ -348,11 +393,10 @@ local function ground_to_stance(rig, source, anchor, weight, scale, side_axis)
     local toe = blend_rotation(source[6].q,anchor[6].q,weight)
     local instep = add(ankle,mul(rotate(foot,rig.bind[4].p),scale))
     return {
-        {p=hip,q=orient_thigh}, {p=knee,q=orient_knee},
-        {p=add(knee,mul(rotate(orient_knee,rig.bind[2].p),scale)),
-            q=compose(orient_knee,rig.bind[2].q)},
-        {p=ankle,q=foot}, {p=instep,q=front},
-        {p=add(instep,mul(rotate(front,rig.bind[5].p),scale)),q=toe},
+        transform(hip,orient_thigh), transform(knee,orient_knee),
+        transform(add(knee,mul(rotate(orient_knee,rig.bind[2].p),scale)),compose(orient_knee,rig.bind[2].q)),
+        transform(ankle,foot), transform(instep,front),
+        transform(add(instep,mul(rotate(front,rig.bind[5].p),scale)),toe),
     }
 end
 
@@ -364,7 +408,7 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
     local ratio = (left.lengths[1]+left.lengths[2]+right.lengths[1]+right.lengths[2])
         / (lengths.L[1]+lengths.L[2]+lengths.R[1]+lengths.R[2])
     local socket = mul(add(left.sit.socket,right.sit.socket),.5)
-    local donor = mul(add(track.point(sample,1),track.point(sample,13)),.5)
+    local donor = mul(add(track.point(sample,1,vec),track.point(sample,13,vec)),.5)
     local center = add(actor.p,mul(rotate(heading,donor),ratio*scale))
     local hip = sub(center,mul(rotate(hip_q,socket),scale))
 
@@ -373,8 +417,8 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
     for i, side in ipairs(sides) do
         local rig, rest = side.rig, side.rig.sit
         local row, index = 1 + (i-1)*12, 1 + (i-1)*5
-        local a,b,c,d = track.point(sample,row), track.point(sample,row+3), track.point(sample,row+6),
-            track.point(sample,row+9)
+        local a,b,c,d = track.point(sample,row,vec), track.point(sample,row+3,vec), track.point(sample,row+6,vec),
+            track.point(sample,row+9,vec)
         local upper, lower = unit(sub(b,a)), unit(sub(c,b))
         if not upper or not lower then return end
         local thigh_dir, calf_dir = rotate(heading,upper), rotate(heading,lower)
@@ -382,7 +426,7 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
         local knee_position = add(thigh_position,mul(thigh_dir,rig.lengths[1]*scale))
         local ankle_position = add(knee_position,mul(calf_dir,rig.lengths[2]*scale))
         local function orientation(n, basis)
-            return compose(heading,compose(track.rotation(sample,n,blend_rotation),basis))
+            return compose(heading,compose(track.rotation(sample,n,blend_rotation,vec),basis))
         end
         local ankle = orientation(index+2,rig.rest_foot)
         local instep = orientation(index+3,rest.instep)
@@ -409,10 +453,10 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
         local knee = aim(orientation(index+1,rest.knee),rig.lower,sub(ankle_position,knee_position),side_axis)
         if not thigh or not knee then return end
         result[i] = {
-            {p=thigh_position,q=thigh}, {p=knee_position,q=knee},
-            {p=follow(knee_position,knee,2),q=compose(knee,rig.bind[2].q)},
-            {p=ankle_position,q=ankle}, {p=instep_position,q=instep},
-            {p=toes_position,q=toe},
+            transform(thigh_position,thigh), transform(knee_position,knee),
+            transform(follow(knee_position,knee,2),compose(knee,rig.bind[2].q)),
+            transform(ankle_position,ankle), transform(instep_position,instep),
+            transform(toes_position,toe),
         }
     end
     if standing then
@@ -481,7 +525,7 @@ local function align_seated_hands(arms, sample, track, heading, target_hip, legs
     if #arms == 0 or not track.hand_target then return end
     local locations = {}
     for _, arm in ipairs(arms) do
-        local offset, weight = track.hand_target(sample, arm.side)
+        local offset, weight = track.hand_target(sample, arm.side,vec)
         if offset and weight > 0 then
             local upper, forearm, hand = arm.upper, arm.forearm, arm.hand
             local a, b, c = upper.slot, forearm.slot, hand.slot
@@ -491,8 +535,8 @@ local function align_seated_hands(arms, sample, track, heading, target_hip, legs
             if shoulder and elbow and wrist then
                 local old_upper, old_forearm, old_hand = world[a], world[b], world[c]
                 local next_upper, next_forearm = M.seated_hand(
-                    {p = shoulder, q = old_upper}, {p = elbow, q = old_forearm},
-                    {p = wrist, q = old_hand}, legs[arm.leg][2].p, offset, heading, weight)
+                    transform(shoulder,old_upper), transform(elbow,old_forearm),
+                    transform(wrist,old_hand), legs[arm.leg][2].p, offset, heading, weight)
                 if next_upper and next_forearm then
                     local parent_upper = compose(old_upper, inverse(rotations[a]))
                     local parent_forearm = compose(old_forearm, inverse(rotations[b]))
@@ -522,7 +566,8 @@ local function sit_body(transform, call, names)
         if type(name)=="string" and name:lower()=="root" then return identity end
         local local_q = call(joint,"get_BaseLocalRotation")
         if not local_q then return identity end
-        local q = compose(base(call(joint,"get_Parent")),local_q)
+        -- 首次坐下才读取的基准旋转也必须独立于这一帧的临时值。
+        local q = keep_rotation({}, compose(base(call(joint,"get_Parent")),local_q))
         bases[key] = q
         return q
     end
@@ -532,7 +577,7 @@ local function sit_body(transform, call, names)
         local joint = call(transform,"getJointByName(System.String)",name)
         if joint then
             local parent = call(joint,"get_Parent")
-            local row = {joint=joint,parent=parent,base=base(joint),index=indices[name]}
+            local row = {joint=joint,parent=parent,base=base(joint),index=indices[name],last_rotation={}}
             local item = parent
             while item do
                 local ancestor = bound[item:get_address()]
@@ -556,7 +601,7 @@ local function body_targets(rows, sample, track, heading, call, weight)
         local current = call(row.joint,"get_LocalRotation")
         if not current then return end
         if not rotation_close(current,row.written) then row.original = current end
-        local target = compose(heading,compose(track.rotation(sample,row.index,blend_rotation),row.base))
+        local target = compose(heading,compose(track.rotation(sample,row.index,blend_rotation,vec),row.base))
         local parent = row.parent and call(row.parent,"get_Rotation") or heading
         local ancestor = row.ancestor
         if ancestor then
@@ -669,7 +714,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         return assert(get_rotation and get_rotation:call(j) or call(j, "get_Rotation"))
     end
     local function world(j)
-        return {p=assert(get_position and get_position:call(j) or call(j, "get_Position")), q=world_rotation(j)}
+        return transform(assert(get_position and get_position:call(j) or call(j, "get_Position")), world_rotation(j))
     end
     local function rest(j)
         return {p=assert(call(j, "get_BaseLocalPosition")), q=assert(call(j, "get_BaseLocalRotation"))}
@@ -688,6 +733,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local walking_hip_parent = use_ankle and hip_parent
     if not hip_parent then ground_sample = nil end
     local owned_lift, owned_input, owned_output
+    local last_lift, last_sit = {}, {original={}, output={}}
     local solve = use_ankle and M.solve_ankle or M.solve
     local pelvis
     if use_ankle or ground_sample then
@@ -764,7 +810,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local displacement = rotate(inverse(world_rotation(hip_parent)), vec(0,lift/scale,0))
         local output = add(current,displacement)
         set_position:call(hip,Vector3f.new(output.x,output.y,output.z))
-        owned_lift, owned_input, owned_output = lift,current,output
+        owned_lift, owned_input, owned_output = lift,current,keep_point(last_lift,output)
     end
     -- 每个实例复用自己的求解输入。驱动关节只采一次，写出前完成全部空间转换。
     local input = {{native={}}, {native={}}}
@@ -827,24 +873,25 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         end
     end
 
+    local local_poses = {{}, {}}
     local function play_sit(sample, scale)
         local current = local_position(hip)
         if not current then return "pending" end
         local original = still_raised(current) and owned_input or current
         if sit_hip and length(sub(current,sit_hip.output))<1e-5 then original=sit_hip.original end
-        local actor = {p=assert(call(root_transform,"get_Position")),q=assert(call(root_transform,"get_Rotation"))}
+        local actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
         local h = world(hip)
         local heading = ground_heading(actor)
         if not heading then return "pending" end
         if not body then body, arms = sit_body(root_transform,call,sample.bones) end
 
-        local weight = ground_track.standing_weight(sample)
+        local weight = ground_track.standing_weight(sample,vec)
         local standing, cached_drivers, hip_parent_rotation
         if weight > 0 then
             local parent = world(hip_parent)
             hip_parent_rotation = parent.q
             cached_drivers = {{}, {}}
-            local native_h = {p=add(parent.p,mul(rotate(parent.q,original),scale)),q=h.q}
+            local native_h = transform(add(parent.p,mul(rotate(parent.q,original),scale)),h.q)
             local hip_row = body[1]
             if hip_row and hip_row.name=="Hip" and hip_row.original
                 and rotation_close(call(hip,"get_LocalRotation"),hip_row.written) then
@@ -855,7 +902,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                 local source = world(joint)
                 cached_drivers[side == sides[1] and 1 or 2][index] = source
                 if not side.sit_under_hip[index] then return source end
-                return {p=add(native_h.p,rotate(delta,sub(source.p,h.p))),q=compose(delta,source.q)}
+                return transform(add(native_h.p,rotate(delta,sub(source.p,h.p))),compose(delta,source.q))
             end
             local pose, lift = walking_frame(native_h,scale,0,native_driver,walking_hip_parent)
             if pose then
@@ -871,10 +918,8 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         end
 
         local hip_turn = compose(hip_q,inverse(h.q))
-        local local_poses = {}
         for i,side in ipairs(sides) do
-            local output = {}
-            local_poses[i] = output
+            local output = local_poses[i]
             for n = 1,6 do
                 local dest = poses[i][n]
                 local parent = n == 5 and poses[i][4] or cached_drivers and cached_drivers[i][n]
@@ -885,18 +930,20 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
                     q = compose(hip_turn,q)
                 end
                 local inv = inverse(q)
-                output[n] = {p=mul(rotate(inv,sub(dest.p,p)),1/scale),q=compose(inv,dest.q)}
+                output[n] = transform(mul(rotate(inv,sub(dest.p,p)),1/scale),compose(inv,dest.q))
             end
         end
         local delta = mul(rotate(inverse(hip_parent_rotation or world_rotation(hip_parent)),sub(target_hip,h.p)),1/scale)
         local position = add(current,delta)
-        sit_hip = {original=vec(original.x,original.y,original.z),output=position}
+        keep_point(last_sit.original,original)
+        keep_point(last_sit.output,position)
+        sit_hip = last_sit
         owned_lift,owned_input,owned_output = nil,nil,nil
         set_position:call(hip,Vector3f.new(position.x,position.y,position.z))
         for i,row in ipairs(body) do
             local q = rotations[i]
             set_rotation:call(row.joint,Quaternion.new(q.w,q.x,q.y,q.z))
-            row.written = q
+            row.written = keep_rotation(row.last_rotation,q)
         end
         for i,side in ipairs(sides) do
             for n,proxy in ipairs(side.proxies) do
@@ -911,7 +958,9 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     end
 
 
-    local function tick()
+    local begin_frame
+    local function solve_frame()
+        if begin_frame then begin_frame() end
         if not owns_root() then return "retired" end
         if ownership and not ownership(false) then return "rebind" end
         local scale = call(root_transform, "get_Scale")
@@ -930,17 +979,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local world_poses,lift = walking_frame(h,scale.x,offset,world,current)
         if not world_poses then return "unreachable" end
         local correction, inverse_scale = lift-offset, 1/scale.x
-        local local_poses = {}
         for index, row in ipairs(input) do
             local result = world_poses[index]
-            local_poses[index] = {}
             for i = 1,6 do
                 local parent = i == 5 and result[4] or row[i]
                 local inv = inverse(parent.q)
                 local position = i == 5 and parent.p or shift_y(parent.p,correction)
                 local p = mul(rotate(inv, sub(result[i].p, position)), inverse_scale)
                 local q = compose(inv, result[i].q)
-                local_poses[index][i] = {p=Vector3f.new(p.x,p.y,p.z), q=Quaternion.new(q.w,q.x,q.y,q.z)}
+                local_poses[index][i] = transform(Vector3f.new(p.x,p.y,p.z),Quaternion.new(q.w,q.x,q.y,q.z))
             end
         end
         if current then write_lift(current,scale.x,lift) end
@@ -953,6 +1000,16 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         end
         if expose then expose(world_poses) end
         return "applied"
+    end
+    -- 同一绑定的回调重入不能重置外层的临时值。其他演员仍独立更新。
+    local solving = false
+    local function tick()
+        if solving then return "pending" end
+        solving = true
+        local ok, result = pcall(solve_frame)
+        solving = false
+        if not ok then error(result, 0) end
+        return result
     end
     local function reset()
         if not owns_root() or (ownership and not ownership(true)) then return end
@@ -969,7 +1026,16 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             end
         end
     end
+    if not expose then vec, transform, begin_frame = frame_storage() end
     return tick, reset
 end
 
 return M
+end
+
+local api = new_solver()
+function api.bind(...)
+    return new_solver().bind(...)
+end
+
+return api

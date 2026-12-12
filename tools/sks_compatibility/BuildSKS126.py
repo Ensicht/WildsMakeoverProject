@@ -12,7 +12,7 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test3"
+VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
@@ -153,6 +153,62 @@ end""",
     })
 
 
+def stable_allocations(legacy, source: str) -> str:
+    # Reuse the sealed private-batch matcher, guards and scratch helper. The newer
+    # Writer only requests a limit for strict adapters. The private non-strict
+    # path must not query extra SDK methods. Keep the older matcher and recovery
+    # chain intact for installations with their original contract.
+    start = "local function weight_buffers(get, plan)"
+    end = 'id = "weight_buffers", modules = {names.writer}, patch = weight_buffers,\n}'
+    if source.count(start) != 1 or source.count(end) != 1:
+        raise ValueError("ambiguous private Writer matcher")
+    writer = source[source.index(start):source.index(end) + len(end)]
+    writer = legacy.once(writer, 'id = "weight_buffers"', 'id = "native_weight_buffers"')
+    writer = legacy.once(writer, "limit = @api.limit(@mesh), context = @context",
+                         "limit = @api.adapter.strict_bounds and @api.limit(@mesh) or nil, context = @context")
+    writer = legacy.once(writer, "borrow(@mesh, @api.limit(@mesh), @native", "borrow(@mesh, nil, @native")
+    signature = (HERE / "SksSignatureAddressesPatch.lua").read_text(encoding="ascii")
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    return legacy.once(source, boundary, f"\ndo\n{writer}\nend\n{signature}" + boundary)
+
+
+def replay_stable_allocations(legacy, code, sources, version):
+    from sks_motion_face_readers import source_replay
+    from sks_weight_buffers import HELPER, REPLAY, WRITER
+
+    expected = {"native_weight_buffers": "matched", "weight_context_stamp": "matched",
+                "weight_commit_recovery": "original", "wilds_signature_addresses": "matched"}
+    fixture = (HERE / "TestStableAllocations.lua").read_text(encoding="ascii")
+    scenario = {"name": f"SKS {version} stable allocations", "features": expected}
+    tail = (f"local writer = {legacy.build_sks.lua(WRITER)}\n"
+            f"local helper = {legacy.build_sks.lua(HELPER)}\n" + REPLAY + "\n" + fixture)
+    script = source_replay(code, sources, scenario, tail)
+    run = subprocess.run(["lua", "-E", "-"], input=script.encode("ascii"), capture_output=True)
+    if run.returncode:
+        raise ValueError(run.stderr.decode("utf-8", errors="replace"))
+    return run.stdout.decode("ascii").splitlines()
+
+
+def replay_changed_contracts(legacy, code, sources):
+    writer = "ShapeKeySystem_Core/Writer.lua"
+    adapter = "ShapeKeySystem_Games/Wilds/Adapter.lua"
+    cases = (
+        (writer, b"batch.n, batch.idx[n], batch.val[n]", b"batch.n, batch.idx[n], batch.val[n+1]"),
+        (writer, b"W.flush(batch)\r\n    return writes", b"W.flush(batch)\r\n    W.kept = batch\r\n    return writes"),
+        (adapter, b"e.reuse < SIG_FULL_EVERY", b"e.reuse <= SIG_FULL_EVERY"),
+        (adapter, b"addrs[1] = owner.face", b"addrs[1] = owner.other_face"),
+    )
+    proof = {}
+    for module, old, new in cases:
+        mutated = sources | {module: legacy.once(sources[module], old, new)}
+        name = "native_weight_buffers" if module == writer else "wilds_signature_addresses"
+        decision = legacy.decisions(code, mutated, "changed contract")[name]
+        if decision["state"] != "original":
+            raise ValueError(f"changed SKS contract was optimized: {old}")
+        proof[old.decode("ascii").splitlines()[0]] = decision
+    return proof
+
+
 def candidate(legacy, baseline: bytes) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
@@ -186,6 +242,7 @@ def candidate(legacy, baseline: bytes) -> bytes:
     source = legacy.install_extra(source, retirement, {
         "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
     })
+    source = stable_allocations(legacy, source)
     code = source.encode("ascii")
     legacy.build_sks.check_syntax(code)
     return code
@@ -223,6 +280,7 @@ def replay(legacy, baseline, code, upstream, required):
                         if row["state"] != before.get(name, {}).get("state")},
             "candidate": after,
         }
+        results[version]["stable_allocations"] = replay_stable_allocations(legacy, code, sources, version)
         if version == "1.24.0":
             regressions = [
                 name for name, old in before.items()
@@ -244,6 +302,7 @@ def replay(legacy, baseline, code, upstream, required):
     if proof.returncode:
         raise ValueError(proof.stderr.decode("utf-8", errors="replace"))
     results["1.26.0"]["cleanup_replay"] = proof.stdout.decode("ascii").strip()
+    results["1.26.0"]["changed_contracts"] = replay_changed_contracts(legacy, code, versions["1.26.0"])
     new_states = results["1.26.0"]["candidate"]
     missing = [name for name in required if new_states.get(name, {}).get("state") != "matched"]
     if missing:
@@ -255,12 +314,13 @@ def write_transformed(legacy, code, upstream, destination):
     from sks_motion_face_readers import source_replay
 
     tail = """
-local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances", "ShapeKeySystem_Core.Scene", "ShapeKeySystem_Core.FaceHold"}
+local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances", "ShapeKeySystem_Core.Scene", "ShapeKeySystem_Core.FaceHold",
+    "ShapeKeySystem_Core.Writer", "ShapeKeySystem_Games.Wilds.Adapter"}
 for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
 end
-for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup", "SksSceneLifetime", "SksActorRetirement"}) do
+for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup", "SksSceneLifetime", "SksActorRetirement", "SksWeightBuffers"}) do
     local key = "WMPDependencyCompatibility." .. name
     delivered[key] = assert(raw[":WMPSKSCompatibility/" .. key], key)
 end
@@ -313,7 +373,16 @@ def package(legacy, code, members, results, out, readme):
         members["README.md"] = readme.read_bytes()
     else:
         text = members["README.md"].decode("utf-8")
-        members["README.md"] = text.replace("版本：1.1.0", "版本：" + VERSION, 1).encode("utf-8")
+        text = legacy.once(text, "版本：1.1.0", "版本：" + VERSION)
+        text = legacy.once(text, "支持 SKS 1.23 和 1.24", "适配 SKS 1.23、1.24 和 1.26")
+        text = legacy.once(text, "WMP 1.1.0 的两个版本均已内置同一补丁。", "")
+        text = legacy.once(text, "### 1.1.0", f"""### {VERSION}
+
+- 支持 SKS 1.26 的角色表情、场景清理和同场退场流程。
+- 复用形态键原生批写入的临时数组，减少检查角色部件时的字符串分配。保留原有检查频率和写入顺序。
+
+### 1.1.0""")
+        members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{VERSION}.zip"
     raw = legacy.build_sks.zip_members(members)
     if archive.exists() and archive.read_bytes() != raw:

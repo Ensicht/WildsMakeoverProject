@@ -1,0 +1,260 @@
+-- lua tests/npc_registration.lua [--measure [--stdin]]
+-- For a read-only comparison, pipe git show <revision>:src/runtime/Skeleton.lua
+-- into the same command with --measure --stdin. No live SDK or game files.
+local source = arg[2] == "--stdin" and io.read("a") or nil
+local function fixture(count, methods)
+    local run = {time = 0, wraps = 0, checks = 0, gui = 0, named = 0, typed = 0, faults = 0, child_reads = 0, actor = {}, args = {}}
+    local hooks, callbacks = {}, {}
+    local function none() end
+    local function definition(name)
+        return {get_full_name = function() return name end}
+    end
+    local function node(name)
+        local obj = {name = name}
+        local transform = {get_GameObject = obj}
+        obj.get_Name, obj.get_Transform = name, transform
+        function obj:call(key)
+            run.named = run.named + 1
+            if key == "get_Child" then run.child_reads = run.child_reads + 1 end
+            return self[key]
+        end
+        transform.call = obj.call
+        return obj, transform
+    end
+    local character_type = definition("app.NpcCharacter")
+    local function actor(i)
+        local id = ("NPC101_00_%03d"):format(i)
+        local root, parent = node(id)
+        local child, first = node("helper")
+        local chest, second = node("native_chest")
+        parent.get_Child, first.get_Next = first, second
+        local obj = {address = i, root = root, chest = chest}
+        function obj:get_address() return self.address end
+        function obj:get_reference_count() return 2 end
+        function obj:get_type_definition() return character_type end
+        function obj:get_field(key) if key == "_NpcID" then return id end end
+        function obj:call(key)
+            if key == "get_GameObject" then return self.root end
+            if key == "getParts" then return self.chest end
+        end
+        root["getComponent(System.Type)"] = obj
+        run.actor[i], run.args[i] = obj, {[2] = i}
+        return obj
+    end
+    for i = 1, count do actor(i) end
+    local gui = {get_field = function() return {call = function() return true end} end}
+    local manager = {call = function(_, key, id)
+        assert(key == "getGUI(app.GUIID.ID)" and id == 42)
+        run.gui = run.gui + 1
+        if run.open then return gui end
+    end}
+    local scene = {get_address = function() return 10 end}
+    local function lookup(name)
+        if name == "via.SceneManager" then return {} end
+        if name == "app.NpcCharacter" or name == "app.EnvironmentManager" or name == "app.PlayerManager" then
+            return {get_method = function(_, key) return key end}
+        end
+        if name == "app.GUIID.ID" then
+            return {get_field = function() return {get_data = function() return 42 end} end}
+        end
+        if not methods then return end
+        local types = {["via.GameObject"] = {get_Name = "System.String", get_Transform = "via.Transform"},
+            ["via.Transform"] = {get_GameObject = "via.GameObject", get_Child = "via.Transform", get_Next = "via.Transform"},
+            ["app.GUIManager"] = {["getGUI(app.GUIID.ID)"] = "app.GUIBase"}}
+        local service = types[name]
+        if not service then return end
+        return {get_method = function(_, key)
+            local result = service[key]
+            if not result then return end
+            local gui_method = name == "app.GUIManager"
+            return {
+                is_static = function() return methods == "incompatible" end,
+                get_num_params = function() return gui_method and 1 or 0 end,
+                get_param_types = function() return gui_method and {definition("app.GUIID.ID")} or {} end,
+                get_declaring_type = function() return definition(name) end,
+                get_return_type = function() return definition(result) end,
+                call = function(_, obj, id)
+                    run.typed = run.typed + 1
+                    if gui_method then return manager:call(key, id) end
+                    if key == "get_Child" then
+                        if methods == "fault" then run.faults = run.faults + 1; error("lost getter") end
+                        run.child_reads = run.child_reads + 1
+                    end
+                    return obj[key]
+                end,
+            }
+        end}
+    end
+    local env = setmetatable({
+        os = {clock = function() return run.time end, date = os.date},
+        package = {loadlib = none}, Vector3f = {new = function(x,y,z) return {x=x,y=y,z=z} end},
+        sdk = {
+            find_type_definition = lookup, typeof = function(name) return name end, get_native_singleton = function() return scene end,
+            call_native_func = function() return scene end,
+            get_managed_singleton = function(name) if name == "app.GUIManager" then return manager end end,
+            hook = function(key, callback, post) hooks[key] = post or callback end,
+            to_int64 = function(x) return x end,
+            to_managed_object = function(i) run.wraps = run.wraps + 1; return run.actor[i] end,
+            is_managed_object = function(obj) run.checks = run.checks + 1; return not obj.invalid end,
+        },
+        fs = {glob = function() return {} end, create_directory = none},
+        json = {load_file = function(path)
+            if path:find("Skeleton/Config.json", 1, true) then
+                return {inspect_interval = run.interval or 1, registered_entry_ttl = 3}
+            end
+        end, dump_file = none},
+        log = {info = none, warn = none, error = none},
+        re = {on_application_entry = function(name, callback) callbacks[name] = callback end}
+    }, {__index = _G})
+    env._G = env
+    env.loadfile = function(path, mode, target)
+        path = path:gsub("^reframework/autorun/WildsMakeoverProject/", "src/runtime/")
+        return loadfile(path, mode, target or env)
+    end
+    local backend = {initialize_skeleton = none, fix_bone = none, load_data = none, outfit_profile = none}
+    local path = "src/runtime/Skeleton.lua"
+    local loader = source and assert(load(source, "@" .. path, "t", env)) or assert(loadfile(path, "t", env))
+    loader(backend)
+    local update, args = assert(hooks.update), run.args
+    function run.observe()
+        for i = 1, count do update(args[i]) end
+    end
+    run.motion = assert(callbacks.UpdateMotion)
+    function run.tick(time, absent)
+        run.time = time
+        if not absent then run.observe() end
+        run.motion()
+    end
+    run.service, run.backend, run.replace = env.WMPSkeleton, backend, actor
+    run.scene, run.scene_end = hooks["evSceneLoadBefore()"], hooks["evSceneLoadEnd()"]
+    return run
+end
+
+-- Fractional times are exact multiples of 1/64 to test both sides of the
+-- original inspection (>= interval) and expiration (> TTL) boundaries.
+for _, mode in ipairs({false, true, "incompatible", "fault"}) do
+    local f = fixture(84, mode)
+    f.tick(0)
+    local entries = f.backend.npc_update_entries
+    local p = f.service.performance
+    assert(f.wraps == 84 and f.checks == 84 and p.fallback_scans == 84)
+    for i = 1, 63 do f.tick(i / 64) end
+    assert(f.wraps == 84 and f.checks == 84 and f.gui == 64)
+    for i = 1, 84 do
+        assert(entries[i].last_seen == 63 / 64 and entries[i].npc_id == f.actor[i].root.name)
+    end
+    assert(f.child_reads == 84 * 3, "incomplete ordinary subtree inspection")
+    if mode == "incompatible" or not mode then
+        assert(f.typed == 0)
+    elseif not source then
+        assert(f.typed > 64)
+        if mode == "fault" then assert(f.faults == 1) end
+    end
+    f.tick(1)
+    assert(f.checks == 168 and entries[84].last_inspect == 1)
+    local previous = entries[84]
+    f.open = true
+    f.tick(1.25)
+    f.tick(7)
+    f.open = false
+    f.tick(9)
+    assert(entries[84] == previous and previous.last_seen == 1.25 and f.checks == 168)
+    f.interval = 0.5
+    f.service.load_config()
+    f.tick(9.25)
+    assert(entries[84].last_inspect == 1.5 and f.checks == 252)
+    f.actor[84].invalid = true
+    f.tick(9.75, true)
+    assert(entries[84] == nil)
+    local next_owner = f.replace(84)
+    f.tick(10)
+    assert(entries[84] ~= previous and entries[84].character == next_owner)
+    f.tick(13, true)
+    assert(entries[84])
+    f.tick(13 + 1 / 64, true)
+    assert(next(entries) == nil)
+    f.tick(14)
+    local wraps = f.wraps
+    f.scene()
+    f.tick(15)
+    assert(f.wraps == wraps and next(entries) == nil and next(f.backend.npc_update_entries) == nil)
+    assert(p.scene_registration_suppressed == 84)
+    local returned = f.replace(84)
+    f.scene_end()
+    for step = 1, 8 do f.tick(15 + step / 64) end
+    assert(not f.service.is_scene_transition_active() and next(entries) == nil)
+    assert(f.backend.npc_update_entries[84].character == returned and f.wraps == wraps + 84)
+end
+print("PASS 84 NPC heartbeat owners, menu pause, changed interval, address reuse, TTL and scene quarantine")
+
+do
+    local f = fixture(2, true)
+    local first, second = f.actor[1], f.actor[2]
+    first.root.get_Name, second.root.get_Name = "unknown", "unknown"
+    first.get_field = function(_, key) if key == "_NpcId" then return "NPC222_01_057" end end
+    second.get_field = function() end
+    local call = second.call
+    second.call = function(self, key)
+        if key == "get_NPCId" then return "NPC221_01_056" end
+        return call(self, key)
+    end
+    f.tick(0)
+    local entries = f.backend.npc_update_entries
+    assert(entries[1].npc_id == "NPC222_01_057" and entries[2].npc_id == "NPC221_01_056")
+    local before, profile = entries[1], {FbxPath="same", Enable=true}
+    f.backend.outfit_profile_changed(first.root, first.chest, profile, profile)
+    f.tick(0.125)
+    assert(entries[1] == before and before.last_inspect == 0.125 and entries[2].last_inspect == 0)
+    f.backend.outfit_profile_changed(first.root, first.chest, profile, {FbxPath="changed", Enable=true})
+    assert(not entries[1])
+    f.tick(0.25)
+    assert(entries[1] ~= before and entries[1].last_inspect == 0.25 and f.wraps == 3)
+end
+print("PASS late ID aliases and same/change UBS profile wakeup before inspection is due")
+
+-- A nested update during expression teardown cannot publish the retiring
+-- pointer a second time, even before the replacement entry is installed.
+if not source then
+    local f = fixture(1)
+    f.tick(0)
+    local actor, entries = f.actor[1], f.backend.npc_update_entries
+    entries[1].expression_retirement = {callbacks = {f.observe}}
+    f.backend.outfit_profile_changed(actor.root, actor.chest, nil, nil)
+    assert(f.wraps == 2 and not entries[1])
+    f.tick(0.125)
+    assert(f.wraps == 3 and entries[1].last_inspect == 0.125)
+    print("PASS reentrant update during replacement retirement")
+end
+
+if arg[1] ~= "--measure" then return end
+local function measure(phase, callback, iterations)
+    collectgarbage("collect")
+    collectgarbage("stop")
+    local before = collectgarbage("count")
+    local t = os.clock()
+    for i = 1, iterations do callback(i) end
+    local dt, bytes = os.clock() - t, (collectgarbage("count") - before) * 1024
+    collectgarbage("restart")
+    print(("%s: %.3f us/frame, %.1f bytes/frame"):format(phase, dt * 1e6 / iterations, bytes / iterations))
+end
+local f = fixture(84, true)
+f.tick(0)
+f.tick(0.5)
+measure("84 cached NPC callbacks", f.observe, 20000)
+measure("84 idle UpdateMotion", f.motion, 20000)
+assert(f.wraps == 84 and f.checks == 84)
+-- Keep 11 changing chest names on the periodic fallback path and 73 stable
+-- cached misses. This is a synthetic workload, not an in-game timing claim.
+for i = 1, 11 do f.backend.npc_update_entries[i].wmp_owned_family = true end
+local names = {}
+for i = 1, 128 do names[i] = "native_chest_" .. i end
+measure("84 NPCs with inspection at 1 s", function(i)
+    if i % 64 == 32 then
+        local new_name = names[1 + i // 64]
+        for j = 1, 11 do f.actor[j].chest.get_Name = new_name end
+    end
+    f.tick(0.5 + i / 64)
+end, 8192)
+assert(f.checks == 84 * 129 and f.service.performance.fallback_scans == 84 + 11 * 128)
+print(("checks=%d fallback_scans=%d typed=%d named=%d"):format(
+    f.checks, f.service.performance.fallback_scans, f.typed, f.named))

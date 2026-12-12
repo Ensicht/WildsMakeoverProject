@@ -223,7 +223,27 @@ local function resolve_quest_menu_id()
     return quest_menu_id
 end
 
+-- 只保留方法元数据，实例仍从当前场景取。缺少同一重载时沿用按名调用。
+function API.registration_method(owner, name, result, parameter)
+    local ok, method = pcall(function()
+        local td = sdk.find_type_definition(owner)
+        local candidate = td and td:get_method(name)
+        if not candidate or candidate:is_static() or candidate:get_num_params() ~= (parameter and 1 or 0)
+            or candidate:get_declaring_type():get_full_name() ~= owner then return end
+        if parameter and candidate:get_param_types()[1]:get_full_name() ~= parameter then return end
+        if result and candidate:get_return_type():get_full_name() ~= result then return end
+        return candidate
+    end)
+    return ok and method or false
+end
+
 function API.find_quest_gui(manager, menu_id)
+    local method = API.quest_gui_method
+    if method == nil then
+        method = API.registration_method("app.GUIManager", "getGUI(app.GUIID.ID)", nil, "app.GUIID.ID")
+        API.quest_gui_method = method
+    end
+    if method then return method:call(manager, menu_id) end
     return manager:call("getGUI(app.GUIID.ID)", menu_id)
 end
 
@@ -246,6 +266,7 @@ local function read_quest_fullscreen_open()
 
     local gui_ok, gui = pcall(API.find_quest_gui, normal_runtime_gui_manager, menu_id)
     if not gui_ok then
+        API.quest_gui_method = false
         normal_runtime_gui_manager = nil
         return quest_menu_last_state
     end
@@ -504,6 +525,7 @@ end
 
 function API.retire_registered_entry(entry, restore_current)
     if not entry then return end
+    entry.registration_retiring = true
     local pointer = entry.update_pointer
     if pointer and API.npc_update_entries[pointer] == entry then API.npc_update_entries[pointer] = nil end
     entry.update_pointer = nil
@@ -1227,11 +1249,11 @@ local function get_transform(game_obj)
     return nil
 end
 
-local function get_game_object_name(game_obj)
+local function get_game_object_name(game_obj, read)
     if not game_obj then
         return ""
     end
-    local ok, name = safe_call(game_obj, "get_Name")
+    local ok, name = (read or safe_call)(game_obj, "get_Name")
     if ok and name then
         return tostring(name)
     end
@@ -1773,7 +1795,8 @@ end
 -- =============================================================================
 -- 有界子对象遍历；所有玩家含晚到的联机副本在自动匹配前排除。
 
-local function collect_child_game_objects(root_obj)
+local function collect_child_game_objects(root_obj, read)
+    read = read or safe_call
     local result, complete = {}, true
     local limit = tonumber(config.max_recursive_children) or 128
     local function visit(game_obj, depth)
@@ -1782,19 +1805,20 @@ local function collect_child_game_objects(root_obj)
             return
         end
         table.insert(result, game_obj)
-        local transform = get_transform(game_obj)
-        if not transform then
+        local ok, transform = read(game_obj, "get_Transform")
+        if not ok or not transform then ok, transform = safe_call(game_obj, "get_transform") end
+        if not ok or not transform then
             complete = false
             return
         end
-        local ok_child, child = safe_call(transform, "get_Child")
+        local ok_child, child = read(transform, "get_Child")
         if not ok_child then complete = false end
         while ok_child and child and #result < limit do
-            local ok_obj, child_obj = safe_call(child, "get_GameObject")
+            local ok_obj, child_obj = read(child, "get_GameObject")
             if ok_obj and child_obj then
                 visit(child_obj, depth + 1)
             else complete = false end
-            ok_child, child = safe_call(child, "get_Next")
+            ok_child, child = read(child, "get_Next")
             if not ok_child then complete = false end
         end
         if child then complete = false end
@@ -1869,32 +1893,33 @@ local function npc_id_from_serializable(value)
     if ok and type(fixed) == "number" then return build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed] end
     return type(value) == "string" and value:match("^NPC%d%d%d_%d%d_%d%d%d$") or nil
 end
-local function read_npc_id(character, root_obj)
-    local values = {
-        tostring(character or ""),
-        tostring(root_obj or ""),
-        get_game_object_name(root_obj)
-    }
-    for _, field_name in ipairs({ "_NpcID", "_NpcId", "_NPCID", "_NPCId" }) do
-        local ok, value = safe_field(character, field_name)
-        if ok and value ~= nil then
-            table.insert(values, tostring(value))
-        end
+-- 保持原生身份的查找顺序。上一级已能确定时不再调用其余别名。
+local read_npc_id = (function()
+    local fields = { "_NpcID", "_NpcId", "_NPCID", "_NPCId" }
+    local methods = { "get_NpcID", "get_NpcId", "get_NPCID", "get_NPCId" }
+    local function identity(value)
+        return string.match(tostring(value or ""), "NPC%d+_%d+_%d+")
     end
-    for _, method_name in ipairs({ "get_NpcID", "get_NpcId", "get_NPCID", "get_NPCId" }) do
-        local ok, value = safe_call(character, method_name)
-        if ok and value ~= nil then
-            table.insert(values, tostring(value))
+    return function(character, root_obj)
+        local id = identity(character) or identity(root_obj) or identity(get_game_object_name(root_obj))
+        if id then return id end
+        for _, name in ipairs(fields) do
+            local ok, value = safe_field(character, name)
+            if ok and value ~= nil then
+                id = identity(value)
+                if id then return id end
+            end
         end
-    end
-    for _, value in ipairs(values) do
-        local npc_id = string.match(value, "NPC%d+_%d+_%d+")
-        if npc_id then
-            return npc_id
+        for _, name in ipairs(methods) do
+            local ok, value = safe_call(character, name)
+            if ok and value ~= nil then
+                id = identity(value)
+                if id then return id end
+            end
         end
+        return nil
     end
-    return nil
-end
+end)()
 
 function API.event_resource_npc_id(resource)
     if not resource then return nil end
@@ -2149,16 +2174,45 @@ local function collect_scan_roots(root_obj, extra_roots)
     return roots
 end
 
+-- 仅普通登记的单根 GameObject/Transform 树使用已核对的取值方法。
+-- 不缓存子对象或结果，仍在每次原有复查时从当前根完整遍历。
+do
+    local methods
+    local function invoke(method, obj) return method:call(obj) end
+    function API.registration_read(obj, name)
+        if not methods then
+            local bind = API.registration_method
+            methods = {
+                get_Transform = bind("via.GameObject", "get_Transform", "via.Transform"),
+                get_Name = bind("via.GameObject", "get_Name", "System.String"),
+                get_Child = bind("via.Transform", "get_Child", "via.Transform"),
+                get_Next = bind("via.Transform", "get_Next", "via.Transform"),
+                get_GameObject = bind("via.Transform", "get_GameObject", "via.GameObject")
+            }
+        end
+        local method = methods[name]
+        if method then
+            local ok, value = pcall(invoke, method, obj)
+            if ok then return true, value end
+            methods[name] = false
+        end
+        return safe_call(obj, name)
+    end
+end
+
 -- 直接 Chest 不可用时才遍历有限子树，已找到的载体按对象身份复用。
 local function scan_fallback_outfit(root_obj, expected_body_id, entry, extra_roots)
     performance.fallback_scans = performance.fallback_scans + 1
     local scanned = {}
-    for _, scan_root in ipairs(collect_scan_roots(root_obj, extra_roots)) do
-        for _, obj in ipairs(collect_child_game_objects(scan_root)) do
+    local read = entry.registration_key and not extra_roots and API.registration_read or nil
+    local roots = extra_roots and collect_scan_roots(root_obj, extra_roots) or {root_obj}
+    for _, scan_root in ipairs(roots) do
+        for _, obj in ipairs(collect_child_game_objects(scan_root, read)) do
             local key = tostring(obj)
             if not scanned[key] then
                 scanned[key] = true
-                local name = get_game_object_name(obj)
+                local name = get_game_object_name(obj, read)
+                if not name:find("ch0", 1, true) then goto next_child end
                 for body_id in string.gmatch(name, "(ch0[23]_%d%d%d_%d%d%d%d)") do
                     local matched = expected_body_id and body_id == expected_body_id
                         or (not expected_body_id and auto_by_body_id[body_id] ~= nil)
@@ -2177,6 +2231,7 @@ local function scan_fallback_outfit(root_obj, expected_body_id, entry, extra_roo
                     end
                 end
             end
+            ::next_child::
         end
     end
     clear_fallback_cache(entry)
@@ -6883,25 +6938,18 @@ function API.npc_update_identity(character)
 end
 
 -- 只有可由 Lua 保活的对象才缓存原生 this。局部对象与未知包装沿用原登记路径。
-function API.observe_npc_update(pointer, source)
-    if not pointer then return end
-    local entry = API.npc_update_entries[pointer]
-    if entry and entry.scene_generation == scene_generation and not entry.player_character_rejected
-        and registered[entry.registration_key] == entry then
-        entry.observed_update = true
-        if entry.source ~= source then entry.source = source end
-        return
-    end
-
+function API.register_npc_update(pointer, source)
     local ok, character = pcall(sdk.to_managed_object, pointer)
     if not ok or not character then return end
-    entry = register_character(character, source)
+    local entry = register_character(character, source)
     if not entry or entry.ignored_runtime_type or type(sdk.to_int64) ~= "function" then return end
     local converted, address = pcall(sdk.to_int64, pointer)
     local checked, actual, references = pcall(API.npc_update_identity, character)
     -- REFramework 按有符号 32 位引用计数区分局部对象，旧接口可能返回无符号值。
     if converted and checked and type(address) == "number" and address > 0 and address == actual
-        and type(references) == "number" and references > 0 and references <= 0x7fffffff then
+        and type(references) == "number" and references > 0 and references <= 0x7fffffff
+        and not entry.registration_retiring and not entry.player_character_rejected
+        and entry.scene_generation == scene_generation and registered[entry.registration_key] == entry then
         if entry.update_pointer then API.npc_update_entries[entry.update_pointer] = nil end
         API.npc_update_entries[pointer], entry.update_pointer = entry, pointer
     end
@@ -6952,7 +7000,19 @@ local function install_hook(type_name, method_names, state_key)
                         performance.scene_registration_suppressed = performance.scene_registration_suppressed + 1
                         return
                     end
-                    if not normal_runtime_menu_suspended then API.observe_npc_update(args[2], source) end
+                    if normal_runtime_menu_suspended then return end
+                    local pointer = args[2]
+                    if not pointer then return end
+                    -- 只有当前登记持有的引用才能进入此表。所有替换/退场先撤销指针，
+                    -- 切场期间由上方门禁隔离，直到新场景使用独立的空表。
+                    local entry = API.npc_update_entries[pointer]
+                    if entry then
+                        if not entry.player_character_rejected then
+                            entry.observed_update, entry.source = true, source
+                        end
+                    else
+                        API.register_npc_update(pointer, source)
+                    end
                 end)
             end)
             if ok_hook then
@@ -7080,12 +7140,19 @@ local function update_registered()
                 entry.observed_update, entry.last_seen = nil, now
             end
             local inspect_due = now - entry.last_inspect >= inspect_interval
+            local expired = now - entry.last_seen > entry_ttl
+            -- 空闲项无需逐帧遍历装配阶段。沿用原时钟、过期及复查条件。
+            -- 恢复开关会在常规更新外投递前倾任务，换装重置 last_inspect。
+            if entry.registration_idle and not inspect_due and not expired
+                and now < entry.next_lifetime_check and not entry.adult_forward_pending then
+                goto next_registration
+            end
+            entry.registration_idle = nil
             local pending_bone = entry.pending_target and config.auto_apply_bone ~= false
             local work_due = config.enabled and not entry.ignored_runtime_type and entry.wmp_admitted ~= false
                 and (inspect_due or pending_bone or entry.nonhuman_ik_pending or entry.adult_head_pending
                     or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending
                     or entry.adult_forward_pending)
-            local expired = now - entry.last_seen > entry_ttl
             local valid = entry.character ~= nil
             -- 无装配工作的一帧只使用 Lua 心跳。即将调用游戏或到达原检查间隔时核对包装。
             if valid and (work_due or expired or now >= (entry.next_lifetime_check or 0)) then
@@ -7164,7 +7231,13 @@ local function update_registered()
                     end
                 end
             end
+            if not (entry.pending_target or entry.nonhuman_ik_pending or entry.adult_head_pending
+                or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending
+                or entry.adult_forward_pending) then
+                entry.registration_idle = true
+            end
         end
+        ::next_registration::
     end
     apply_registered_armor_variants(now)
     write_report(false)

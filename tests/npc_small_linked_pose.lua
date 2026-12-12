@@ -1,0 +1,174 @@
+-- Run at the project root with Lua 5.4. No engine or recorded files are required.
+local runtime = "src/runtime/"
+local data = assert(loadfile(runtime .. "NpcSmallGroundSitData.lua"))()
+local sit = assert(loadfile(runtime .. "NpcSmallGroundSit.lua", "t", setmetatable({
+    loadfile = function(path)
+        assert(path:match("/NpcSmallGroundSitData%.lua$"))
+        return function() return data end
+    end
+}, {__index=_G})))()
+local phases = {}
+for id, clip in pairs(data.primary) do phases[clip[1]] = {id=tonumber(id), length=clip[2]} end
+
+local function vec(x,y,z) return {x=x,y=y,z=z} end
+local function quat(w,x,y,z) return {w=w,x=x,y=y,z=z} end
+local pose = assert(loadfile(runtime .. "NpcSmallLinkedPose.lua", "t", setmetatable({
+    Vector3f={new=vec}, Quaternion={new=quat}
+}, {__index=_G})))()
+local function pack(v) return string.pack("<dddd",v.x,v.y,v.z,v.w or 0) end
+local function snapshot(poses)
+    local result = {}
+    for _, leg in ipairs(poses) do
+        for _, bone in ipairs(leg) do result[#result+1] = pack(bone.p) .. pack(bone.q) end
+    end
+    assert(#result == 12)
+    return table.concat(result)
+end
+
+local identity, zero = quat(1,0,0,0), vec(0,0,0)
+local function address(j) return j end
+local function joint(name, parent, p)
+    return {Name=name, Parent=parent, Position=p, LocalPosition=p, BaseLocalPosition=p,
+        Rotation=identity, LocalRotation=identity, BaseLocalRotation=identity, get_address=address}
+end
+
+local function actor(mode, thigh, observe)
+    local state = {MotionBankID=10, current=true, writes={}}
+    local tr = joint("Actor",nil,zero)
+    local root = {Valid=true, Transform=tr}
+    local hip = joint("Hip",joint("Root",nil,zero),vec(0,.68,0))
+    tr.Hip, tr.Scale = hip, vec(1,1,1)
+    local carrier = {COG=joint("COG",nil,zero)}
+    carrier.Hip = joint("Hip",carrier.COG,vec(0,.64,0))
+    local sockets = {L=vec(.11,-.03,0),R=vec(-.11,-.03,0)}
+    local drivers = {"Thigh","Knee","Shin","Foot","Instep","Toe"}
+    local proxies = {"ChainThigh","ChainKnee","ChainShin","SoleHeel","SoleFront","SoleToe"}
+    for _, side in ipairs({"L","R"}) do
+        local x = sockets[side].x
+        local upper = joint(side.."_UpperArm",hip,vec(x*1.5,.99,0))
+        local elbow = joint(side.."_Forearm",upper,vec(x*2.5,.85,.06))
+        local hand = joint(side.."_Hand",elbow,vec(x*3,.72,.13))
+        tr[upper.Name], tr[elbow.Name], tr[hand.Name] = upper, elbow, hand
+        local rest = {sockets[side],vec(0,-thigh,0),vec(0,-.12,0),vec(0,thigh-.48,0),
+            vec(0,-.03,.09),vec(0,-.01,.10)}
+        local native, render = hip, carrier.Hip
+        local prefix = "WMP_" .. side .. "_"
+        for i,name in ipairs(drivers) do
+            local key, target = side.."_"..name, prefix..proxies[i]
+            native = joint(key,native,vec(x,.66-i*.1,.02*i))
+            render = joint(key,render,rest[i])
+            tr[key], carrier[key] = native, render
+            tr[target] = joint(target,i==5 and tr[prefix.."SoleHeel"] or native,zero)
+        end
+    end
+    local function read(j, method, key)
+        if method=="getJointByName(System.String)" then return j[key] end
+        if method=="getLayer(System.UInt32)" then return state end
+        if state.callback and j==tr.L_Knee and method=="get_Position" then
+            local run = state.callback
+            state.callback = nil
+            run()
+        end
+        return j[method:sub(5)]
+    end
+    local function setter(_,method)
+        local field = method:match("^set_(%w+)")
+        if field then return {call=function(_,j,value)
+            j[field] = value
+            local writes = state.writes
+            if writes then writes[#writes+1] = j.Name .. field .. pack(value) end
+        end} end
+    end
+    local sdk = {find_type_definition=function() return {get_method=setter} end}
+    local function expose(result)
+        if not state.first then state.first, state.frozen = result, snapshot(result) end
+    end
+    state.tick, state.reset = pose.bind(sdk,read,root,tr,carrier,sockets,observe and expose,
+        function() return state.current end, {mode=mode, heights={L=.09,R=.08},
+            ground_track=sit,ground_sample=sit.bind(state,read,{})})
+    function state.step(phase, fraction)
+        state.writes = {}
+        if phase=="reset" then
+            state.reset()
+        else
+            local route = phases[phase]
+            state.MotionBankID = route and 1020 or 10
+            state.MotionID = route and route.id or 1
+            state.Frame = fraction and route and fraction*route.length or nil
+            local result = state.tick()
+            assert(result=="applied" and #state.writes>=24, phase .. " " .. tostring(result))
+        end
+        return table.concat(state.writes)
+    end
+    state.hip, state.tr = hip, tr
+    return state
+end
+
+-- Compare pooled writes with an observer that keeps independently owned poses.
+local a, ref = actor("ankle",.29), actor("ankle",.29,true)
+local other, other_ref = actor("toe",.19), actor("toe",.19,true)
+a.callback = function()
+    assert(a.tick()=="pending", "nested tick rewound the current pose")
+    assert(other.step("loop",.42)==other_ref.step("loop",.42))
+end
+local function compare(phase, fraction)
+    local result = a.step(phase,fraction)
+    assert(result==ref.step(phase,fraction), "write stream changed at " .. phase)
+    return result
+end
+compare("stand")
+assert(a.callback==nil)
+for _,phase in ipairs({"enter","loop","exit"}) do
+    for _,time in ipairs({0,.03,.18,.54,.81,1}) do
+        local writes = compare(phase,time)
+        if phase=="loop" then assert(writes:find("L_Hand",1,true)) end
+        assert(other.step("stand")==other_ref.step("stand"))
+    end
+end
+compare("stand")
+compare("loop",.5)
+compare("loop") -- A missing clock reuses the pending sample.
+compare("reset")
+assert(pack(a.hip.LocalPosition)==pack(a.hip.BaseLocalPosition))
+assert(pack(a.tr.L_Hand.LocalRotation)==pack(identity))
+assert(snapshot(ref.first)==ref.frozen and snapshot(other_ref.first)==other_ref.frozen)
+compare("loop",.6)
+local native = quat(0,0,0,1)
+a.tr.L_Hand.LocalRotation,ref.tr.L_Hand.LocalRotation = native,native
+compare("reset")
+assert(a.tr.L_Hand.LocalRotation==native, "reset overwrote a newer native rotation")
+a.current = false
+assert(a.tick()=="rebind")
+a.current = true
+a.callback = function() error("input error") end
+local ok, message = pcall(a.tick)
+assert(not ok and tostring(message):find("input error",1,true))
+compare("stand")
+print("PASS linked pose ownership, nested actors, transitions, interruption and recovery")
+
+-- Optional short allocation comparison. Both branches include the same mock
+-- SDK value objects. The observer branch also keeps each solve independent.
+if arg[1]=="--allocation" then
+    local function allocation(mode, phase, observe)
+        local test = actor(mode,.29,observe)
+        test.step(phase,.42)
+        test.writes = nil
+        for i=1,4 do assert(test.tick()=="applied") end
+        collectgarbage("collect")
+        local running = collectgarbage("isrunning")
+        collectgarbage("stop")
+        local before = collectgarbage("count")
+        for i=1,64 do assert(test.tick()=="applied") end
+        local bytes = (collectgarbage("count")-before)*1024/64
+        if running then collectgarbage("restart") end
+        return bytes
+    end
+    for _,mode in ipairs({"ankle","toe"}) do
+        for _,phase in ipairs({"stand","loop"}) do
+            local separate = allocation(mode,phase,true)
+            local reused = allocation(mode,phase,false)
+            print(("%s %s: independent %.0f, reused %.0f B/tick"):format(mode,phase,separate,reused))
+            assert(reused < separate*.15, "unexpected per-frame allocation")
+        end
+    end
+end
