@@ -11,6 +11,13 @@ local function region(s,x,y)
     return s:sub(i,j-1)
 end
 local function extract(s,header)
+    -- The optional copy detachment block also has a column-one end.
+    if header=="local function tick_active(" then
+        local start=assert(s:find(header,1,true))
+        local body=assert(s:find("for name in pairs(dynamic_names) do",start,true))
+        local finish=assert(s:find("\nend\n",body,true))
+        return s:sub(start,finish+4)
+    end
     return region(s,header,"\nend\n").."\nend\n"
 end
 local code=extract(source,"function S.__wmp_save_warm(")..extract(source,"function S.forget_meshes(")..extract(source,"local function tick_active(")..extract(source,"function S.tick(")..
