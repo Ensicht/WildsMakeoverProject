@@ -16,10 +16,13 @@ local function track_data(metrics)
     return data
 end
 
-function M.bind(motion, read, metrics, private_sample)
+function M.bind(motion, read, metrics, private_sample, managed_read, managed_type)
+    -- 动作组件仅限当前绑定。每次向组件重取动作层并确认本次对象，不缓存上一帧。
+    local get_layer = managed_type and type(motion)=="userdata" and managed_type(motion) and managed_read or read
     local last, bridge, output, seated
     return function()
-        local layer = read(motion, "getLayer(System.UInt32)", 0)
+        local layer = get_layer(motion, "getLayer(System.UInt32)", 0)
+        local read = managed_type and type(layer)=="userdata" and managed_type(layer) and managed_read or read
         local bank = layer and math.tointeger(read(layer, "get_MotionBankID"))
         -- Temporary read failures are not a native action change.
         if not bank then return output, seated end

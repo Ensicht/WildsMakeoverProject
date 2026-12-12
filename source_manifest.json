@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "de8cc540b17a18308d80680d1f15fa670914b3868f6f030a046bc00482118eb6",
+      "sha256": "02303c044d3b3b2810f457f17083aae3b49687390a2d6d6abe90734c543e297c",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "33f69aea5a69c96f860c0411baca1859b57b2f0240c285b39f1b5fa0188b2354",
+      "sha256": "c2d2e92087a26476b1f97adac13cf3dd7a3c50cb676c0f62ea6958599d24af04",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "9b584d86b141dd10e204ccbfc8cb03e1757ea8d84f8db57871a0c9687d6e96e9",
+      "sha256": "81e782d5c1db068d92528e294f83e10e96b3959f3aa62ad983db49d808282c8e",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -631,7 +631,7 @@
       "source": "src/runtime/NpcSkinTint.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallGroundSit.lua": {
-      "sha256": "8b1b25d176f55a57f767c3cd3dffaa8936767cf5d9373d0bdc0f19af9059fb7c",
+      "sha256": "719d6b477716abfae092039da6ff263f4d9bb834eb9b29a430e08135d3663d1b",
       "source": "src/runtime/NpcSmallGroundSit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallGroundSitData.lua": {
@@ -743,7 +743,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "80ff26b28edf17da10a6cc3507630029356efa088f49755919beed6ed9284e53",
+      "sha256": "e8b461d24ab17f8a8989923e648e3288c7e64e9d73984266e711c2b8eee2b4d3",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -803,7 +803,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "cb375f6422ce255d5fc9d06dbaeefc348b883d3b0406739cd5ad67f206de74f0",
+      "sha256": "b2f0cdc96976fe550fb8afe9a3e724f4956428cf00631faa8d0611029a596678",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -956,5 +956,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.3-test26"
+  "version": "1.3.3-test27"
 }

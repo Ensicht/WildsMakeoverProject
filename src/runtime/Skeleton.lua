@@ -5649,6 +5649,16 @@ local nonhuman_forefoot = (function()
         return nil
     end
 
+    -- 只认当前状态中同一项 sol2 公开类型登记。脚本代理或缺少类型资料时沿用原调用。
+    local function exact_value(class)
+        if type(class) ~= "table" or not debug or not debug.getinfo then return end
+        local ok, record = pcall(function() return class.__type end)
+        if not ok or type(record) ~= "table" then return end
+        local test = rawget(record,"is")
+        if type(test) ~= "function" or debug.getinfo(test,"S").what ~= "C" then return end
+        return test
+    end
+    local motion_value = exact_value(REManagedObject)
     local function linked_runtime()
         if linked then return linked end
         local directory = "reframework/autorun/WildsMakeoverProject/"
@@ -5678,7 +5688,7 @@ local nonhuman_forefoot = (function()
             end
             options.root_address = managed.address
             options.ground_track = ground
-            options.ground_sample = ground.bind(motion, read, stats, true)
+            options.ground_sample = ground.bind(motion, read, stats, true, read_linked, motion_value)
             return pose.bind(sdk, read_linked, root, transform, carrier, sockets, nil, owns_joints, options)
         end, function(entry)
             return entry.scene_generation == scene_generation
