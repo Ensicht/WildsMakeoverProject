@@ -12,7 +12,8 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test6"
+VERSION = "1.1.1-test7"
+TEST6_VERSION = "1.1.1-test6"
 TEST5_VERSION = "1.1.1-test5"
 TEST4_VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
@@ -281,11 +282,64 @@ def ordered_walk(legacy, code: bytes) -> bytes:
     return updated
 
 
+def expired_sources(legacy, code: bytes) -> bytes:
+    """Only retire a verified obsolete FaceHold source. Do not retire the actor."""
+    boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
+    patch = (HERE / "SksExpiredSourcePatch.lua").read_text(encoding="ascii")
+    result = legacy.once(code.decode("ascii"), boundary, "\n" + patch + boundary).encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
 def candidate(legacy, baseline: bytes) -> bytes:
-    return ordered_walk(legacy, defer_watched_pose(legacy, test4_candidate(legacy, baseline)))
+    control = ordered_walk(legacy, defer_watched_pose(legacy, test4_candidate(legacy, baseline)))
+    return expired_sources(legacy, control)
 
 
-def replay_deferred_pose(legacy, previous, code, upstream, results):
+def replay_expiry(legacy, previous, code, upstream, results):
+    from sks_mechanisms import SETUP
+    from sks_motion_face_readers import source_replay
+
+    feature = "expired_source_joints"
+    versions = {"1.26.0": official_sources(upstream), "1.24.0": legacy.official_sources(),
+                "1.23.0": legacy.older_sources()}
+    decisions = {}
+    for version, sources in versions.items():
+        control = legacy.decisions(previous, sources, "test6 " + version)
+        changed = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
+        if set(changed) != set(control) | {feature} or any(
+                changed[k]["state"] != v["state"] for k, v in control.items()):
+            raise ValueError("changed a previous SKS feature: " + version)
+        if changed[feature]["state"] != ("matched" if version == "1.26.0" else "original"):
+            raise ValueError("unexpected FaceHold lifecycle: " + version)
+        decisions[version] = changed[feature]
+    author = versions["1.26.0"]
+    key = "ShapeKeySystem_Core/FaceHold.lua"
+    altered = author | {key: legacy.once(author[key], b'        e.layers, e.rates = nil, nil\n        e.phase = "await"',
+                                        b'        e.layers, e.rates = {}, {}\n        e.phase = "await"')}
+    if legacy.decisions(code, altered, "changed layer cleanup")[feature]["state"] != "original":
+        raise ValueError("claimed an unsupported layer contract")
+    prior = ("local previous = (function()\nlocal payload = " + legacy.build_sks.lua(previous)
+             + '\nlocal scenario = {name="test6",features={}}\n' + SETUP + "\nreturn raw\nend)()\n")
+    test = legacy.build_sks.lua((HERE / "TestExpiredSource.lua").read_bytes())
+    tail = f"""
+assert(load({test}, "=expired-tests", "t"))({{
+    original=input["ShapeKeySystem_Core.FaceHold"],
+    previous=previous["ShapeKeySystem_Core.FaceHold"],
+    transformed=raw["ShapeKeySystem_Core.FaceHold"],
+    helper=raw[":WMPSKSCompatibility/WMPDependencyCompatibility.SksAnimatedPoseBatch"]
+}})
+"""
+    scenario = {"name":"FaceHold retirement", "features": {feature:"matched"}}
+    script = source_replay(code, author, scenario, prior + tail)
+    replayed = subprocess.run(["lua", "-E", "-"], input=script.encode("ascii"), capture_output=True)
+    if replayed.returncode:
+        raise ValueError((replayed.stdout + replayed.stderr).decode("utf8", "replace"))
+    return {"versions": decisions, "changed_contract": "original",
+            "results": replayed.stdout.decode("ascii").splitlines()}
+
+
+def replay_deferred_pose(legacy, previous, code, upstream, results, *, include_expiry=False):
     from sks_mechanisms import SETUP
     from sks_motion_face_readers import source_replay
 
@@ -321,7 +375,8 @@ assert(load({full}, "=public-pose-test", "t"))({{
         after = results[version]["candidate"] if version in results else legacy.decisions(code, sources, version)
         expected = "matched" if version == "1.26.0" else "original"
         same = all(after.get(k, {}).get("state") == v["state"] for k, v in before.items())
-        if not same or set(after) - set(before) != {feature} or after[feature]["state"] != expected:
+        added = {feature, "expired_source_joints"} if include_expiry else {feature}
+        if not same or set(after) - set(before) != added or after[feature]["state"] != expected:
             raise ValueError(f"unexpected SKS mechanism change for {version}")
         proof["compatibility"][version] = after[feature]
     for module, old, new in (
@@ -482,12 +537,18 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version == VERSION:
+        if version in (VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
+        if version == VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
+
+### {TEST6_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -518,6 +579,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test6", action="store_true", help="rebuild the unmodified 1.1.1-test6 control")
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
@@ -534,13 +596,19 @@ def main():
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
     previous = test4_candidate(legacy, baseline)
-    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else VERSION
+    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6 else VERSION
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
-    if version == VERSION:
+    if version in (VERSION, TEST6_VERSION):
         code = ordered_walk(legacy, code)
+    if version == VERSION:
+        control = code
+        code = expired_sources(legacy, control)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
+    if version == VERSION:
+        results["1.26.0"]["expiry"] = replay_expiry(legacy, control, code, upstream, results)
     if not args.test4:
-        results["1.26.0"]["deferred_pose"] = replay_deferred_pose(legacy, previous, code, upstream, results)
+        results["1.26.0"]["deferred_pose"] = replay_deferred_pose(
+            legacy, previous, code, upstream, results, include_expiry=version == VERSION)
     if args.match:
         report = results
     else:
