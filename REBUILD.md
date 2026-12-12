@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.1.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.1` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.2.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -13,7 +13,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 原生模块复编
 
-源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.1 沿用 1.3.0 已实机验收的静态装配 DLL，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
+源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.2 沿用 1.3.0 已实机验收的静态装配 DLL，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
 
 ## 首次菜单语言
 
