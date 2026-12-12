@@ -12,7 +12,8 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test7"
+VERSION = "1.1.1-test8"
+TEST7_VERSION = "1.1.1-test7"
 TEST6_VERSION = "1.1.1-test6"
 TEST5_VERSION = "1.1.1-test5"
 TEST4_VERSION = "1.1.1-test4"
@@ -212,7 +213,20 @@ def replay_changed_contracts(legacy, code, sources):
     return proof
 
 
-def test4_candidate(legacy, baseline: bytes) -> bytes:
+def actor_retirement_source(control=False) -> bytes:
+    source = (HERE / "SksActorRetirement.lua").read_bytes()
+    if not control:
+        return source
+    # Older comparison packages keep the original session adapter.
+    start = source.index(b"function Retirement.attach_remote(")
+    end = source.index(b"function Retirement.hook_rebuilt(")
+    data = source[:start] + (HERE / "ControlLobbyV7.lua").read_bytes() + b"\n" + source[end:]
+    if digest(data) != "9877ee14b7172d47140d7848b921b1bf9a89409677d84cee6a73c5d6914df566":
+        raise ValueError("changed the legacy retirement control")
+    return data
+
+
+def test4_candidate(legacy, baseline: bytes, *, control=False) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
     source = native_admission(legacy, baseline.decode("ascii"))
@@ -243,7 +257,7 @@ def test4_candidate(legacy, baseline: bytes) -> bytes:
     source = scene_lifetime(legacy, source)
     retirement = (HERE / "SksActorRetirementPatch.lua").read_text(encoding="ascii")
     source = legacy.install_extra(source, retirement, {
-        "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
+        "WMPDependencyCompatibility.SksActorRetirement": actor_retirement_source(control),
     })
     source = stable_allocations(legacy, source)
     code = source.encode("ascii")
@@ -537,18 +551,24 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 在 SKS 1.26 的原生批处理可用时，直接用当前帧的数值计算骨骼表情。其他脚本仍可读取完整姿态对象。
 
 ### {TEST4_VERSION}""")
-        if version in (VERSION, TEST6_VERSION):
+        if version in (VERSION, TEST7_VERSION, TEST6_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 在同一次表情检查里复用已读的子节点，保留原有网格检查时机。
 
 ### {TEST5_VERSION}""")
-        if version == VERSION:
+        if version in (VERSION, TEST7_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 角色离场后，停止向已整体失效的旧脸部关节重复写入。保留现役目标和动画层的恢复逻辑。
 
 ### {TEST6_VERSION}""")
+        if version == VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 大厅中其他猎人切换区域时，确认身份后单独撤销该猎人的旧表情登记，避免无关角色同时重新登记。
+
+### {TEST7_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -579,6 +599,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test7", action="store_true", help="rebuild the unmodified 1.1.1-test7 control")
     controls.add_argument("--test6", action="store_true", help="rebuild the unmodified 1.1.1-test6 control")
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
@@ -595,20 +616,23 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    previous = test4_candidate(legacy, baseline)
-    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6 else VERSION
+    version = TEST4_VERSION if args.test4 else TEST5_VERSION if args.test5 else TEST6_VERSION if args.test6 else TEST7_VERSION if args.test7 else VERSION
+    previous = test4_candidate(legacy, baseline, control=version != VERSION)
     code = previous if args.test4 else defer_watched_pose(legacy, previous)
-    if version in (VERSION, TEST6_VERSION):
+    if version in (VERSION, TEST7_VERSION, TEST6_VERSION):
         code = ordered_walk(legacy, code)
-    if version == VERSION:
+    if version in (VERSION, TEST7_VERSION):
         control = code
         code = expired_sources(legacy, control)
-    results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version == VERSION:
+        subprocess.run(["lua", "-E", str(HERE / "TestStage.lua"),
+                        str(HERE / "SksActorRetirement.lua")], check=True, stdout=subprocess.DEVNULL)
+    results = replay(legacy, baseline, code, upstream, args.expect_126)
+    if version in (VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(legacy, control, code, upstream, results)
     if not args.test4:
         results["1.26.0"]["deferred_pose"] = replay_deferred_pose(
-            legacy, previous, code, upstream, results, include_expiry=version == VERSION)
+            legacy, previous, code, upstream, results, include_expiry=version in (VERSION, TEST7_VERSION))
     if args.match:
         report = results
     else:
