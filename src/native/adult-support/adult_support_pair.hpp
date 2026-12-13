@@ -6,7 +6,7 @@
 
 namespace bsfn_resource {
 
-inline constexpr char support_reset[] = "BoneSystemForNPC/Constraints/WMPAdultSupportReset.jcns";
+inline constexpr char support_reset[] = "WildsMakeoverProject/Constraints/WMPAdultSupportReset.jcns";
 inline constexpr uint32_t support_bone = 3158730936U; // WMP_AdultSupport
 
 enum class SupportOutput { Other, WritesSupport, Unknown };
@@ -201,9 +201,9 @@ public:
         if (!get_stage || !set_stage) return BadSignature;
         char path[80]{};
         if (geometry)
-            std::snprintf(path, sizeof(path), "BoneSystemForNPC/Constraints/WMPAdultSupportGeometry%08x.jcns", value);
+            std::snprintf(path, sizeof(path), "WMPSkeleton/Constraints/WMPAdultSupportGeometry%08x.jcns", value);
         else
-            std::snprintf(path, sizeof(path), "BoneSystemForNPC/Constraints/WMPAdultSupportPlace%02u.jcns", value);
+            std::snprintf(path, sizeof(path), "WildsMakeoverProject/Constraints/WMPAdultSupportPlace%02u.jcns", value);
         const int a = prepare(reset, support_reset, 0);
         if (a != Applied) return a;
         const int b = prepare(place, path, placement_after_late_update);

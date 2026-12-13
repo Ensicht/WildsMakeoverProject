@@ -1,7 +1,8 @@
 -- Publish a private support curve from the same native template as test110.
 local Placement = {}
-local path_prefix = "BoneSystemForNPC/Constraints/WMPAdultSupport"
-local template = "$natives/STM/" .. path_prefix .. "Place48.jcns.102"
+local path_prefix = "WMPSkeleton/Constraints/WMPAdultSupport"
+-- 固定模板随安装包管理，按鞋底计算的曲线只在当前进程中使用。
+local template = "$natives/STM/WildsMakeoverProject/Constraints/WMPAdultSupportPlace48.jcns.102"
 local curve_offset, curve_end = 0x254, 0x260
 local template_key = "cd99e1bbc4f8bc6e"
 

@@ -15,6 +15,10 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 源码 ZIP 包含 10 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
 
+### 骨架与接地资源
+
+两个骨架后端共用 `natives/STM/WMPSkeleton`。安装包在该目录下仅放两份原生人类骨架，固定约束统一放在 `natives/STM/WildsMakeoverProject/Constraints`。普通退出回收 `WMPSkeleton/Constraints` 中生成的接地曲线并移除空目录，确认卸载时才另外回收通过结构与内容校验的派生骨架。清理器不扫描 BoneSystem。旧版 BoneSystemForNPC/Constraints 仅清理同格式、同模板的生成曲线和空目录。安装资源仍由 Mod 管理器处理。
+
 ### 会话清理器与静态装配模块
 
 `WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。

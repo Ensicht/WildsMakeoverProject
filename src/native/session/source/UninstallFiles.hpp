@@ -140,7 +140,7 @@ struct Cleanup {
         return doc["source"]==(name=="bonesystemindex.json" ?
                  "generated_from_live_bone_system_scan":"generated_from_live_target_scan");
     }
-    enum class Scope { empty, data, skeleton, compatibility, store, payload, group, baselines, baseline, derived, geometry };
+    enum class Scope { empty, data, skeleton, compatibility, store, payload, group, baselines, baseline, derived, support_template, geometry };
     void walk(HANDLE parent, Scope zone, const std::string& prefix, unsigned depth=0) {
         if (depth>13) {++stats.retained; return;}
         if (cancelled()) return;
@@ -171,8 +171,11 @@ struct Cleanup {
                 const auto path=progress ? prefix+"/"+key : std::string{};
                 Handle sub=child(parent,e.name,true,mode==Mode::uninstall || next!=Scope::baselines,path);
                 if (!sub) continue;
+                const auto kept=stats.retained;
                 walk(sub.value,next,path,depth+1);
                 if (interrupted) return;
+                // 遇到用户文件时保留其父目录，不把预期非空误认为清理延迟。
+                if (kept!=stats.retained) continue;
                 if (mode==Mode::uninstall || next!=Scope::baselines) remove_handle(sub.value,true,path);
                 continue;
             }
@@ -187,6 +190,10 @@ struct Cleanup {
                 (zone==Scope::derived && skeleton_name(key)) || (zone==Scope::geometry && geometry_name(key));
             if (!expected) {++stats.retained;continue;}
             const auto path=progress ? prefix+"/"+key : std::string{};
+            if (zone==Scope::geometry && reference.empty()) {
+                issue("接地模板缺失或已更改，保留候选文件 / invalid support template",path);
+                continue;
+            }
             Handle file=child(parent,e.name,false,true,path);
             if (!file) continue;
             BY_HANDLE_FILE_INFORMATION info{};
@@ -218,13 +225,18 @@ struct Cleanup {
             if (!next) return;
             base=next.value; handles.emplace_back(std::move(next));
         }
-        if (zone==Scope::geometry) {
+        const auto kept=stats.retained;
+        // 两处临时曲线统一以本次安装的模板为准，升级后旧目录可能只有生成文件。
+        if (zone==Scope::support_template) {
             auto ref=child(base,L"WMPAdultSupportPlace48.jcns.102",false,false,label+"/WMPAdultSupportPlace48.jcns.102");
-            if (!ref) return;
-            reference=contents(ref.value);
-        }
-        if (zone!=Scope::empty) walk(base,zone,label);
-        if (own && !interrupted) remove_handle(base,true,label);
+            reference.clear();
+            if (ref) {
+                auto data=contents(ref.value);
+                if (data.size()==816 && artifacts::key(data)==0xcd99e1bbc4f8bc6eULL)
+                    reference=std::move(data);
+            }
+        } else if (zone!=Scope::empty) walk(base,zone,label);
+        if (own && !interrupted && kept==stats.retained) remove_handle(base,true,label);
     }
     CleanupStats run(const fs::path& root) {
         Handle base(CreateFileW(root.c_str(),read_directory,sharing,nullptr,OPEN_EXISTING,
@@ -271,14 +283,15 @@ struct Cleanup {
         sweep({L"reframework",L"data",L"WildsMakeoverProject"},Scope::data,full);
         if (mode==Mode::stale) return stats;
         report(80);
-        if (full) {
-            visit(base.value,{L"natives",L"STM",L"WMPSkeleton"},Scope::derived,false);
-            report(86);
-            visit(base.value,{L"natives",L"STM",L"BoneSystem"},Scope::derived,false);
-        }
-        report(92);
-        // 精确跟高的曲线可由模板重建。仅在获得独占权后回收，完整校验模板和浮点位型。
-        visit(base.value,{L"natives",L"STM",L"BoneSystemForNPC",L"Constraints"},Scope::geometry,false);
+        // 只回收 WMP 生成的骨架。两份固定人类骨架由管理器卸载。
+        if (full) visit(base.value,{L"natives",L"STM",L"WMPSkeleton"},Scope::derived,false);
+        report(88);
+        // 先回收本版接地曲线。旧路径仅收同一格式的遗留曲线和已经清空的目录。
+        visit(base.value,{L"natives",L"STM",L"WildsMakeoverProject",L"Constraints"},Scope::support_template,false);
+        sweep({L"natives",L"STM",L"WMPSkeleton",L"Constraints"},Scope::geometry,true);
+        report(94);
+        sweep({L"natives",L"STM",L"BoneSystemForNPC",L"Constraints"},Scope::geometry,true);
+        visit(base.value,{L"natives",L"STM",L"BoneSystemForNPC"},Scope::empty,true);
         report(99);
         return stats;
     }

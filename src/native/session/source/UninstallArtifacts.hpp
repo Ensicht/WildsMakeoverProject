@@ -154,10 +154,9 @@ inline bool geometry_owned(std::string_view name, std::span<const std::uint8_t> 
                            std::span<const std::uint8_t> reference) {
     // NpcAdultSolePlacement emits exactly three copies of the finite float
     // represented by the filename. The unmodified Place and Reset palettes
-    // never have generated names. A missing or altered template fails closed.
+    // never have generated names. Validate the shared template once when opening it.
     const auto token = artifacts::geometry(name);
-    if (!token || data.size() != 816 || reference.size() != data.size() ||
-        artifacts::key(reference) != 0xcd99e1bbc4f8bc6eULL) return false;
+    if (!token || data.size() != 816 || reference.size() != data.size()) return false;
     constexpr std::size_t start = 0x254, end = 0x260;
     if (std::memcmp(data.data(), reference.data(), start) ||
         std::memcmp(data.data() + end, reference.data() + end, data.size() - end)) return false;

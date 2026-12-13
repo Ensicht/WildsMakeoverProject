@@ -90,13 +90,14 @@ local function actor_height(transform, read, adaptive)
     if adaptive or (height >= 0.5 and height <= 3.0) then return height end
 end
 
-local support_prefix = "bonesystemfornpc/constraints/wmpadultsupport"
+local fixed_support = "wildsmakeoverproject/constraints/wmpadultsupport"
+local measured_support = "wmpskeleton/constraints/wmpadultsupport"
 local before_late, after_late, last = 0, 1, 2 -- via.motion.ConstraintsUpdate
 local support_readback_failed = 20 -- WMPAdultSupport native ABI
 
-local function support_layer(constraints, read, index, asset)
+local function support_layer(constraints, read, index, asset, measured)
     local layer = read(constraints, "getLayer(System.Int32)", index)
-    if path_of(layer, read, "get_JointConstraintsAsset") == support_prefix .. asset
+    if path_of(layer, read, "get_JointConstraintsAsset") == (measured and measured_support or fixed_support) .. asset
         and read(layer, "get_EnabledOverrideUpdateTiming") == true
         and read(layer, "get_Pause") == false and read(layer, "get_BlendRate") == 1 then
         return layer
@@ -112,7 +113,7 @@ local function owned_placement(constraints, first, mm, read)
     local reset = support_layer(constraints, read, first, "reset.jcns")
     if not reset or read(reset, "get_OverrideUpdateTiming") ~= before_late then return end
     local suffix = type(mm) == "table" and mm.suffix or ("place%02d.jcns"):format(mm)
-    return support_layer(constraints, read, first + 1, suffix)
+    return support_layer(constraints, read, first + 1, suffix, type(mm) == "table")
 end
 
 local function matches_offset(value, y)

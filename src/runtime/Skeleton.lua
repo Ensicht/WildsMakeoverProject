@@ -5390,7 +5390,7 @@ end)()
 
 local nonhuman_fingers = (function()
     local helper = {}
-    local destination = "BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns"
+    local destination = "WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns"
     local max_checks, retry_interval, max_layers = 12, 0.05, 16
     local metrics = { prepared = 0, applied = 0, skipped = 0, errors = 0, checks = 0, recent = {} }
     performance.nonhuman_fingers = metrics

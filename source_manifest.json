@@ -70,66 +70,6 @@
       "sha256": "e48ab735af009ee20edae3d23199e69a8eaafe532bed43be40fbff1452b2102e",
       "source": "assets/runtime/modinfo.ini"
     },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
-      "sha256": "9835a87cb333db3651623452a1d3ca2dcfa54105587e201b54c9a34d949601bc",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_02.jcns.102": {
-      "sha256": "1c61f8648e559c0fb733db75aead5853c9bd7a7693ff14495c51b136cd93f75a",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_02.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_03.jcns.102": {
-      "sha256": "c79d3f413cda899cd2bc474f392ed3312e544c8da231f9e3cc0974ae864e7143",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_03.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_04.jcns.102": {
-      "sha256": "6e4f8a1a1c7821e7e02e377a24264326449736822e80fb4e52f9dafc4f384f41",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_04.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_05.jcns.102": {
-      "sha256": "d87f31c232bf9083021180e445becc4f2afe356cbd8825b7558caf452e484e14",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_05.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_06.jcns.102": {
-      "sha256": "629423471204dd0991e091ec00838ebc4d2d9029e851fb10dc58da50c7c99bc1",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_06.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_07.jcns.102": {
-      "sha256": "3a6add8d7651652d8b00b5acb17ff77226a6727deac5956f6ff91ff6d98e9a80",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_07.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_01.jcns.102": {
-      "sha256": "8bcfe8b85ae809111f597ffb8d107af83afa69bdb78a8a845bd2748a379edfbd",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_01.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_02.jcns.102": {
-      "sha256": "f2b28d610ce40633f8c5e0e361d67195e01c582a2a1c96471da091b4c5c61513",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_02.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_03.jcns.102": {
-      "sha256": "9f368553a8e8292d0b1caecf833d6133010a466b0993b67043edaff6f11d236b",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_03.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_04.jcns.102": {
-      "sha256": "d71ec7416ce02a0d2ee866950914d46b84966096615b748263646ff7ca15fea5",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_04.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_05.jcns.102": {
-      "sha256": "1b1b383514645641fa2b764e00773edc294c60bab73b57b28e2ee4a926041aff",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_05.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_06.jcns.102": {
-      "sha256": "12063a53dd4a91fbb0f2e363dd4e8e3d23881e1483c7e5b9a0a4f040acc6779e",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_06.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_07.jcns.102": {
-      "sha256": "e0abca7c4b091347283dd93d7a0ebd0c3a9a7a3eb82f606a859a7d899f63a44e",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/HumanAux_Male_07.jcns.102"
-    },
-    "natives/STM/BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns.102": {
-      "sha256": "7c118a37fd3ad089308c7139a0c62bade10da46913d19acfbe9018b76b4f8fc9",
-      "source": "assets/runtime/natives/STM/BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns.102"
-    },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
       "sha256": "e7ff1be3ca8618901ef13576f4a3b870b4ecfb7ebeaed17e8c83c72ef972ab3d",
       "source": "assets/runtime/natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker"
@@ -262,9 +202,69 @@
       "sha256": "cb93d3f2c8c79d66b5ad4e2c0d8381f179378f35a26e4d1369b86a6054dd1304",
       "source": "assets/runtime/natives/STM/Motion/NPC/WMPCompatibility/Oil/Source_1007_mex.user.3"
     },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_01.jcns.102": {
+      "sha256": "9835a87cb333db3651623452a1d3ca2dcfa54105587e201b54c9a34d949601bc",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_01.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_02.jcns.102": {
+      "sha256": "1c61f8648e559c0fb733db75aead5853c9bd7a7693ff14495c51b136cd93f75a",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_02.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_03.jcns.102": {
+      "sha256": "c79d3f413cda899cd2bc474f392ed3312e544c8da231f9e3cc0974ae864e7143",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_03.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_04.jcns.102": {
+      "sha256": "6e4f8a1a1c7821e7e02e377a24264326449736822e80fb4e52f9dafc4f384f41",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_04.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_05.jcns.102": {
+      "sha256": "d87f31c232bf9083021180e445becc4f2afe356cbd8825b7558caf452e484e14",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_05.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_06.jcns.102": {
+      "sha256": "629423471204dd0991e091ec00838ebc4d2d9029e851fb10dc58da50c7c99bc1",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_06.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_07.jcns.102": {
+      "sha256": "3a6add8d7651652d8b00b5acb17ff77226a6727deac5956f6ff91ff6d98e9a80",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Female_07.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_01.jcns.102": {
+      "sha256": "8bcfe8b85ae809111f597ffb8d107af83afa69bdb78a8a845bd2748a379edfbd",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_01.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_02.jcns.102": {
+      "sha256": "f2b28d610ce40633f8c5e0e361d67195e01c582a2a1c96471da091b4c5c61513",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_02.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_03.jcns.102": {
+      "sha256": "9f368553a8e8292d0b1caecf833d6133010a466b0993b67043edaff6f11d236b",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_03.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_04.jcns.102": {
+      "sha256": "d71ec7416ce02a0d2ee866950914d46b84966096615b748263646ff7ca15fea5",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_04.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_05.jcns.102": {
+      "sha256": "1b1b383514645641fa2b764e00773edc294c60bab73b57b28e2ee4a926041aff",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_05.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_06.jcns.102": {
+      "sha256": "12063a53dd4a91fbb0f2e363dd4e8e3d23881e1483c7e5b9a0a4f040acc6779e",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_06.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_07.jcns.102": {
+      "sha256": "e0abca7c4b091347283dd93d7a0ebd0c3a9a7a3eb82f606a859a7d899f63a44e",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/HumanAux_Male_07.jcns.102"
+    },
     "natives/STM/WildsMakeoverProject/Constraints/WyverianPinkyArmsFull.jcns.102": {
       "sha256": "3beb7c86f9b0b7c58af22db19fc6f99445fe609b83c5c7854d99076b0db73a31",
       "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/WyverianPinkyArmsFull.jcns.102"
+    },
+    "natives/STM/WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns.102": {
+      "sha256": "7c118a37fd3ad089308c7139a0c62bade10da46913d19acfbe9018b76b4f8fc9",
+      "source": "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns.102"
     },
     "reframework/autorun/BoneSystemLookupFix.lua": {
       "sha256": "2a4e479f6778b9260107bdaa8c9c2d9f0047edb0ef69dd21ca138d701c021b24",
@@ -491,7 +491,7 @@
       "source": "src/runtime/NpcAdultSoleContact.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSolePlacement.lua": {
-      "sha256": "e2190a6e10e07badde39b197c908a811bcd0ab1a1c17007a21ed4624e2d7f86d",
+      "sha256": "fe0a4fd5000f5295c63230241c74c808ff5b33832cea7477e89aaf7c83ad26a3",
       "source": "src/runtime/NpcAdultSolePlacement.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSolePose.lua": {
@@ -675,7 +675,7 @@
       "source": "src/runtime/NpcVisibilityRuntime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcWyverianLegs.lua": {
-      "sha256": "d2036d5270ca88a58f917a452537278408c541cf18073dc2da63a79799624eac",
+      "sha256": "ffa1f2c10eb450975f055bb2e692ad1ee8acd40616bb2969a9d8054ca0c447b4",
       "source": "src/runtime/NpcWyverianLegs.lua"
     },
     "reframework/autorun/WildsMakeoverProject/OptionalSkeleton.lua": {
@@ -803,7 +803,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "b2f0cdc96976fe550fb8afe9a3e724f4956428cf00631faa8d0611029a596678",
+      "sha256": "9fe666c6fc65cbe973a548ba9fca2576ad8d7ebebbd120944f5919da0f62112a",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -907,7 +907,7 @@
       "source": "assets/runtime/reframework/plugins/WMPAdultForward.dll"
     },
     "reframework/plugins/WMPAdultSupport.dll": {
-      "sha256": "cf6f4a526bf0de1dd9e603a13cb5fa99b5065f167cd5a1c791a640baaed11d9c",
+      "sha256": "fa9217ca3185b9edd77d7905ce4769780c857f381e268a117cf8f760f303b6c4",
       "source": "assets/runtime/reframework/plugins/WMPAdultSupport.dll"
     },
     "reframework/plugins/WMPBoneSystemBridge.dll": {
@@ -915,7 +915,7 @@
       "source": "assets/runtime/reframework/plugins/WMPBoneSystemBridge.dll"
     },
     "reframework/plugins/WMPForefoot.dll": {
-      "sha256": "24dbac8f7c400b88e5a567c5ba90f255be8f18347588640565dc2b9912082211",
+      "sha256": "243a9a96564d95d9cec8589895c98847c8ee99118447fde3e572c09ddea5bca8",
       "source": "assets/runtime/reframework/plugins/WMPForefoot.dll"
     },
     "reframework/plugins/WMPNpcFace.dll": {
@@ -923,7 +923,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "7474cad7822a1e8e21d6694d0dae6377e12a17ecf49bba918fc8937970e74e68",
+      "sha256": "e4b1af0f895e46a9ff8208a938c6a81ba97a8f012bb78ef54ac5255aab98b19c",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
@@ -931,7 +931,7 @@
       "source": "assets/runtime/reframework/plugins/WMPStockFaceGate.dll"
     },
     "reframework/plugins/WMPUninstall.exe": {
-      "sha256": "8a7b590fabcb04fe613ecc89909582853f541f32db10ccbe156091a5ef8f11ea",
+      "sha256": "bcaf6c6c5b2a0feaaaa49612b51f059004c0f28d19c421e66d772b883a82b36b",
       "source": "artifacts/native/WMPUninstall.exe"
     },
     "reframework/plugins/WMPVisibility.dll": {

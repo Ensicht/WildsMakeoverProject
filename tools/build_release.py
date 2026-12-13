@@ -93,9 +93,6 @@ def package(compiled: Path | None = None,
     base, files = collect(ROOT, native=native_inputs(compiled) if compiled else None)
     if base["version"] != VERSION:
         raise BuildError("release version differs from the source manifest")
-    # Keep the stock sources in WMP's resource directory.
-    for rig in base["stock_rigs"]:
-        files[f"natives/STM/WMPSkeleton/{rig}.fbxskel.7"] = files.pop(f"natives/STM/BoneSystem/{rig}.fbxskel.7")
     metadata = "\r\n".join((
         f"name=少女荒野 / Wilds Makeover Project v{VERSION}",
         f"version={VERSION}",

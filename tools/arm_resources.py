@@ -9,7 +9,7 @@ import struct
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "assets/arm_helpers.json"
-BASE_PATH = ROOT / "generated/skeleton/natives/STM/BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns.102"
+BASE_PATH = ROOT / "assets/runtime/natives/STM/WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns.102"
 BASE_SHA = "7c118a37fd3ad089308c7139a0c62bade10da46913d19acfbe9018b76b4f8fc9"
 DONOR_SHA = "7f44781e7d768402d9b1ea24e22a1396ef6a677e5c5141e62caff7b510b2c3de"
 TEMPLATE_SHA = "269d286bad3618e6125ec7540c81e93d9b3d76cee475775775dae7da2a3ed791"
