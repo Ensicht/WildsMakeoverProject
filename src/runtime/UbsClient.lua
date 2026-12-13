@@ -39,6 +39,7 @@ function Client:start(startup_paths)
     local runtime = host.environment()
     local script, load_error = loadfile("reframework/autorun/WildsMakeoverProject/Skeleton.lua", "t", runtime)
     if not script then return nil, load_error end
+    self.scope = scope
     self.api = Ubs.new(scope)
     local scan = {}
     local native = env.WMPStaticSession
@@ -46,7 +47,7 @@ function Client:start(startup_paths)
     Paths.run_skeleton_startup(runtime, function() script(self.api) end,
         scan, startup_paths, native and native.scan_startup_paths)
     if type(scope.WMPSkeleton) ~= "table" then return nil, "wmp_instance_repair_not_started" end
-    self.host, self.scope, self.scan = host, scope, scan
+    self.host, self.scan = host, scan
     self.initial = nil
     return host
 end
@@ -55,7 +56,36 @@ function Client:dependency_issue()
     return self.api and self.api.dependency_issue()
 end
 
+function Client:has_scene_references()
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    if not runtime then return self.api ~= nil end
+    return runtime.has_scene_references()
+end
+
+function Client:retire_loading_scene()
+    if self.busy then return false end
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    if not runtime then return self.api == nil end
+    return runtime.retire_loading_scene()
+end
+
+function Client:stop_for_uninstall()
+    self.closed, self.ready = true, false
+    -- 两个入口分别确认。一个失败时仍需停用另一个，重试不重复已成功的操作。
+    local function stop(target)
+        if not target then return true end
+        local ok, result, reason = pcall(target.stop_for_uninstall)
+        return ok and result ~= false and (result ~= nil or reason == nil)
+    end
+    local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
+    self.runtime_stopped = self.runtime_stopped or stop(runtime)
+    self.api_stopped = self.api_stopped or stop(self.api)
+    if not self.runtime_stopped or not self.api_stopped then return false, "ubs_shutdown_failed" end
+    return true
+end
+
 function Client:request(operation, settings, startup_paths)
+    if self.closed then return nil, "uninstall_pending" end
     if self.busy then return nil, "skeleton_busy" end
     self.busy = true
     local called, response = pcall(function()

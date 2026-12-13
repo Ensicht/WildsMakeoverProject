@@ -20,6 +20,7 @@ README_FILES = frozenset(("README.md", "README_ADVANCED.md"))
 MAX_BYTES = 64 * 1024 * 1024
 MAX_MEMBERS = 528
 GENERATED_INPUTS = {
+    "reframework/plugins/WMPUninstall.exe": "artifacts/native/WMPUninstall.exe",
     "reframework/plugins/WMPStaticSession.dll": "artifacts/native/WMPStaticSession.dll",
     PREFIX + "Compatibility/WMPLifetimeGuardStatus.dll": "artifacts/native-status/WMPLifetimeGuardStatus.dll",
     "licenses/nlohmann-json.txt": "src/static/NLOHMANN-LICENSE.txt",
@@ -83,8 +84,8 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         raise BuildError("invalid input inventory")
     files, seen, used_sources = {}, set(), set()
     native = native or {}
-    if any(name not in inputs or not name.endswith(".dll") for name in native):
-        raise BuildError("native override must name an existing DLL member")
+    if any(name not in inputs or (not name.endswith(".dll") and name != "reframework/plugins/WMPUninstall.exe") for name in native):
+        raise BuildError("native override must name a listed WMP binary")
     for name, entry in inputs.items():
         relative(name)
         if name.casefold() in seen or not isinstance(entry, dict):
@@ -119,7 +120,7 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
     actual = {p.relative_to(project).as_posix() for p in (project / "src/runtime").rglob('*') if p.is_file()}
     if actual != {s for s in used_sources if s.startswith('src/runtime/')}:
         raise BuildError("unlisted/missing current runtime source")
-    pinky = "natives/STM/BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns.102"
+    pinky = "natives/STM/WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns.102"
     generated = arm_resources.payload(files[pinky], json.loads(source_path(project, "assets/arm_helpers.json").read_bytes()))
     for name, spec in manifest.get("stock_rigs", {}).items():
         if name not in {"WMP_StockHumanFemale", "WMP_StockHumanMale"}:
@@ -127,7 +128,7 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         raw = source_path(project, spec["source"]).read_bytes()
         if sha256(raw) != spec["sha256"]:
             raise BuildError(f"stock rig bytes changed: {name}")
-        generated[f"natives/STM/BoneSystem/{name}.fbxskel.7"] = raw
+        generated[f"natives/STM/WMPSkeleton/{name}.fbxskel.7"] = raw
     support = manifest.get("adult_support")
     if support is not None:
         palette = adult_support_resources.payload(*(source_path(project, support[name]).read_bytes()

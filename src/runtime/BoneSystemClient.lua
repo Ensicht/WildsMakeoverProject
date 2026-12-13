@@ -10,7 +10,22 @@ function Client.new(env)
         session = tostring(os.time()) .. ":" .. tostring({}), last_error = nil }, Client)
 end
 
+function Client:stop_for_uninstall()
+    if self.uninstall_retired then return true end
+    self.closed, self.ready = true, false
+    -- 禁止新命令后，仍需允许重试唤醒已有的私有宿主。不再写入命令或回执。
+    if self.loader then
+        local ok, result, reason = pcall(self.loader)
+        if not ok or result == false or (result == nil and reason ~= nil) then
+            return false, ok and (reason or "private_shutdown_failed") or result
+        end
+    end
+    self.uninstall_retired = true
+    return true
+end
+
 function Client:request(operation, settings, startup_skeleton_paths)
+    if self.closed then return nil, "uninstall_pending" end
     if self.busy then return nil, "skeleton_busy" end
     self.busy, self.sequence = true, self.sequence + 1
     local id = self.session .. ":" .. self.sequence

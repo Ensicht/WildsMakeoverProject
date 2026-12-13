@@ -14,7 +14,7 @@ inline std::string path(const Policy& p, const Selection& s) {
     if (!mask) return {};
     char suffix[8]{};
     std::snprintf(suffix, sizeof(suffix), "%02x", mask);
-    return std::string("BoneSystemForNPC/Constraints/HumanAux_")
+    return std::string("WildsMakeoverProject/Constraints/HumanAux_")
         + (p.female ? "Female_" : "Male_") + suffix + ".jcns";
 }
 

@@ -18,8 +18,15 @@ function Guard.new(env, options)
         session = tostring(os.time()) .. ":" .. serial .. ":" .. tostring({}), commands = {},
         state = { status = "not_started", message = "native_not_observed", active = false,
             requested_enabled = false, restart_required = false, unloaded = false, activity_unknown = true } }, Guard)
-    -- Resolve while REF's script-load environment is available.
-    local ok, err = pcall(function()
+    -- 优先用已加载的会话插件读取独立保护器，避免相对路径和系统语言影响状态。
+    local session = env.WMPStaticSession
+    if session and type(session.lifetimeguard_status) == "function" then
+        self.independent_probe = session.lifetimeguard_status
+        self:_snapshot_independent()
+        if self.state.runtime_source == "standalone" then return self end
+    end
+    -- Legacy installations may still expose the old integrated interface.
+    local ok = pcall(function()
         for _, name in ipairs({ "start", "close", "snapshot" }) do
             local fn, reason = env.package.loadlib("reframework/plugins/WMPLifetimeGuard.dll", "wmp_lifetimeguard_" .. name)
             assert(type(fn) == "function", reason or "provider_export_missing")
@@ -27,18 +34,15 @@ function Guard.new(env, options)
         end
     end)
     if not ok then
-        self.load_error = tostring(err)
-        self.state.status, self.state.message = "unavailable", self.load_error
+        self.observe_only = true
+        if not self.independent_checked then self:_snapshot_independent() end
     end
     return self
 end
 
 function Guard:_request(name)
     if self.busy then return false, "lifetimeguard_busy" end
-    if self.load_error then
-        -- The independent plugin has its own startup. Observe it once here
-        -- so the status is correct before the first diagnostic hover.
-        if not self.independent_checked then self:_snapshot_independent() end
+    if self.observe_only then
         if self.state.runtime_source == "standalone" then
             self.state.requested_enabled = self.desired
             return true, self.state.message
@@ -104,7 +108,7 @@ end
 
 function Guard:_snapshot_independent()
     self.independent_checked = true
-    if self.independent_probe == nil then
+    if not self.independent_probe then
         local okay, fn = pcall(self.env.package.loadlib,
             "reframework/autorun/WildsMakeoverProject/Compatibility/WMPLifetimeGuardStatus.dll",
             "wmp_lifetimeguard_external_status")
@@ -114,6 +118,7 @@ function Guard:_snapshot_independent()
     if self.independent_probe then okay, result = pcall(self.independent_probe) end
     if okay and type(result) == "table" and type(result.loaded) == "boolean"
         and type(result.available) == "boolean" then
+        self.observe_only = true
         self.state = {status = "external_owner",
             message = result.loaded and "external_provider_loaded_wmp_yielded"
                 or "external_provider_file_present_not_loaded",
@@ -122,19 +127,23 @@ function Guard:_snapshot_independent()
             restart_required = false, runtime = result}
         return
     end
-    self.state = {status = "unavailable", message = self.load_error, active = false,
+    -- Keep platform-specific loader strings out of both ImGui and JSON.
+    local code = not self.independent_probe and "guard_probe_unavailable"
+        or not okay and "guard_probe_failed" or result == nil and "guard_provider_not_detected"
+        or "guard_reply_invalid"
+    self.state = {status = "unavailable", message = code, active = false,
         requested_enabled = self.desired, restart_required = false, activity_unknown = true}
 end
 
 function Guard:snapshot(refresh)
     -- Menu snapshots are pure reads. Explicit refresh is opt-in, never a frame poll.
     if refresh == true and not self.closed then
-        if self.load_error then self:_snapshot_independent()
+        if self.observe_only then self:_snapshot_independent()
         else self:_request("snapshot") end
     end
     local result = copy(self.state)
     result.desired_enabled, result.closed = self.desired, self.closed
-    result.observation = self.load_error and result.runtime_source == "standalone"
+    result.observation = self.observe_only and result.runtime_source == "standalone"
         and "last_native_observation" or "last_native_receipt"
     return result
 end

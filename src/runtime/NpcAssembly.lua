@@ -368,6 +368,16 @@ local function sealed_publication(self, bytes, coverage, materials)
                 qualification=row.face_qualification}
         end
     end
+    -- Direct settlement prefabs point to one actor's private input even when
+    -- several NPC entries share the same original appearance.
+    for _, route in ipairs(published.settlement_entrances or {}) do
+        local state = resource_key(route.state)
+        local row = verified[state]
+        if row and row.setup_native_id and state == resource_key(route.target)
+            and (route.status == "leased" or route.status == "prefab_lookup_closed") then
+            row.settlement_prefab, row.setup_warmup = resource_key(route.prefab), true
+        end
+    end
     self.publication = published
     self.binding_rejections = #binding_rejections > 0 and binding_rejections or nil
     self.stage = published.published > 0 and "published" or "frozen"
@@ -749,10 +759,45 @@ local function retire_after_setup(driver, info, previous)
     end
 end
 
+-- A settlement creator can resolve an original VisualSetting through a
+-- VisualSelector. Only the current publication can tie that pair to this
+-- actor's prefab and this exact state. Never infer it from a filename alone.
+local function settlement_selector(assembly, native, info, row, witness, expected, fixed_id)
+    local entrances = assembly.publication and assembly.publication.settlement_entrances
+    local data = info.visual_data
+    if info.route ~= "creator" or not entrances or not data or not info.object
+        or assembly.accepted[expected] ~= row
+        or not native:same(info.creator:get_field("_VisualData"), data)
+        or data:get_type_definition():get_full_name() ~= "app.user_data.NpcVisualSelector"
+        or resource_key(data:call("get_URI")) ~= witness then return false end
+    local name = info.object:call("get_Name")
+    if not name or not name:match("^Acc%d%d%d_%d%d%d$") then return false end
+    local prefab = "gamedesign/accessory/_prefab/player/" .. name:lower() .. ".pfb.18"
+    local npc = row.npc:lower()
+    for _, route in ipairs(entrances) do
+        -- The prefab names the default. A costume chosen by its selector
+        -- can be another published state of that same actor.
+        local main = assembly.accepted[resource_key(route.state)]
+        if resource_key(route.prefab) == prefab and main and main.npc == row.npc
+            and ((main == row and row.setup_visual == expected and resource_key(route.state) == expected)
+                or (main ~= row and main.relay_fixed_id == fixed_id and row.setup_source == expected)) then
+            local target = resource_key(route.target)
+            local stem = target and target:match("^gamedesign/npc/character/wmpstatic/private/" .. npc
+                .. "/(%x+)_selector%.user$")
+            if not stem or #stem ~= 16 then return false end
+            if witness == target then return route.status == "leased" end
+            local stock = "gamedesign/npc/character/main/" .. npc .. "/data/" .. npc .. "_visualselector.user"
+            return witness == stock and (route.status == "leased" or route.status == "prefab_lookup_closed")
+        end
+    end
+    return false
+end
+
 -- Gallery controllers can identify a character by their original VisualSetting even
 -- when the native event ID is absent. Use the same resolved URI as the dynamic
 -- reader and require it to belong to this actor and this published state.
-local function registered_actor(info, row, reader, fixed_id)
+local function registered_actor(assembly, native, info, row, fixed_id)
+    local reader = native.reader
     if not reader or math.type(fixed_id) ~= "integer" or row.npc ~= info.npc_id
         or reader.fixed_ids[info.npc_id] ~= fixed_id then return false end
     if info.state_native_id ~= false then return true end
@@ -763,9 +808,16 @@ local function registered_actor(info, row, reader, fixed_id)
     local witness = resource_key(info.state_actor_uri)
     local expected = resource_key(row.instance_visual or row.asset)
     local source = resource_key(info.source_uri)
-    if not witness or not source or (source ~= expected and source ~= row.setup_source and source ~= row.setup_visual)
-        or (witness ~= expected and witness ~= resource_key(row.asset)
-            and witness ~= row.setup_source and witness ~= row.setup_visual) then return false end
+    if not witness or not source or (source ~= expected and source ~= row.setup_source and source ~= row.setup_visual) then
+        return false
+    end
+    if witness ~= expected and witness ~= resource_key(row.asset)
+        and witness ~= row.setup_source and witness ~= row.setup_visual then
+        local ok, matched = pcall(settlement_selector, assembly, native, info, row, witness, expected, fixed_id)
+        if not ok or not matched then return false end
+        info.settlement_selector = true
+        return true
+    end
     local actor = witness:match("^gamedesign/npc/character/wmpstatic/private/([^/]+)/")
         or witness:match("^gamedesign/npc/character/[^/]+/([^/]+)/data/")
     return actor == row.npc:lower()
@@ -776,7 +828,7 @@ local function verify_process_face(assembly, row, input, native, info, visual)
         and info.route ~= "creator" and info.route ~= "event" then
         return nil, "native_face_setup_unverified"
     end
-    if not registered_actor(info, row, native.reader, row.face_fixed_id) then
+    if not registered_actor(assembly, native, info, row, row.face_fixed_id) then
         return nil, "native_face_receiver_unverified"
     end
     if resource_key(input:call("get_URI")) ~= resource_key(visual)
@@ -872,8 +924,7 @@ local function observe_input(self, driver, info, row, input, key)
     if rebound and resource_key(input:call("get_URI")) ~= key then return reject("private_setup_uri_mismatch") end
     local body_id = row.body_id or row.outfit
     if row.relay_fixed_id then
-        local reader = driver.native.reader
-        if not registered_actor(info, row, reader, row.relay_fixed_id) then
+        if not registered_actor(self, driver.native, info, row, row.relay_fixed_id) then
             return reject("parent_relay_native_identity_unverified")
         end
     end
@@ -900,7 +951,7 @@ local function observe_input(self, driver, info, row, input, key)
     end
     if not reused and row.face_route == "preserve_native_opposite_core" then
         local ok, retained = pcall(function()
-            local source, reader = input, driver.native.reader
+            local source = input
             local model = source:get_field("_ModelData")
             local face = model and model:get_field("_FaceInfo")
             local prefab = face and face:get_field("_Prefab")
@@ -911,7 +962,7 @@ local function observe_input(self, driver, info, row, input, key)
                 (native_appearance and appearance and
                  resource_key(appearance:call("get_URI")) == resource_key(native_appearance)) or
                 (not native_appearance and appearance == nil)
-            return registered_actor(info, row, reader, row.preserved_native_fixed_id)
+            return registered_actor(self, driver.native, info, row, row.preserved_native_fixed_id)
                 and source:get_field("_ParamPackOwCategory") == row.native_core
                 and appearance_matches
                 and prefab and resource_key(prefab:call("get_Path")) == resource_key(row.hunter_face_prefab or row.preserved_native_face_uri)
@@ -1008,6 +1059,19 @@ local function observe_input(self, driver, info, row, input, key)
         passthrough=not rebound, rebound=rebound, acknowledges_rule=false, generation=driver.generation}
 end
 
+-- Keep shared map appearances gated by their native ID. For a direct settlement
+-- the published prefab identifies the receiver of that same creator input.
+local function setup_receiver(row, info, native)
+    if not row.setup_native_id or info.state_native_id ~= false then return true end
+    if not row.settlement_prefab or info.route ~= "creator" or not info.object
+        or not native:same(info.visual_data, info.source)
+        or info.source:get_type_definition():get_full_name() ~= "app.user_data.NpcVisualSetting" then return false end
+    local name = info.object:call("get_Name")
+    if not name or row.settlement_prefab ~= "gamedesign/accessory/_prefab/player/" .. name:lower() .. ".pfb.18" then return false end
+    info.settlement_selector = true
+    return true
+end
+
 function Assembly:observe(driver, info)
     if (self.stage ~= "active" and self.stage ~= "published") or not info.input_event then return nil end
     local key = resource_key(info.source_uri)
@@ -1021,7 +1085,7 @@ function Assembly:observe(driver, info)
         observed = observe_input(self, driver, info, row, info.source, key)
         if observed and observed.entry then return observed end
     end
-    if setup and (not setup.setup_native_id or info.state_native_id ~= false) then
+    if setup and setup_receiver(setup, info, driver.native) then
         local input, reason = self:setup_input(setup)
         if input then return observe_input(self, driver, info, setup, input, setup.setup_visual) end
         self.readback = self.readback or {}
@@ -1123,7 +1187,7 @@ function Assembly:small_wyverian_received(entry, info, driver)
         return false
     end
     if not proof or entry.small_wyverian ~= proof or entry.life_key ~= info.life_key
-        or info.family ~= "wyverian_small" or not registered_actor(info, row, native.reader, proof.fixed_id)
+        or info.family ~= "wyverian_small" or not registered_actor(self, native, info, row, proof.fixed_id)
         or not native:owns_input(info, entry.replacement) then
         return reject("small_wyverian_receiver_unverified")
     end

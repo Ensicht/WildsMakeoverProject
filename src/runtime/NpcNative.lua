@@ -595,6 +595,10 @@ function Native:alive(info)
         or not self:same(info.owner:get_field("_Owner"), info.object)) then return false end
     if info.creator and (info.owner:get_field("_Access") ~= nil
         or not self:same(self:component(info.object, "app.NpcVisualCreator"), info.creator)) then return false end
+    -- A selector verified in place of a fixed ID must still belong to this creator.
+    if info.settlement_selector and not self:same(info.creator:get_field("_VisualData"), info.visual_data) then
+        return false
+    end
     if info.setupper and (info.owner:get_field("_Access") ~= nil
         or not self:same(self:component(info.object, "app.EventModelSetupper"), info.setupper)
         or not self:same(info.setupper:get_field("_VisualController"), info.owner)) then return false end

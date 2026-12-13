@@ -1,8 +1,8 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.1.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.1` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后直接重建即可同步到安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.2.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
-在发行页下载的 `WildsMakeoverProject_v1.3.1_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
+交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
 ~~~powershell
 python -B tools/build_release.py --native native-inputs --out dist
@@ -13,7 +13,31 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 原生模块复编
 
-源码 ZIP 同时包含十个原生模块的 C++ 源码和固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。可用 `--target` 单独编译指定模块，并将输出放进同一个原生目录供构建器读取。1.3.1 沿用 1.3.0 已实机验收的静态装配 DLL，其链接工具版本为 MSVC 14.43.34808。用 MSVC 14.44 重新编译这个模块会得到不同哈希。复建正式安装包时请沿用源码包附带的固定原生输入。
+源码 ZIP 包含 10 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
+
+### 骨架与接地资源
+
+两个骨架后端共用 `natives/STM/WMPSkeleton`。安装包在该目录下仅放两份原生人类骨架，固定约束统一放在 `natives/STM/WildsMakeoverProject/Constraints`。普通退出回收 `WMPSkeleton/Constraints` 中生成的接地曲线并移除空目录，确认卸载时才另外回收通过结构与内容校验的派生骨架。清理器不扫描 BoneSystem。旧版 BoneSystemForNPC/Constraints 仅清理同格式、同模板的生成曲线和空目录。安装资源仍由 Mod 管理器处理。
+
+### 会话清理器与静态装配模块
+
+`WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。
+
+1.3.2 的这两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
+
+~~~powershell
+python -B tools/rebuild_native.py --target uninstall --target session --msvc-root "C:/VS/VC/Tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10" --mingw "C:/llvm-mingw/bin" --out out/native
+~~~
+
+对照 `out/native/native-rebuild.json`，两个目标的 `identical` 都应为 `true`。失败时查看对应子目录的 `compile.log` 和实际摘要。只复编这两个目标时，打包还需要其余 9 个 DLL。
+
+改动清理器或共用代码后，按以下顺序更新发行输入。
+
+1. 先单独编译 `--target uninstall`。确认编译成功，取 `out/native/uninstall/WMPUninstall.exe` 的 SHA-256。新文件与旧清单不同，构建器会报告摘要不符。
+2. 将这 32 个字节按原顺序写入 `src/native/session/source/UninstallToolDigest.hpp` 的 `tool_digest`，再单独编译 `--target session`，得到 `out/native/session/WMPStaticSession.dll`。
+3. 在 `source_manifest.json` 中更新 `reframework/plugins/` 下这两项的 SHA-256，再运行上面的双目标命令核对。将这两个文件按各自子目录放入包含其余原生输入的构建目录，使用 `tools/build_release.py --native` 指向该目录，构建后再用 `--check` 复核。
+
+`lua54 tests/uninstall.lua` 核对菜单确认、取消、停用失败重试与进度。原生清理握手测试 `tests/native_uninstall.cpp` 仅在独立测试目录中使用。另用 `tests/native_retired_identity.cpp` 核对旧进程号复用和访问受限时的识别。`tests/native_static_recovery.cpp` 用新的本地 NTFS 目录核对旧静态资源的清理和保留范围，两个测试都不需要安装游戏。
 
 ## 首次菜单语言
 
@@ -21,7 +45,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test2 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test3 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -39,11 +63,15 @@ WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Wo
 下载原版 [SKS 1.26.0 发布页](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 的安装 ZIP 交给构建器核对，不需要安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
 
 ~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch
+python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
 
 发行源码里已固定兼容 ZIP 字节。普通 WMP 源码重建直接使用该文件。要测试改过的兼容补丁，请在 `compatibility/manifest.json` 更新对应 ZIP 名和 SHA-256，使用上文构建器接口核对。SKS 本体仍由玩家单独安装。
+
+切图回收由 WMP 的原生加载回调协调。已匹配的 SKS 兼容入口以同一次切图的票据确认原有退场流程收尾，随后 WMP 最多发起一次 REF 主 Lua 收集。过期确认交给 REF 常规回收。场景内单个角色退场仍走实例级清理，兼容模块按原生接口和源码结构识别能力。UBS 路线中，WMP 会在原生加载期释放主 Lua 内已隔离的旧骨架登记。BoneSystem 路线的独立 Lua 继续由其原有入口管理。
+
+在项目根目录分别运行 lua tests/npc_scene_reclamation.lua 和 lua tools/sks_compatibility/TestSceneLifetime.lua，核对加载窗口、当前票据、重入和旧伴随接口。
 
 ## 静态 NPC 接管回归
 

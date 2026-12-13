@@ -13,6 +13,7 @@ from build_current import no_links, sha256
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "src/native"
 TARGETS = {
+    "uninstall": "WMPUninstall.exe",
     "session": "WMPStaticSession.dll",
     "guard-status": "WMPLifetimeGuardStatus.dll",
     "forefoot": "WMPForefoot.dll",
@@ -31,7 +32,7 @@ SHARED = ["-shared", "-Wl,--no-insert-timestamp"]
 def pins():
     base = json.loads((ROOT / "source_manifest.json").read_bytes())["files"]
     entries = {Path(path).name: value["sha256"] for path, value in base.items()
-               if path.endswith(".dll")}
+               if path.endswith(".dll") or path=="reframework/plugins/WMPUninstall.exe"}
     return {component: entries[name] for component, name in TARGETS.items()}
 
 
@@ -61,7 +62,11 @@ def msvc(component, target, framework, msvc_root, sdk_root):
                    "/DNTDDI_VERSION=0x0A000000", f"/I{sdk / 'include'}",
                    f"/I{sdk / 'dependencies'}", f"/I{lua}", f"/I{source / 'generated'}",
                    f"/I{ROOT / 'vendor/zstd'}", "/LD", source / "source/Session.cpp",
-                   "zstddeclib.obj", lib, "bcrypt.lib"]
+                   NATIVE / "guard-status/LifetimeGuardStatus.cpp", "zstddeclib.obj", lib, "bcrypt.lib"]
+    elif component == "uninstall":
+        command = [*standard, "/permissive-", "/DNOMINMAX", "/D_WIN32_WINNT=0x0A00",
+                   "/DNTDDI_VERSION=0x0A000000", f"/I{sdk / 'dependencies'}", source / "Uninstall.cpp",
+                   "bcrypt.lib", "user32.lib"]
     elif component == "guard-status":
         command = [compiler, "/nologo", "/std:c++17", "/W4", "/WX", "/O2", "/MT",
                    f"/I{lua}", "/LD", source / "LifetimeGuardStatus.cpp", lib]
@@ -137,7 +142,7 @@ def build(component, folder, framework, bin_dir, msvc_root, sdk_root):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "compile.log").write_bytes(b"")
     target = folder / TARGETS[component]
-    if component in {"session", "guard-status", "stock-face-gate", "visibility"}:
+    if component in {"uninstall", "session", "guard-status", "stock-face-gate", "visibility"}:
         command, env = msvc(component, target, framework, msvc_root, sdk_root)
         if component == "session":
             run([command[0], "/nologo", "/c", "/TC", "/O2", "/MT", "/W3", "/Brepro",

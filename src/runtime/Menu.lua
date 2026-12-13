@@ -38,6 +38,22 @@ local labels = {
         restore_category = "恢复本类别默认设置",
         small_foot_pose_hint = "（下次启动游戏时生效）",
         refresh = "刷新套装列表", report = "写出报告",
+        uninstall = "卸载本 Mod", uninstall_cancel = "取消", uninstall_confirm = "确认停用并清理",
+        uninstall_warning = "确认后立即停用 WMP，并在游戏内永久删除 WMP 自己生成的配置、缓存、报告和静态文件。删除后无法恢复。",
+        uninstall_next = "清理结束后，请完全退出游戏，再用 Mod 管理器卸载 WMP 安装包。",
+        uninstall_failed = "未能登记清理请求。WMP 保持原状，请重试。",
+        uninstall_stopping = "WMP 已停用。正在停止各组件…",
+        uninstall_cleaning = "WMP 已停用。正在清理文件，请暂时不要退出游戏。",
+        uninstall_done = "清理完成。WMP 已停用。",
+        uninstall_error = "清理失败。WMP 已停用，请重试。",
+        uninstall_unavailable = "WMP 已停用。无法读取清理进度，尚不能确认清理结果。",
+        uninstall_counts = "文件 %d · 文件夹 %d · 失败 %d",
+        uninstall_report = "失败报告（相对于游戏目录）",
+        uninstall_retry = "重试清理",
+        uninstall_incomplete = "部分组件未能确认停用，尚未开始清理。请重试，若仍失败请重载脚本。",
+        uninstall_retry_stop = "重试停用",
+        uninstall_reloaded = "脚本已重载，旧脚本已停止。可以继续清理。",
+        uninstall_continue = "继续清理",
         force_runtime = "强制运行时装配（重启游戏后生效）",
         static_inactive = "NPC 外观预生成未就绪",
         static_detail = "NPC 外观预生成状态", static_counts = "已准备 %d 个状态，已核对 %d 次原生装配",
@@ -103,6 +119,22 @@ local labels = {
         restore_category = "Restore section defaults",
         small_foot_pose_hint = "(Applies on next game launch)",
         refresh = "Reload outfits", report = "Write report",
+        uninstall = "Uninstall this Mod", uninstall_cancel = "Cancel", uninstall_confirm = "Disable WMP and clean up",
+        uninstall_warning = "This disables WMP immediately and permanently deletes WMP-generated settings, caches, reports and static files while the game is running. This cannot be undone.",
+        uninstall_next = "After cleanup, exit the game completely. Then uninstall WMP with your mod manager.",
+        uninstall_failed = "Could not schedule cleanup. WMP is unchanged. Please try again.",
+        uninstall_stopping = "WMP is disabled. Stopping components…",
+        uninstall_cleaning = "WMP is disabled. Cleaning up files. Please keep the game running.",
+        uninstall_done = "Cleanup complete. WMP is disabled.",
+        uninstall_error = "Cleanup failed. WMP is disabled. Please try again.",
+        uninstall_unavailable = "WMP is disabled. Cleanup progress is unavailable. The result could not be verified.",
+        uninstall_counts = "Files %d · Folders %d · Failed %d",
+        uninstall_report = "Failure report (relative to the game folder)",
+        uninstall_retry = "Retry cleanup",
+        uninstall_incomplete = "Some components could not confirm shutdown. Cleanup has not started. Retry, or reload scripts if this persists.",
+        uninstall_retry_stop = "Retry shutdown",
+        uninstall_reloaded = "Scripts reloaded. The previous scripts have stopped. You can continue cleanup.",
+        uninstall_continue = "Continue cleanup",
         force_runtime = "Force runtime assembly (requires restart)",
         static_inactive = "NPC appearance preparation unavailable",
         static_detail = "NPC appearance preparation", static_counts = "%d states prepared, %d native setups verified",
@@ -752,8 +784,111 @@ function Menu:report_button(imgui, main, t)
     end
 end
 
+-- 使用 REF 已有的窗口绘图接口。百分比文本占一行，进度条画在同一行右侧。
+local function uninstall_bar(imgui, percent, failed)
+    local label = math.floor(percent) .. "%"
+    local list = imgui.get_window_draw_list and imgui.get_window_draw_list()
+    if list and list.add_line and imgui.get_cursor_screen_pos then
+        local origin, size = imgui.get_cursor_screen_pos(), imgui.calc_text_size("100%")
+        local x, y = origin.x + size.x + 10, origin.y + size.y / 2
+        local width = math.min(size.y * 20, imgui.get_window_size().x - imgui.get_cursor_pos().x - size.x - 42)
+        if width > 0 then
+            local height = math.max(3, size.y * 0.55)
+            list:add_line({x,y}, {x+width,y}, 0xff484441, height)
+            if percent > 0 then
+                list:add_line({x,y}, {x+width*percent/100,y}, failed and Text.feedback_color or 0xff79c375, height)
+            end
+        end
+    else
+        local filled = math.floor(percent / 5)
+        label = label .. " [" .. ("#"):rep(filled) .. ("-"):rep(20 - filled) .. "]"
+    end
+    imgui.text(label)
+end
+
+local function uninstall_status(imgui, main, t)
+    if main.uninstall_incomplete then
+        Text.wrap(imgui, t.uninstall_incomplete, Text.feedback_color)
+        if main.last_error then Text.wrap(imgui, one_line(main.last_error.message)) end
+        if imgui.button(t.uninstall_retry_stop .. "##WMPRetryShutdown") then main:stop_for_uninstall() end
+        return
+    end
+    local progress, reason, report = main:uninstall_progress()
+    if not progress then
+        Text.wrap(imgui, t.uninstall_unavailable, Text.feedback_color)
+        Text.wrap(imgui, one_line(reason))
+        return
+    end
+    local failed = reason ~= nil or progress.state == "failed"
+    -- 仅新的 Lua 状态可以接续上一轮未完成的停用，等待用户确认后再启动清理。
+    local resume = main.uninstall_reloaded and progress.state == "stopping"
+    local label = failed and t.uninstall_error or resume and t.uninstall_reloaded or t["uninstall_" .. progress.state]
+    Text.wrap(imgui, label, failed and Text.feedback_color or nil)
+    uninstall_bar(imgui, progress.percent, failed)
+    Text.wrap(imgui, t.uninstall_counts:format(progress.files, progress.folders, progress.failed))
+    if failed then
+        if reason then Text.wrap(imgui, one_line(reason)) end
+        if report then
+            Text.wrap(imgui, t.uninstall_report)
+            Text.wrap(imgui, report)
+        end
+        if imgui.button(t.uninstall_retry .. "##WMPRetryUninstall") then main:begin_uninstall() end
+    elseif resume then
+        if imgui.button(t.uninstall_continue .. "##WMPContinueUninstall") then
+            main.uninstall_reloaded = nil
+            main:begin_uninstall()
+        end
+    elseif progress.state == "done" then
+        Text.wrap(imgui, t.uninstall_next)
+    end
+end
+
+local function cancel_uninstall(menu)
+    menu.confirm_uninstall, menu.uninstall_failure = nil, nil
+end
+
+function Menu:uninstall(imgui, main, t)
+    imgui.separator()
+    if not self.confirm_uninstall then
+        if imgui.button(t.uninstall .. "##WMPUninstall") then self.confirm_uninstall = true end
+        return
+    end
+    Text.wrap(imgui, t.uninstall_warning, Text.feedback_color)
+    if imgui.button(t.uninstall_cancel .. "##WMPCancelUninstall") then
+        cancel_uninstall(self)
+        return
+    end
+    if imgui.button(t.uninstall_confirm .. "##WMPConfirmUninstall") then
+        local ok, reason = main:request_uninstall()
+        if ok then
+            cancel_uninstall(self)
+            uninstall_status(imgui, main, t)
+            return
+        end
+        self.uninstall_failure = reason or "unavailable"
+    end
+    Text.wrap(imgui, t.uninstall_next)
+    if self.uninstall_failure then
+        Text.wrap(imgui, t.uninstall_failed, Text.feedback_color)
+        Text.wrap(imgui, one_line(self.uninstall_failure))
+    end
+end
+
+local function errors(imgui, main)
+    local first = main.startup_failure or main.last_error
+    if first then Text.wrap(imgui, first.stage .. ": " .. first.message) end
+    local receipt = main.receipt_failure
+    if receipt and receipt ~= first then
+        Text.wrap(imgui, receipt.stage .. ": " .. receipt.message)
+    end
+end
+
 function Menu:diagnostics(imgui, main, t, language)
-    if not imgui.tree_node(t.diagnostics .. "##WMPDiagnostics") then self.diagnostics_open = false; return end
+    if not imgui.tree_node(t.diagnostics .. "##WMPDiagnostics") then
+        self.diagnostics_open = false
+        cancel_uninstall(self)
+        return
+    end
     local assembly = self.assembly_status
     if assembly then
         local detail = t.static_detail .. " · " .. tostring(assembly.stage)
@@ -830,7 +965,8 @@ function Menu:diagnostics(imgui, main, t, language)
         end
         imgui.end_table()
     end
-    if main.last_error then Text.wrap(imgui,main.last_error.stage .. ": " .. main.last_error.message) end
+    errors(imgui, main)
+    self:uninstall(imgui, main, t)
     imgui.tree_pop()
 end
 
@@ -878,6 +1014,7 @@ end
 
 function Menu:settings(imgui, main, t, language)
     if not imgui.tree_node(t.settings .. "##WMPSettings") then
+        cancel_uninstall(self)
         self.diagnostics_open = false
         return
     end
@@ -924,11 +1061,17 @@ function Menu:draw(imgui, main)
     local settings = App.settings_view(main)
     self.active_npc_mode = main.active_npc_mode
     self.npc_mode = settings and settings.npc and settings.npc.replacement_mode
-    local language = settings and settings.general.language or default_language
+    local language = settings and settings.general.language or self.uninstall_language or default_language
     local t = labels[language] or labels[default_language]
     if not imgui.tree_node(t.title .. "##WildsMakeoverProject") then
         self.compatibility_open, self.diagnostics_open = {}, false
+        cancel_uninstall(self)
         if self.face_panel then self.face_panel:close() end
+        return
+    end
+    if main.uninstall_pending then
+        uninstall_status(imgui, main, t)
+        imgui.tree_pop()
         return
     end
     if main.ready and main.replacement then
@@ -943,6 +1086,7 @@ function Menu:draw(imgui, main)
         local rules_open = self.replacement:draw(imgui,main,language,result,face_panel)
         if not rules_open and self.face_panel then self.face_panel:close() end
         self:settings(imgui, main, t, language)
+        if main.uninstall_pending then imgui.tree_pop(); return end
         if imgui.tree_node(t.expressions .. "##WMPExpressions") then
             self:expression_settings(imgui, main, t)
             reset_category(self,imgui,main,t,"expressions")
@@ -970,9 +1114,7 @@ function Menu:draw(imgui, main)
         Text.colored(imgui, main.status == "initialization_failed" and t.failed or t.starting, Text.feedback_color)
     end
     if not (main.ready and main.replacement) then self:feedback(imgui, t, false) end
-    if main.last_error and (not main.ready or not main.replacement) then
-        Text.wrap(imgui, main.last_error.stage .. ": " .. main.last_error.message)
-    end
+    if not main.ready or not main.replacement then errors(imgui, main) end
     if main.ready and settings then self:language(imgui, main, t) end
     imgui.tree_pop()
 end

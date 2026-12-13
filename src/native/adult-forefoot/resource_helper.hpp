@@ -16,7 +16,7 @@ enum Status {
     CleanupFailed = 24
 };
 constexpr const char* ik_path = "Motion/NPC/Decorate/IkLeg/NpcIkLeg_Default.ikleg2";
-constexpr const char* fingers_path = "BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns";
+constexpr const char* fingers_path = "WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns";
 constexpr const char* layer_type = "via.motion.JointConstraintsLayer";
 
 struct Diagnostic {

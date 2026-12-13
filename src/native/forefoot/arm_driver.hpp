@@ -31,7 +31,7 @@ template<class Memory> bool span(const Memory& m, Address p, size_t n, size_t si
         && p <= UINTPTR_MAX - n * size && m.range(p, n * size, false));
 }
 inline std::string path(unsigned mask) {
-    if (!mask) return "BoneSystemForNPC/Constraints/WyverianPinky_DSG.jcns";
+    if (!mask) return "WildsMakeoverProject/Constraints/WyverianPinky_DSG.jcns";
     char suffix[8]{};
     std::snprintf(suffix, sizeof(suffix), "%02x", mask);
     return std::string("WildsMakeoverProject/Constraints/WyverianPinkyArm_") + suffix + ".jcns";

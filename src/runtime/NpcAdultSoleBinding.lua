@@ -23,11 +23,18 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
         shoes[#shoes+1] = {ankle=ankle,heel=heel,rest=rest,reference=profile[side].foot}
     end
 
+    local function missing_pose(shoe)
+        local current, reason = owns_joints(true, shoe)
+        if not current then return reason or "rebind" end
+        return "pending"
+    end
+
     local function tick()
-        if not owns_joints(false) then return "rebind" end
+        local owned, reason = owns_joints(false)
+        if not owned then return reason or "rebind" end
         for _,shoe in ipairs(shoes) do
             local driven = rotation(read(shoe.ankle,"get_Rotation"))
-            if not driven then return "pending" end
+            if not driven then return missing_pose(shoe) end
             local delta = sole.local_heel(shoe.reference,driven)
             if not delta then return "pending" end
             shoe.delta = delta
