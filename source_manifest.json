@@ -483,7 +483,7 @@
       "source": "src/runtime/NpcAdultMeasuredSoles.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSoleBinding.lua": {
-      "sha256": "63121965c5a06154cfd190ab8af1e52ffa452641c72f81de5c11b275162a8978",
+      "sha256": "a50c3a8e48cf0b07ae46571d03228619a1865fd97a9af30c7522e69ec2358c72",
       "source": "src/runtime/NpcAdultSoleBinding.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSoleContact.lua": {
@@ -803,7 +803,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "11d78fe6b05f227a1b25fc929e4ecbe4f67724efd76d59cfab75239db502da81",
+      "sha256": "f88be3f7454d070625844ab7a4a6498296e9c7df15c90c387ac3d72a00f4e1d7",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {

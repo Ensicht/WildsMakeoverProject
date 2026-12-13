@@ -35,13 +35,20 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile)
 
     local new_rotation = Quaternion.new
     local left,right = shoes[1],shoes[2]
+    local function missing_pose(shoe)
+        local current, reason = owns_joints(true, shoe)
+        if not current then return reason or "rebind" end
+        return "pending"
+    end
+
     local function tick()
-        if not owns_joints(false) then return "rebind" end
+        local owned, reason = owns_joints(false)
+        if not owned then return reason or "rebind" end
         -- 两侧都就绪才写入。中间值只保留在本次调用的局部变量中。
         local lx,ly,lz,lw = solve(left)
-        if not lx then return "pending" end
+        if not lx then return missing_pose(left) end
         local rx,ry,rz,rw = solve(right)
-        if not rx then return "pending" end
+        if not rx then return missing_pose(right) end
         set_rotation:call(left.heel,new_rotation(lw,lx,ly,lz))
         set_rotation:call(right.heel,new_rotation(rw,rx,ry,rz))
         return "applied"
