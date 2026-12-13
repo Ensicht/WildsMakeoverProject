@@ -200,7 +200,9 @@ struct Cleanup {
             if (!GetFileInformationByHandle(file.value,&info)) {
                 issue("无法确认文件身份 / file identity",path,GetLastError());continue;
             }
-            if ((index && !index_owned(key,contents(file.value))) ||
+            // 仅对两个固定索引名接受实际长度为零的中断写入。读失败不等同于空文件。
+            const bool empty_index = index && info.nFileSizeHigh == 0 && info.nFileSizeLow == 0;
+            if ((index && !empty_index && !index_owned(key,contents(file.value))) ||
                 (zone==Scope::derived && !skeleton_owned(key,contents(file.value))) ||
                 (zone==Scope::geometry && !geometry_owned(key,contents(file.value),reference))) {
                 ++stats.retained;continue;

@@ -43,7 +43,12 @@ end
 
 function Main:error(stage, failure)
     local entry = { stage = stage, message = App.failure_text(failure) }
-    self.last_error = entry
+    -- 不让后续写报告失败盖住真正阻止菜单启动的错误。
+    if stage == "startup" then self.startup_failure = entry end
+    if stage == "startup_receipt" then self.receipt_failure = entry end
+    if self.startup_failure or stage ~= "startup_receipt" or not self.ready then
+        self.last_error = self.startup_failure or entry
+    end
     if #self.errors < 16 then self.errors[#self.errors + 1] = entry end
     if self.env.log then pcall(self.env.log.error, "[WildsMakeoverProject] " .. stage .. ": " .. entry.message) end
 end
@@ -88,21 +93,7 @@ function Main:watch_saved_outfits()
     end)
 end
 
--- REF logs invalid UTF-8 and returns false. Preserve valid spans and spell
--- out the exact offending bytes, including an incomplete trailing sequence.
-local function report_text(text)
-    local _, bad = utf8.len(text)
-    if not bad then return text end
-    local pieces, start = {}, 1
-    repeat
-        pieces[#pieces+1] = text:sub(start, bad-1)
-        pieces[#pieces+1] = ("\\x%02X"):format(text:byte(bad))
-        start = bad + 1
-        _, bad = utf8.len(text, start)
-    until not bad
-    pieces[#pieces+1] = text:sub(start)
-    return table.concat(pieces)
-end
+local report_text = App.report_text
 
 local function report_copy(source, seen)
     if seen[source] then return seen[source] end
@@ -502,7 +493,7 @@ function Main:install(entry_us)
     return self.ready, self.last_error
 end
 
-function Main:write_startup_receipt(timing, waiting, late)
+local function write_startup_receipt(self, timing, waiting, late)
     if self.uninstall_pending then return false, "uninstall_pending" end
     local native = self.env.WMPStaticSession
     local keep_initial = self.active_npc_mode == "static" and native and type(native.startup_timing) == "function"
@@ -513,10 +504,24 @@ function Main:write_startup_receipt(timing, waiting, late)
         local value = self:snapshot(false, true)
         if timing then timing:advance(late and "late_startup_receipt_dump" or "startup_receipt_dump") end
         local ok, failure = write_report(self.env.json.dump_file, "WildsMakeoverProject/Startup.json", value)
-        if not ok or failure == false then self:error("startup_receipt", ok and "write_failed" or failure) end
+        if not ok or failure == false then
+            self:error("startup_receipt", ok and "write_failed" or failure)
+        else
+            self.receipt_failure = nil
+        end
         if timing then timing:advance(next_stage, nil, (not ok or failure == false) and "write_failed" or "written") end
     elseif timing then timing:advance(next_stage) end
     if timing then timing:save() end
+end
+
+-- 启动快照只用于诊断。即使组件只初始化了一半也要注册排障菜单。
+function Main:write_startup_receipt(timing, waiting, late)
+    local ok, result, detail = pcall(write_startup_receipt, self, timing, waiting, late)
+    if not ok then
+        self:error("startup_receipt", result)
+        return false, self.receipt_failure.message
+    end
+    return result, detail
 end
 
 function Main:startup_timing_report()

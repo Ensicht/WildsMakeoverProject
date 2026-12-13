@@ -62,7 +62,7 @@ def msvc(component, target, framework, msvc_root, sdk_root):
                    "/DNTDDI_VERSION=0x0A000000", f"/I{sdk / 'include'}",
                    f"/I{sdk / 'dependencies'}", f"/I{lua}", f"/I{source / 'generated'}",
                    f"/I{ROOT / 'vendor/zstd'}", "/LD", source / "source/Session.cpp",
-                   "zstddeclib.obj", lib, "bcrypt.lib"]
+                   NATIVE / "guard-status/LifetimeGuardStatus.cpp", "zstddeclib.obj", lib, "bcrypt.lib"]
     elif component == "uninstall":
         command = [*standard, "/permissive-", "/DNOMINMAX", "/D_WIN32_WINNT=0x0A00",
                    "/DNTDDI_VERSION=0x0A000000", f"/I{sdk / 'dependencies'}", source / "Uninstall.cpp",

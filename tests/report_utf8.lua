@@ -58,3 +58,40 @@ main.skeleton, main.hunters=nil,{report=function() error("hunter error") end}
 ok, detail=main:report()
 assert(not ok and detail:find("hunter error",1,true))
 print("PASS report-only UTF-8 retry, Chinese text, escaped key collision, shared branches, no healthy-path scan and write failures")
+
+-- A report failure must never hide the first startup failure.
+local App = require("WildsMakeoverProject.App")
+local raw = "loadlib: " .. string.char(0xd5, 0xd2, 0xb2, 0xbb)
+assert(utf8.len(App.failure_text(raw)))
+assert(utf8.len(App.failure_text(string.rep("a",1023) .. "中")))
+local function instance(ready)
+    return setmetatable({ready=ready, errors={}, options={}, env={json={dump_file=function()return false end}},
+        snapshot=function()return {ready=ready} end},Main)
+end
+local broken=instance(false)
+broken:error("startup", "config_unreadable")
+broken:write_startup_receipt()
+assert(broken.last_error.stage=="startup" and broken.receipt_failure.message=="write_failed")
+assert(#broken.errors==2 and broken.errors[2].stage=="startup_receipt")
+local ready=instance(true)
+ready:write_startup_receipt()
+assert(ready.ready and not ready.last_error and ready.receipt_failure.stage=="startup_receipt")
+ready.snapshot=function()error("bad optional report")end
+ready:write_startup_receipt()
+assert(ready.ready and ready.receipt_failure.message:find("bad optional report",1,true))
+local Guard = require("WildsMakeoverProject.Compatibility.LifetimeGuard")
+local reads, attempts=0,0
+local env={package={loadlib=function() attempts=attempts+1; return nil,raw end},
+    WMPStaticSession={lifetimeguard_status=function()reads=reads+1;return {loaded=true,available=true}end}}
+local g=Guard.new(env)
+assert(g:start() and g:snapshot().external_loaded and attempts==0 and reads==1)
+for _=1,50 do g:snapshot() end
+assert(reads==1)
+assert(g:snapshot(true).external_loaded and reads==2 and attempts==0)
+assert(g:close())
+env.WMPStaticSession=nil
+g=Guard.new(env)
+assert(not g:start() and g:snapshot().message=="guard_probe_unavailable")
+env.package.loadlib=function()return function()return {loaded=true,available=false}end end
+assert(g:snapshot(true).external_loaded and g:snapshot().activity_unknown)
+print("PASS startup cause, secondary report failures, standalone status and refresh")

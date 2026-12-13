@@ -1440,13 +1440,26 @@ local function replace_index_snapshot(path, payload)
     if not json or type(json.dump_file) ~= "function" then
         return false, "json.dump_file unavailable"
     end
-    local ok, err = pcall(function()
-        json.dump_file(path, payload)
-    end)
-    if not ok then
-        return false, trim_text(err, 300)
+    local ok, result = pcall(json.dump_file, path, payload)
+    if not ok or result == false then
+        return false, ok and "index_write_failed" or trim_text(result, 300)
     end
     return true, "updated"
+end
+
+-- 扫描为空时才会读取旧索引。异常退出可能留下零字节文件，不把它交给 JSON 解析。
+local function load_index_file(path)
+    if fs and type(fs.read) == "function" and json and type(json.load_string) == "function" then
+        local ok, bytes = pcall(fs.read, path)
+        if ok and type(bytes) == "string" then
+            if bytes:sub(1, 3) == "\239\187\191" then bytes = bytes:sub(4) end
+            if not bytes:find("%S") then return nil, "index_empty" end
+            local decoded, value = pcall(json.load_string, bytes)
+            if decoded and type(value) == "table" then return value, path end
+            return nil, "index_invalid"
+        end
+    end
+    return load_json_file(path)
 end
 
 local function load_bone_system_index_snapshot()
@@ -1456,7 +1469,7 @@ local function load_bone_system_index_snapshot()
         return result, false, "disabled"
     end
     local path = config.bone_system_index_path or BONE_SYSTEM_INDEX_PATH
-    local data, loaded_path_or_error = load_json_file(path)
+    local data, loaded_path_or_error = load_index_file(path)
     if type(data) ~= "table" then
         return result, false, trim_text(loaded_path_or_error, 300)
     end
@@ -1651,7 +1664,7 @@ end
 
 local function load_target_index_paths()
     local paths = {}
-    local data, loaded_path_or_error = load_json_file(TARGET_INDEX_PATH)
+    local data, loaded_path_or_error = load_index_file(TARGET_INDEX_PATH)
     if type(data) ~= "table" then
         return paths, false, trim_text(loaded_path_or_error, 300)
     end

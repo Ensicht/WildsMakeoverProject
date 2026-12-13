@@ -6,9 +6,29 @@ local FaceRules = require("WildsMakeoverProject.FaceRules")
 local Rules = require("WildsMakeoverProject.ReplacementRules")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 
+-- REF logs invalid UTF-8 and returns false. Preserve valid spans and spell
+-- out the exact offending bytes, including an incomplete trailing sequence.
+local utf8_len = utf8 and utf8.len
+function App.report_text(text)
+    if not utf8_len then
+        return (text:gsub("[\128-\255]", function(c) return ("\\x%02X"):format(c:byte()) end))
+    end
+    local _, bad = utf8_len(text)
+    if not bad then return text end
+    local pieces, start = {}, 1
+    repeat
+        pieces[#pieces+1] = text:sub(start, bad-1)
+        pieces[#pieces+1] = ("\\x%02X"):format(text:byte(bad))
+        start = bad + 1
+        _, bad = utf8_len(text, start)
+    until not bad
+    pieces[#pieces+1] = text:sub(start)
+    return table.concat(pieces)
+end
+
 function App.failure_text(value)
     local ok, text = pcall(tostring, value)
-    return ok and text:sub(1, 1024) or ("unprintable_" .. type(value))
+    return ok and App.report_text(text:sub(1, 1024)) or ("unprintable_" .. type(value))
 end
 
 function App:skeleton_state()
