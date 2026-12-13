@@ -121,10 +121,10 @@ local function publication(npc, path, source, reason, with_face, options)
     end
     return plan, material, record
 end
-local function assemble(specs, retained)
+local function assemble(specs, retained, entrances)
     local plan = {schema="wmp.static-plan.v1", seed=123, states={}, face_sources={"preset:17"}}
     local coverage = {schema="wmp.static-coverage.v1",states={},materialized=0,unsupported=0,retained=0,plan_sha256="plan"}
-    local published = {schema="wmp.static-publication.v1",states={},published=0,plan_sha256="plan"}
+    local published = {schema="wmp.static-publication.v1",states={},published=0,plan_sha256="plan",settlement_entrances=entrances}
     local resources, loads = {}, {}
     for _, spec in ipairs(specs) do
         local choice, material, record = publication(table.unpack(spec,1,6))
@@ -1276,5 +1276,119 @@ do
     check("NPC101_00_002", "Acc000_052", "5c51abf62cfa799d", "dfda15867720ad66")
     check("NPC102_00_010", "Acc000_051", "d40c7e36709c0e51", "ec93871136722f42")
     check(alma, "Acc000_050", "1768eaa571de2580", "ee30a96b1a9581ba")
+    local function direct(variant, pass)
+        local npc = "NPC101_00_009"
+        local src = prefix .. "Main/" .. npc .. "/Data/" .. npc .. "_VisualSetting.user.3"
+        local stem = "792c94868917f6cc"
+        local path = prefix .. "WMPStatic/Private/" .. npc .. "/" .. stem .. "_VisualSetting.user.3"
+        local route = {state=path, target=path, status="leased",
+            prefab="natives/STM/GameDesign/Accessory/_Prefab/Player/Acc000_053.pfb.18"}
+        if variant == "closed" then route.status="prefab_lookup_closed"
+        elseif variant == "blocked" then route.status="blocked"
+        elseif variant == "wrong_target" then route.target=src end
+        local a = assemble({{npc,path,src,nil,true,{generic_shared=true,stem=stem,fixed_id=1}}},nil,{route})
+        a:warm_setup_inputs()
+        local d, service = driver(a)
+        d.native=Native.new({typeof=function(k) return k end},api,{
+            fixed_ids={[npc]=variant == "id" and 2 or 1},family=function()return "human" end})
+        local incoming = visual(npc,0,9,0)
+        incoming.uri=key(src)
+        local creator=object("app.NpcVisualCreator",{_VisualSetting=incoming,_VisualData=incoming})
+        if variant=="other_data" then
+            creator.fields._VisualData=visual(npc,0,9,0)
+            creator.fields._VisualData.uri=incoming.uri
+        elseif variant=="type" then incoming.name="app.user_data.NpcVisualSelector" end
+        local root=object("via.GameObject")
+        function root:call(method,ty)
+            if method=="get_Name" then return variant=="actor" and "Acc000_052" or "Acc000_053" end
+            if method=="getComponent(System.Type)" and ty=="app.NpcVisualCreator" then return creator end
+        end
+        local who=owner(npc)
+        who.fields._Owner=root
+        local tx=d:prepare("setup",who,incoming)
+        if pass then
+            assert(tx,variant)
+            equal(a.loads[key(path)],1,"already cached")
+            equal(tx.entry.reason,"static_prepared_input","private direct appearance")
+            d:attach(tx)
+            who.current=tx.replacement
+            if variant=="replaced" then creator.fields._VisualData=visual(npc,0,9,0) end
+            d:finish(tx,true)
+            equal(tx.accepted,variant~="replaced","same direct asset " .. variant)
+        else
+            equal(tx,nil,"rejected direct " .. variant)
+        end
+        equal(service.draws,nil,"no direct redraw")
+        equal(d.stats.dynamic_bind_calls,0,"no direct projection")
+    end
+    for _, t in ipairs({"stock","closed","replaced"}) do direct(t,true) end
+    for _, t in ipairs({"blocked","wrong_target","id","other_data","type","actor"}) do direct(t,false) end
+    print("PASS direct settlement fallback, identity, substitution and rollback")
     print("PASS settlement creator selectors, private setup, rejection and rollback")
+    -- The creator actually selected an alternate native VisualSetting. Do not
+    -- substitute the default just because it anchors the settlement prefab.
+    local function costume(npc, name, variant, pass)
+        local dir = prefix .. "Main/" .. npc .. "/Data/" .. npc
+        local private = prefix .. "WMPStatic/Private/" .. npc .. "/"
+        local anchor = private .. "1234567890abcdef_VisualSetting.user.3"
+        local asset = dir .. "_01_VisualSetting.user.3"
+        local a = assemble({
+            {npc, anchor, dir .. "_VisualSetting.user.3", nil, true, {stem="1234567890abcdef",fixed_id=1}},
+            {npc, asset, nil, nil, true, {stem="1122334455667788",fixed_id=1}},
+        })
+        local route = {prefab="natives/STM/GameDesign/Accessory/_Prefab/Player/" .. name .. ".pfb.18",
+            state=anchor, target=private .. "0123456789abcdef_Selector.user.3", status="leased"}
+        a.publication.settlement_entrances = {route}
+        local d, service = driver(a)
+        d.native = Native.new({typeof=function(k) return k end}, api, {
+            fixed_ids={[npc]=1}, family=function() return "human" end})
+        local row = a.accepted[key(asset)]
+        local incoming = a.resources[row.setup_visual]
+        incoming.uri = key(asset)
+        local data = object("app.user_data.NpcVisualSelector")
+        data.uri = key(dir .. "_VisualSelector.user.3")
+        local creator = object("app.NpcVisualCreator",{_VisualSetting=incoming, _VisualData=data})
+        local root = object("via.GameObject")
+        function root:call(method, ty)
+            if method == "get_Name" then return name end
+            if method == "getComponent(System.Type)" and ty == "app.NpcVisualCreator" then return creator end
+        end
+        local who = owner(npc)
+        who.fields._Owner = root
+        if variant == "closed" then route.status="prefab_lookup_closed"
+        elseif variant == "private" then data.uri=key(route.target)
+        elseif variant == "blocked" then route.status="blocked"
+        elseif variant == "other" then a.accepted[key(anchor)].npc="NPC102_00_999"
+        elseif variant == "id" then a.accepted[key(anchor)].relay_fixed_id=2
+        elseif variant == "anchor" then route.state=asset
+        elseif variant == "source" then row.setup_source=key(anchor)
+        elseif variant == "selector" then data.uri=key(dir .. "_02_VisualSelector.user.3")
+        elseif variant == "entry" then a.accepted[key(anchor)]=nil
+        elseif variant == "equipment" then incoming.fields._HunterEquipData.uri="other"
+        elseif variant == "slot" then incoming.fields._HunterEquipData.fields._ArmorData.fields._ArmorParts.fields[4].fields._ArmorID=77
+        elseif variant == "face" then incoming.fields._CharacterEditAppearance.uri="other" end
+        local tx = d:prepare("setup",who,incoming)
+        if pass then
+            assert(tx, variant .. ": " .. tostring(a.readback and a.readback[key(asset)]))
+            equal(tx.entry.reason,"static_native",variant)
+            equal(tx.replacement,incoming,"keep direct costume")
+            d:attach(tx)
+            who.current=incoming
+            if variant == "replaced" then creator.fields._VisualData=object(data.name) end
+            d:finish(tx,true)
+            equal(tx.accepted,variant~="replaced","same live creator " .. variant)
+        else
+            equal(tx,nil,"rejected costume " .. variant)
+        end
+        equal(creator.fields._VisualSetting,incoming,"do not change incoming " .. variant)
+        equal(service.draws,nil,"do not redraw")
+        equal(d.stats.dynamic_bind_calls,0,"no dynamic binding")
+    end
+    for _, case in ipairs({{"NPC102_00_010","Acc000_051"}, {"NPC101_00_002","Acc000_052"}, {alma,"Acc000_050"}}) do
+        for _, test in ipairs({"stock","private","closed","replaced"}) do costume(case[1],case[2],test,true) end
+        for _, test in ipairs({"blocked","other","id","anchor","source","selector","entry","equipment","slot","face"}) do
+            costume(case[1],case[2],test,false)
+        end
+    end
+    print("PASS settlement costume ownership, actor changes and equipment readback")
 end

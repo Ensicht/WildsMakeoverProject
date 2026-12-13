@@ -503,7 +503,7 @@
       "source": "src/runtime/NpcAdultSoleReference.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAssembly.lua": {
-      "sha256": "29827074b80c91f9c69769fb32c61f938140500ae521814013e646b325f4dbea",
+      "sha256": "b42aa040717c57948d3b23a771f552d357871f3409f37c4e8e74b7b0cb952d74",
       "source": "src/runtime/NpcAssembly.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcBinding.lua": {
