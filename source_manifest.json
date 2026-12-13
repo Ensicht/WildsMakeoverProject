@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "a031cc81b9fb14871cb15fb7e8a4c9921fd525aa42b95d3f40d9167f7784cacf",
+      "sha256": "d2621301178dee8e1698ce62cf08b581b2e101974b065fa38ac77500ca0ea545",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "245b88e314f8420bfce2f166da608ed5b11c8691b3a1f934959b372e0de61c8a",
+      "sha256": "e6e5e6f9e8a495da88ed439eb528ad4ae7598045947ab5df18941d5d9d184bdd",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/BoneSystemForNPC/Constraints/HumanAux_Female_01.jcns.102": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "e0f7b1ed1f0c89f7ebfcbbd0802fab73e42d821460f6cf0c6d7e9e23b79ad382",
+      "sha256": "21e61645862760f69e065d89ed493752cef7d561b645852304cbea8a42f9243b",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -643,7 +643,7 @@
       "source": "src/runtime/NpcSmallHeelResource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedPose.lua": {
-      "sha256": "0a47e296cc7fc791b436ba3d106d6d380ae81f75e732b1c3e5db24de3fe4e984",
+      "sha256": "259615666dbde5f6925545feb6181072c0270475de06b1097148f7639d8e9dcd",
       "source": "src/runtime/NpcSmallLinkedPose.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedRuntime.lua": {
@@ -743,7 +743,7 @@
       "source": "src/runtime/Remote/NativeApi.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/Runtime.lua": {
-      "sha256": "08d3440c3d930890fd5d8c4be03251d014fbf1f513681d947aabbbb1a9f0b889",
+      "sha256": "3f6a4932f712f7ee489b1a6aa02c3d9a63fdd818d69b10a083ce07be74728626",
       "source": "src/runtime/Remote/Runtime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Remote/SceneHooks.lua": {
@@ -956,5 +956,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.3-test28"
+  "version": "1.3.3-test29"
 }
