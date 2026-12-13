@@ -85,6 +85,31 @@ end
 print('PASS adult leg reload: bidirectional sources, verified retention, memo reuse, reach and unmodified inputs')
 
 local Wyverian = assert(loadfile("src/runtime/NpcWyverianLegs.lua"))()
+local Placement = assert(loadfile("src/runtime/NpcAdultSolePlacement.lua"))()
+local fixed = "WildsMakeoverProject/Constraints/WMPAdultSupport"
+local temporary = "WMPSkeleton/Constraints/WMPAdultSupport"
+local file = assert(io.open("assets/adult_support/WMPAdultSupportPlace.jcns.102", "rb"))
+local template = file:read("a")
+file:close()
+local curves = {["$natives/STM/" .. fixed .. "Place48.jcns.102"] = template}
+local writes = 0
+local prepare = Placement.new({
+    read = function(path) return curves[path] end,
+    write_new = function(path, bytes)
+        assert(path:find("$natives/STM/" .. temporary, 1, true) == 1)
+        assert(curves[path] == nil and #bytes == 816)
+        writes = writes + 1
+        curves[path] = bytes
+        return true
+    end,
+}, Resource)
+for _, lift in ipairs({0.075, 0, -0.0352}) do
+    local plan = assert(prepare(lift))
+    assert(prepare(lift) == plan and math.abs(plan.metres - lift) < 1e-7)
+    local path = ("$natives/STM/" .. temporary .. "Geometry%08x.jcns.102"):format(plan.token)
+    assert(curves[path] == template:sub(1, 0x254) .. string.pack("<f", lift * 100):rep(3) .. template:sub(0x261))
+end
+assert(writes == 3)
 local function support_fixture(height, measured)
     local layers = {}
     local root, transform, ik, constraints = {id=1}, {id=2}, {id=3}, {id=4}
@@ -92,9 +117,10 @@ local function support_fixture(height, measured)
     local zero = vector(0,0,0)
     transform.Scale, ik.GameObject, ik.EnableGroundAdjust = vector(height,height,height), root, true
     ik.FootPositionCtrl, ik.LeftFootPos, ik.RightFootPos = 0, zero, zero
-    local suffix = measured and "place000075.jcns" or "place48.jcns"
+    local suffix = measured and prepare(measured).suffix or "place48.jcns"
     local function layer(id, name, timing)
-        return {id=id, JointConstraintsAsset={ResourcePath="BoneSystemForNPC/Constraints/WMPAdultSupport"..name},
+        local prefix = measured and id == 6 and temporary or fixed
+        return {id=id, JointConstraintsAsset={ResourcePath=prefix .. name},
             Pause=false, BlendRate=1, EnabledOverrideUpdateTiming=true, OverrideUpdateTiming=timing}
     end
     local function read(obj, name, index)
@@ -117,10 +143,10 @@ local function support_fixture(height, measured)
             assert(owner == root)
             return name == "via.motion.IkLeg2" and ik or constraints
         end,
-        call=call, prepare_placement=function() return {metres=0.075, token=67000, suffix=suffix} end,
+        call=call, prepare_placement=prepare,
         load=function()
             return function(_, _, _, count, token, adaptive)
-                assert(count == 0 and token == (measured and 67000 or 48) and adaptive == (measured and 1 or 0))
+                assert(count == 0 and token == (measured and prepare(measured).token or 48) and adaptive == (measured and 1 or 0))
                 layers[1] = layer(5,"reset.jcns",0)
                 layers[2] = layer(6,suffix,1)
                 return 0
@@ -131,6 +157,10 @@ local function support_fixture(height, measured)
     assert(status == "post_solve" and placement and timing == "before_late_update_with_targets")
     assert(math.abs(lift - (measured and 0.075 or 0.048)*height) < 1e-7)
     assert(placement.current(root), "new verified placement could not be read back")
+    local actual = layers[2].JointConstraintsAsset.ResourcePath
+    layers[2].JointConstraintsAsset.ResourcePath = (measured and fixed or temporary) .. suffix
+    assert(not placement.current(root), "wrong asset owner was accepted")
+    layers[2].JointConstraintsAsset.ResourcePath = actual
     transform.Scale.y = height + 0.001
     assert(not placement.current(root), "stale scale was accepted")
     assert(placement.restore(root) and ik.FootPositionCtrl == 0 and ik.LeftFootPos.y == 0)

@@ -3,7 +3,7 @@
 import hashlib
 import struct
 
-PREFIX = "natives/STM/BoneSystemForNPC/Constraints/"
+PREFIX = "natives/STM/WildsMakeoverProject/Constraints/"
 RESET_SHA256 = "64d806fe151d295c4a2302dea1531c9429c4c8eb07048f4e5e65940fd9a70b3a"
 PLACE_SHA256 = "8c8606a617a5ff4f679268c82457e8e93e7cb2345f44c0b9ef033e188e6fc54c"
 TEMPLATE_SIZE = 816
