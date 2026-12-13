@@ -5604,7 +5604,16 @@ local nonhuman_forefoot = (function()
             local epoch = tonumber(read(motion, "get_SkeletonConstructCount"))
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
-            local function owns_joints(restoring)
+            local adult = options.adult_sole
+            local function owns_joints(restoring, shoe)
+                -- 角色退场时，旧 Motion 仍可能报告已构建、代次不变。小型姿态已有自己的根检查。
+                if adult then
+                    local valid = read(root, "get_Valid")
+                    if valid ~= true then return false, valid == false and "retired" or "pending" end
+                end
+                -- 只在脚踝读空时重新核对这只脚与当前组件。有效角色的瞬时空值等下一帧。
+                if shoe and (read(shoe.ankle, "get_Valid") == false
+                    or read(shoe.heel, "get_Valid") == false) then return false end
                 if restoring and (address(get_component(root, "via.motion.Motion")) ~= motion_id
                     or address(current_carrier()) ~= carrier_id) then return false end
                 return read(motion, "get_JointsConstructed") == true
