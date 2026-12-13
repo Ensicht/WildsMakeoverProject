@@ -5645,7 +5645,11 @@ local nonhuman_forefoot = (function()
             if options.adult_sole then
                 load_adult_sole()
                 local tick, reset = adult_sole_binding.new(sdk,read_linked,transform,owns_joints,adult_sole_math,
-                    nonhuman_family.adult_sole_reference)
+                    nonhuman_family.adult_sole_reference, {
+                        read_bind = API.native("wmp_joint_read_bind"),
+                        read = API.native("wmp_joint_read_batch"),
+                        rotate_bind = API.native("wmp_joint_rotation_bind"),
+                    })
                 if tick and tick() == "applied" then return tick,reset end
                 return
             end
