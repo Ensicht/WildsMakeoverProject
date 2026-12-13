@@ -1,7 +1,7 @@
 #pragma once
 #include <stdexcept>
 // Included by ProcessResourcePublisher.hpp. Recovery is shared by early startup
-// and the offline uninstaller. It must run before legacy payloads are archived.
+// and the session cleanup worker. It must run before legacy payloads are archived.
 namespace wmp::static_npc::publication {
 struct RecoveryResult {
     std::size_t junctions{}, files{}, directories{}, blocked{};
@@ -21,7 +21,12 @@ inline bool group_name(std::wstring_view name) {
 
 // Read the substitute name on the junction itself. Never canonicalize it,
 // resolve it or open its target. A manager may have moved the payload already.
-inline bool retired_mount(HANDLE link, const fs::path& root, std::wstring_view baseline = {}) {
+// 仅卸载时传入已停用、已解除所有文件句柄的本次代次。其余进程始终按存活状态核验。
+inline bool released(std::wstring_view generation, std::wstring_view detached) {
+    return (!detached.empty() && generation==detached) || retired_generation(generation);
+}
+inline bool retired_mount(HANDLE link, const fs::path& root, std::wstring_view baseline = {},
+                          std::wstring_view detached = {}) {
     alignas(DWORD) std::array<unsigned char, MAXIMUM_REPARSE_DATA_BUFFER_SIZE> data{};
     DWORD size{};
     if (!DeviceIoControl(link, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.data(),
@@ -50,7 +55,7 @@ inline bool retired_mount(HANDLE link, const fs::path& root, std::wstring_view b
             CompareStringOrdinal(dest.data(), count, prefix.data(), count, TRUE) != CSTR_EQUAL) continue;
         const auto tail = dest.substr(prefix.size());
         const auto slash = tail.find(L'\\');
-        return slash != tail.npos && group_name(tail.substr(slash + 1)) && retired_generation(tail.substr(0, slash));
+        return slash != tail.npos && group_name(tail.substr(slash + 1)) && released(tail.substr(0, slash), detached);
     }
     return false;
 }
@@ -201,12 +206,19 @@ class Recovery {
     };
     Open call;
     RecoveryResult& result;
+    std::wstring_view detached;
+    std::string* notes;
     std::multimap<std::string, Copy> candidates;
     std::size_t remaining = 0;
     std::vector<Handle> private_links;
     bool retain_private = false;
 
-    void blocked(bool is_private) {
+    void blocked(bool is_private, const Path& path) {
+        if (notes) {
+            *notes += "[保留，检查引用 / protected] natives/STM/GameDesign";
+            for (const auto& part : path) *notes += "/" + part;
+            *notes += "\r\n";
+        }
         ++result.blocked;
         if (!is_private) retain_private = true;
     }
@@ -223,12 +235,12 @@ class Recovery {
             if (path.size() == 4 && path[2] == "wmpbaseline") {
                 // BaselineResources has one exact lease per PID and birth.
                 // Never descend into or delete a physical baseline directory.
-                if (entry.dir() && entry.link() && retired_generation(std::wstring(payload_prefix) + entry.name)) {
+                if (entry.dir() && entry.link() && released(std::wstring(payload_prefix) + entry.name, detached)) {
                     const auto link = existing(parent, entry.name, read_directory | DELETE, directory, FILE_SHARE_READ);
-                    if (!link) ++result.blocked;
+                    if (!link) blocked(true, path);
                     else if (retired_mount(link.value, root, entry.name)) {
                         if (discard(link.value)) ++result.junctions;
-                        else ++result.blocked;
+                        else blocked(true, path);
                     }
                 }
             } else if (entry.dir() && allowed_directory(path)) {
@@ -236,26 +248,26 @@ class Recovery {
                     if (path[0] != "npc" || (path.size() >= 3 && path[2] != "wmpbaseline" &&
                                               (path[1] != "partner" || path.size() == 4))) {
                         auto link = existing(parent, entry.name, read_directory | DELETE, directory, FILE_SHARE_READ);
-                        if (!link) blocked(is_private);
-                        else if (retired_mount(link.value, root)) {
+                        if (!link) blocked(is_private, path);
+                        else if (retired_mount(link.value, root, {}, detached)) {
                             if (is_private) private_links.push_back(std::move(link));
                             else if (discard(link.value)) ++result.junctions;
-                            else blocked(false);
+                            else blocked(false, path);
                         }
                     }
                 } else {
                     const auto child = existing(parent, entry.name, list, directory);
                     if (child && ordinary(child.value)) collect(child.value, path, root);
-                    else blocked(is_private);
+                    else blocked(is_private, path);
                 }
             } else if (!entry.dir() && !entry.link() && allowed_file(path)) {
                 const auto file = existing(parent, entry.name, GENERIC_READ, non_directory, FILE_SHARE_READ);
                 bool variant = false;
-                if (!file) blocked(is_private);
+                if (!file) blocked(is_private, path);
                 else if (const auto digest = fingerprint(file.value, path, &variant)) {
                     candidates.emplace(path.back(), Copy{path, *digest});
                     ++remaining;
-                } else if (variant) blocked(false);
+                } else if (variant) blocked(false, path);
             }
             path.pop_back();
         }
@@ -306,7 +318,7 @@ class Recovery {
         });
         for (const auto& entry : entries) {
             if (!remaining) return;
-            if (!entry.dir() || entry.link() || !retired_generation(entry.name)) continue;
+            if (!entry.dir() || entry.link() || !released(entry.name, detached)) continue;
             const auto generation = existing(folder.value, entry.name, list, directory);
             if (!generation || !ordinary(generation.value)) continue;
             for (const auto& child : children(generation.value)) {
@@ -324,18 +336,18 @@ class Recovery {
         for (const auto& [_, copy] : candidates) {
             if ((copy.path[2] == "wmpstatic") != is_private) continue;
             if (!copy.verified) {
-                blocked(is_private);
+                blocked(is_private, copy.path);
                 continue;
             }
             auto path = wide(copy.path);
             const auto parents = inspect(call, design, path, path.size() - 1, share);
-            if (parents.depth != path.size() - 1) { blocked(is_private); continue; }
+            if (parents.depth != path.size() - 1) { blocked(is_private, copy.path); continue; }
             const auto file = existing(parents.parent(design), path.back(), GENERIC_READ | DELETE,
                                        non_directory, FILE_SHARE_READ);
             // Recheck on the exact handle used for deletion. No pathname
             // deletion or recursive removal is safe in a manager-owned tree.
             if (!file || fingerprint(file.value, copy.path) != copy.digest || !discard(file.value)) {
-                blocked(is_private);
+                blocked(is_private, copy.path);
                 continue;
             }
             ++result.files;
@@ -353,7 +365,8 @@ class Recovery {
     }
 
 public:
-    Recovery(Open api, RecoveryResult& counters) : call(api), result(counters) {}
+    Recovery(Open api, RecoveryResult& counters, std::wstring_view owner = {}, std::string* failures = nullptr)
+        : call(api), result(counters), detached(owner), notes(failures) {}
     void run(const fs::path& root) {
         const Handle base(CreateFileW(root.c_str(), read_directory, share, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
@@ -385,7 +398,8 @@ public:
 };
 } // namespace recovery
 
-inline RecoveryResult recover_retired_resources(const fs::path& game_root) noexcept {
+inline RecoveryResult recover_retired_resources(const fs::path& game_root,
+                                                std::wstring_view detached = {}, std::string* notes = nullptr) noexcept {
     RecoveryResult result;
     try {
         const auto call = detail::opener();
@@ -397,7 +411,7 @@ inline RecoveryResult recover_retired_resources(const fs::path& game_root) noexc
             ++result.blocked;
             return result;
         }
-        recovery::Recovery(call, result).run(root);
+        recovery::Recovery(call, result, detached, notes).run(root);
     } catch (const std::exception&) {
         ++result.blocked;
     }

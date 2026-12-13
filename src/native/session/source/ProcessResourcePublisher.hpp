@@ -2,6 +2,7 @@
 #include "Equipment.hpp"
 #include "ProcessPakConflicts.hpp"
 #include <winioctl.h>
+#include <tlhelp32.h>
 #include <winternl.h>
 #include <bit>
 #include <chrono>
@@ -561,6 +562,51 @@ inline Handle open_staging_directory(Open call, HANDLE framework, ULONG share = 
     return handle && ordinary(handle.value) ? std::move(handle) : Handle{};
 }
 
+// The publisher admits only MonsterHunterWilds.exe (inspect_startup).
+// A denied handle alone says nothing about the owner's lifetime. Keep the
+// PID if the snapshot could still describe the game, including short names.
+inline bool possible_publisher(const wchar_t (&image)[MAX_PATH]) {
+    const auto size = wcsnlen_s(image, MAX_PATH);
+    if (size <= 4 || size >= MAX_PATH - 1 ||
+        std::wstring_view(image, size).find_first_of(L"\\/:~") != std::wstring_view::npos ||
+        _wcsicmp(image + size - 4, L".exe") != 0) return true;
+    return _wcsicmp(image, L"MonsterHunterWilds.exe") == 0;
+}
+
+inline std::uint64_t wall_filetime();
+
+struct PublisherSnapshot {
+    std::vector<DWORD> possible;
+    std::uint64_t before{}, tick{};
+    bool complete{};
+
+    void refresh() {
+        complete = false;
+        possible.clear();
+        tick = GetTickCount64();
+        before = wall_filetime();
+        const Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (!snapshot || !Process32FirstW(snapshot.value, &entry)) return;
+        bool saw_self = false;
+        do {
+            if (entry.dwSize != sizeof(entry)) return;
+            if (entry.th32ProcessID == GetCurrentProcessId()) saw_self = true;
+            if (possible_publisher(entry.szExeFile)) possible.push_back(entry.th32ProcessID);
+        } while (Process32NextW(snapshot.value, &entry));
+        complete = GetLastError() == ERROR_NO_MORE_FILES && saw_self;
+    }
+
+    bool excludes(DWORD pid, std::uint64_t birth) {
+        // Reuse one enumeration across groups and generations in a short
+        // sweep. Never apply an old absence to a process born since then.
+        if (!before || GetTickCount64() - tick >= 1000 || wall_filetime() < before) refresh();
+        return complete && birth < before && pid != GetCurrentProcessId() &&
+            std::find(possible.begin(), possible.end(), pid) == possible.end();
+    }
+};
+
 inline bool retired_generation(std::wstring_view name) {
     if (!name.starts_with(payload_prefix)) return false;
     name.remove_prefix(payload_prefix.size());
@@ -581,7 +627,12 @@ inline bool retired_generation(std::wstring_view name) {
     const auto birth = unsigned_decimal(name.substr(separator + 1));
     if (!pid || pid > MAXDWORD || !birth) return false;
     const auto found = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
-    if (!found) return GetLastError() == ERROR_INVALID_PARAMETER;
+    if (!found) {
+        const auto error = GetLastError();
+        if (error != ERROR_ACCESS_DENIED) return error == ERROR_INVALID_PARAMETER;
+        static thread_local PublisherSnapshot snapshot;
+        return snapshot.excludes(static_cast<DWORD>(pid), birth);
+    }
     const Handle process(found);
     // A terminated process can still be opened while another program retains
     // a handle. Its creation time stays the same, but its handle is signaled.

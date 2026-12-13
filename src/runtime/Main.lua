@@ -273,12 +273,7 @@ function Main:install(entry_us)
             local function retire(target, operation, ...)
                 if not target then return end
                 if not self.uninstall_pending then return target[operation](target, ...) end
-                -- One unavailable provider must not strand the remaining hook owners.
-                local ok, result, reason = pcall(target[operation], target, ...)
-                if not ok or result == false then
-                    self.uninstall_incomplete = true
-                    self:error("uninstall_" .. operation, ok and (reason or "shutdown_failed") or result)
-                end
+                self:stop_uninstall_item(target, operation, ...)
             end
             retire(reclamation, "cancel", "runtime_closed")
             retire(self.hunter_lookup, "close")
@@ -612,11 +607,85 @@ function Main:inspect_actor(spec)
     return ActorEvidence.read(self, spec)
 end
 
+-- 单个失败不影响其他组件收尾。保留失败操作及参数，避免重放已成功的回调。
+function Main:stop_uninstall_item(target, operation, ...)
+    local ok, result, reason = pcall(target[operation], target, ...)
+    if ok and result ~= false and (result ~= nil or reason == nil) then return end
+    self.uninstall_incomplete = true
+    local retries = self.uninstall_retries
+    retries[#retries+1] = table.pack(target, operation, ...)
+    self:error("uninstall_" .. operation, ok and (reason or "shutdown_failed") or result)
+end
+
+function Main:stop_for_uninstall()
+    if not self.uninstall_pending or self.uninstall_stopping then return false end
+    local retries = self.uninstall_retries
+    self.uninstall_stopping, self.uninstall_incomplete, self.uninstall_retries = true, false, {}
+    if retries then
+        for _, item in ipairs(retries) do
+            self:stop_uninstall_item(table.unpack(item, 1, item.n))
+        end
+    else
+        -- 先停私有骨骼服务，再由共享监听器撤销尚未完成的重载。
+        if self.skeleton and self.skeleton.stop_for_uninstall then
+            self:stop_uninstall_item(self.skeleton, "stop_for_uninstall", "uninstall")
+        end
+        self:stop_uninstall_item(self.hunters, "close", "uninstall")
+    end
+    self.uninstall_stopping = nil
+    if self.uninstall_incomplete then return false end
+    return self:begin_uninstall()
+end
+
+-- 原生端先锁住本进程，脚本全部收尾后才允许删除文件。
+function Main:begin_uninstall()
+    if not self.uninstall_pending then return false, "not_pending" end
+    if self.uninstall_incomplete or self.uninstall_stopping then return false, "shutdown_incomplete" end
+    local native = self.env.WMPStaticSession
+    local called, started, reason = pcall(native and native.begin_uninstall)
+    if not called or started ~= true then
+        self.uninstall_begin_error = App.failure_text(called and (reason or "uninstall_start_failed") or started)
+        return false, self.uninstall_begin_error
+    end
+    self.uninstall_begin_error = nil
+    return true
+end
+
+local function valid_count(value)
+    return type(value) == "number" and math.tointeger(value) and value >= 0
+end
+
+-- 仅展开停用后的菜单时读一次快照。百分比本身不能证明清理成功。
+function Main:uninstall_progress()
+    local native = self.env.WMPStaticSession
+    if not native or type(native.uninstall_progress) ~= "function" or type(native.begin_uninstall) ~= "function" then
+        return nil, "uninstall_unavailable"
+    end
+    local called, progress, reason = pcall(native.uninstall_progress)
+    if not called or type(progress) ~= "table" then
+        return nil, App.failure_text(called and (reason or "uninstall_progress_unavailable") or progress)
+    end
+    local state, percent = progress.state, progress.percent
+    if (state ~= "stopping" and state ~= "cleaning" and state ~= "done" and state ~= "failed")
+        or type(percent) ~= "number" or not (percent >= 0 and percent <= 100)
+        or not valid_count(progress.files) or not valid_count(progress.folders) or not valid_count(progress.failed)
+        or (state == "done" and (percent ~= 100 or progress.failed ~= 0)) then
+        return nil, "uninstall_progress_invalid"
+    end
+    -- 只显示本次失败快照中原生端确认写出的报告，不推算文件名或沿用旧路径。
+    local report = progress.report
+    if state ~= "failed" or type(report) ~= "string" or not report:match("^[!-~][ -~]*$") then
+        report = nil
+    end
+    return progress, self.uninstall_begin_error, report
+end
+
 function Main:request_uninstall()
     if self.uninstall_pending then return true, "uninstall_pending" end
     if self.closed or not self.ready or self.requesting_uninstall then return false, "not_ready" end
     local native = self.env.WMPStaticSession
-    if not native or type(native.request_uninstall) ~= "function" or type(native.uninstall_pending) ~= "function" then
+    if not native or type(native.request_uninstall) ~= "function" or type(native.uninstall_pending) ~= "function"
+        or type(native.begin_uninstall) ~= "function" or type(native.uninstall_progress) ~= "function" then
         return false, "uninstall_unavailable"
     end
     self.requesting_uninstall = true
@@ -626,24 +695,13 @@ function Main:request_uninstall()
         return false, App.failure_text(called and (reason or "uninstall_request_failed") or accepted)
     end
 
-    -- The native request is durable. Never pass this shutdown through a persisted setting.
+    -- 接受后本轮不能再启用 WMP，也不能写回设置。
     self.uninstall_pending, self.closed, self.ready, self.status = true, true, false, "uninstall_pending"
     self.store.value.general.enabled = false
     if self.hooks then self.hooks.active = false end
     if self.personal_faces then self.personal_faces.job = nil end
     if self.outfit_sources then self.outfit_sources.job = nil end
-    local function stop(owner, close)
-        local ok, result, failure = pcall(close, owner, "uninstall")
-        if not ok or result == false then
-            self.uninstall_incomplete = true
-            self:error("uninstall_shutdown", ok and (failure or "shutdown_failed") or result)
-        end
-    end
-    -- Stop the private host before the shared listener retires outstanding reloads.
-    if self.skeleton and self.skeleton.stop_for_uninstall then
-        stop(self.skeleton, self.skeleton.stop_for_uninstall)
-    end
-    stop(self.hunters, self.hunters.close)
+    self:stop_for_uninstall()
     return true, self.status
 end
 
@@ -657,8 +715,7 @@ function Main.start(env, options, entry_us)
     env = env or _G
     local native = env.WMPStaticSession
     if native and type(native.uninstall_pending) == "function" and native.uninstall_pending() then
-        -- A script reset can replace the entire Lua state before the game exits.
-        -- Only the read-only notice survives. Do not open the store or install any hooks.
+        -- 重载脚本后只恢复进度与重试入口。设置文件可能已删除，不打开配置库或重新挂钩。
         local menu = require("WildsMakeoverProject.Menu").new(env.sdk)
         if env.json and env.json.load_file then
             local path = require("WildsMakeoverProject.Config.SkeletonSettings").PATH
@@ -667,7 +724,8 @@ function Main.start(env, options, entry_us)
                 menu.uninstall_language = value.general.language
             end
         end
-        local stopped = {ready=false, closed=true, status="uninstall_pending", uninstall_pending=true}
+        local stopped = setmetatable({env=env, ready=false, closed=true, status="uninstall_pending",
+            uninstall_pending=true, uninstall_reloaded=rawget(env,"WildsMakeoverProject") == nil}, Main)
         env.re.on_draw_ui(function() menu:draw(env.imgui, stopped) end)
         return stopped
     end
