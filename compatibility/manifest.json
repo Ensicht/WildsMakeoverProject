@@ -17,8 +17,8 @@
     ]
   },
   "WMPSKSCompatibility": {
-    "archive": "WMPSKSCompatibility_v1.1.1-test3.zip",
-    "sha256": "b635a305ef9dac60fa2b9ae5f1ec4b7c6f788546995f2303b45f509c3ff063db",
+    "archive": "WMPSKSCompatibility_v1.1.1-test22.zip",
+    "sha256": "e2dba788203b2abbaa852393285af10965eb10b17efbd1aec7aba28a32d6d04e",
     "runtime": [
       "reframework/data/ShapeKeySystem/wmp-binding-root.marker",
       "reframework/plugins/WMPSKSCompatibility.dll",

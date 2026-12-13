@@ -1,12 +1,18 @@
 local Native = {}
+
+local directory = assert(debug.getinfo(1, "S").source:match("^@(.+[\\/])"), "expression module path required")
+local access = assert(loadfile(directory .. "ManagedAccess.lua", "t", _ENV))()
+local managed_read, identity, object_type = access.call, access.identity, access.object_type
+Native.managed_read, Native.identity = managed_read, identity
+
 local RECITAL_NPC = "NPC202_01_018"
 local RECITAL_REFRESH = 0.25
 local QUEST_REFRESH = 0.25
 
-local directory = assert(debug.getinfo(1, "S").source:match("^@(.+[\\/])"), "expression module path required")
 local Roles = assert(loadfile(directory .. "ExpressionRoles.lua"))()
 
 local function object_key(object)
+    if access.has_address and type(object) == "userdata" then return identity(object) end
     return object and type(object.get_address) == "function" and math.tointeger(object:get_address()) or nil
 end
 
@@ -314,23 +320,23 @@ function Native.new(sdk, origin_reader, context)
     local function game_object(value)
         value = subject(value)
         if not value then return end
-        local definition = value:get_type_definition()
+        local definition = object_type(value)
         local name = definition:get_full_name()
         local is_component = game_object_methods[name]
         if is_component == nil then
             is_component = definition:get_method("get_GameObject") ~= nil
             game_object_methods[name] = is_component
         end
-        return is_component and value:call("get_GameObject") or value
+        return is_component and managed_read(value, "get_GameObject") or value
     end
     local function component(object, name)
-        return object and types[name] and object:call("getComponent(System.Type)", types[name])
+        return object and types[name] and managed_read(object, "getComponent(System.Type)", types[name])
     end
     local function hunter_npc(object)
         -- Some non-player actors, including the lobby Alma, use HunterCharacter.
         -- A matching name is useful for lookup only. Require the manager's live root.
         local ok, id, key = pcall(function()
-            local name = object:call("get_Name")
+            local name = managed_read(object, "get_Name")
             if type(name) ~= "string" or not name:match("^NPC%d%d%d_%d%d_%d%d%d$") then return end
             local def = sdk.find_type_definition("app.NpcDef.ID_Fixed")
             local field = def and def:get_field(name)
@@ -346,7 +352,7 @@ function Native.new(sdk, origin_reader, context)
         local object = game_object(value)
         local npc, character, cinematic = nil, nil, false
         for _ = 1, 12 do
-            if not object or object:call("get_Valid") ~= true then break end
+            if not object or managed_read(object, "get_Valid") ~= true then break end
             -- A real player parent wins even when a child resembles an NPC model.
             if component(object, "app.HunterCharacter") then
                 local id, address = hunter_npc(object)
@@ -358,10 +364,10 @@ function Native.new(sdk, origin_reader, context)
                 if character then npc = object end
             end
             if component(object, "app.EventModelSetupper") or component(object, "app.NpcVisualCreator") then cinematic = true end
-            local transform = object:call("get_Transform")
+            local transform = managed_read(object, "get_Transform")
             if not transform then return cinematic and "cinematic" or nil end
-            local parent = transform and transform:call("get_Parent")
-            object = parent and parent:call("get_GameObject")
+            local parent = transform and managed_read(transform, "get_Parent")
+            object = parent and managed_read(parent, "get_GameObject")
         end
         if cinematic then return "cinematic", object_key(npc) end
         if object then return nil end -- An incomplete ancestor walk cannot certify gameplay.
@@ -371,40 +377,41 @@ function Native.new(sdk, origin_reader, context)
     end
     local function position(value)
         local object = game_object(value)
-        if not object or object:call("get_Valid") ~= true then return end
-        local transform = object:call("get_Transform")
-        local point = transform and transform:call("get_Position")
+        if not object or managed_read(object, "get_Valid") ~= true then return end
+        local transform = managed_read(object, "get_Transform")
+        local point = transform and managed_read(transform, "get_Position")
         if point then return point.x, point.y, point.z end
+    end
+    local function eye_position(view)
+        local world = view:inverse()
+        local eye = world[3]
+        if eye and eye.w ~= 0 then return eye.x / eye.w, eye.y / eye.w, eye.z / eye.w end
     end
     local function view_projection(need_eye)
         local camera = sdk.get_primary_camera()
         if not camera then return end
-        local view = camera:call("get_ViewMatrix()")
-        local projection = camera:call("get_ProjectionMatrix()")
+        local view = managed_read(camera, "get_ViewMatrix()")
+        local projection = managed_read(camera, "get_ProjectionMatrix()")
         if not view or not projection then return end
         local clip = projection * view
         if need_eye == false then return clip end
-        local ok, x, y, z = pcall(function()
-            local world = view:inverse()
-            local eye = world[3]
-            if eye and eye.w ~= 0 then return eye.x / eye.w, eye.y / eye.w, eye.z / eye.w end
-        end)
+        local ok, x, y, z = pcall(eye_position, view)
         if ok then return clip, x, y, z end
         return clip
     end
     local function head_position(value, cached)
         local object = game_object(value)
-        if not object or object:call("get_Valid") ~= true then return end
-        local transform = object:call("get_Transform")
+        if not object or managed_read(object, "get_Valid") ~= true then return end
+        local transform = managed_read(object, "get_Transform")
         if not transform then return end
-        if cached and cached.transform == transform and cached.joint:call("get_Valid") == true then
-            local point = cached.joint:call("get_Position")
+        if cached and cached.transform == transform and managed_read(cached.joint, "get_Valid") == true then
+            local point = managed_read(cached.joint, "get_Position")
             if point then return point.x, point.y, point.z, transform, cached.head, cached end
         end
-        local head = transform:call("getJointByName(System.String)", "Head")
-        local joint = head or transform:call("getJointByName(System.String)", "HeadAll_SCL")
-        if joint and joint:call("get_Valid") == true then
-            local point = joint:call("get_Position")
+        local head = managed_read(transform, "getJointByName(System.String)", "Head")
+        local joint = head or managed_read(transform, "getJointByName(System.String)", "HeadAll_SCL")
+        if joint and managed_read(joint, "get_Valid") == true then
+            local point = managed_read(joint, "get_Position")
             if point then
                 return point.x, point.y, point.z, transform, head,
                     {transform=transform, joint=joint, head=head}
@@ -412,15 +419,15 @@ function Native.new(sdk, origin_reader, context)
         end
     end
     local function joint_point(transform, name)
-        local joint = transform:call("getJointByName(System.String)", name)
-        if joint and joint:call("get_Valid") == true then return joint:call("get_Position") end
+        local joint = managed_read(transform, "getJointByName(System.String)", name)
+        if joint and managed_read(joint, "get_Valid") == true then return managed_read(joint, "get_Position") end
     end
     local function face_forward(transform, head, certified)
         if not transform then return end
-        head = head or transform:call("getJointByName(System.String)", "Head")
-        if not head or head:call("get_Valid") ~= true then return end
+        head = head or managed_read(transform, "getJointByName(System.String)", "Head")
+        if not head or managed_read(head, "get_Valid") ~= true then return end
         local key = object_key(head)
-        local rotation = head:call("get_Rotation")
+        local rotation = managed_read(head, "get_Rotation")
         local matrix = rotation and rotation:to_mat4()
         local front = matrix and matrix[2]
         if not front then return end

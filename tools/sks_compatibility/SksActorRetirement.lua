@@ -159,14 +159,21 @@ local function enumeration(sdk, name, member)
 end
 
 function Retirement.attach_remote(adapter, sdk, world, part_name, mesh_of, go_name)
-    local session_ids, npc_none = {}
+    local session_ids, npc_none, quest_position = {}
     local function session_id(in_quest)
         local session = in_quest and "QUEST" or "LOBBY"
         session_ids[session] = session_ids[session]
             or enumeration(sdk, "app.net_session_manager.SESSION_TYPE", session)
         return session_ids[session]
     end
-    function adapter.wmp_remote_rebuild_owner(character)
+    local function member_character(slot, session)
+        local manager = sdk.get_managed_singleton("app.PlayerManager")
+        local info = manager and session and manager:call(
+            "findPlayerInfo_StableMemberIndex(System.Int32, app.net_session_manager.SESSION_TYPE)",
+            slot, session)
+        return info, info and info:call("get_Character()")
+    end
+    function adapter.wmp_remote_rebuild_owner(character, confirmed_slot)
         local stage, in_quest = world()
         if stage == nil or type(in_quest) ~= "boolean" or not kind(character, "app.HunterCharacter")
             or character:call("get_IsMaster()") ~= false or session_id(in_quest) == nil then return end
@@ -182,29 +189,42 @@ function Retirement.attach_remote(adapter, sdk, world, part_name, mesh_of, go_na
         local npc = player:get_field("NpcJack")
         local slot, lobby = player:call("get_StableMemberIndex()"), player:call("get_NetworkLobbyIndex()")
         if npc_none == nil or not npc or scalar(npc:get_field("_State")) ~= scalar(npc_none)
-            or math.type(slot) ~= "integer" or slot < 0 or math.type(lobby) ~= "integer" or lobby < 0
-            or scalar(player:call("get_CurrentStage()")) ~= stage then return end
+            or math.type(slot) ~= "integer" or slot < 0 or math.type(lobby) ~= "integer" or lobby < 0 then return end
+        -- A lobby character may rebuild while moving between areas. A stable
+        -- slot alone cannot identify its current occupant. Only retire the
+        -- confirmed receiver. Hold discovery until both stages agree.
+        local remote_stage = scalar(player:call("get_CurrentStage()"))
+        if remote_stage ~= stage then
+            if in_quest or math.type(remote_stage) ~= "integer" or remote_stage < 0
+                or math.type(stage) ~= "integer" or stage < 0 then return end
+            local manager = sdk.get_managed_singleton("app.PlayerManager")
+            local position = manager and manager:call("get_CurrentNetworkPosition")
+            quest_position = quest_position or enumeration(sdk, "app.PlayerDef.NETWORK_POSITION", "QUEST")
+            if math.type(position) ~= "integer" or position < 0 or math.type(quest_position) ~= "integer"
+                or position == quest_position then return end
+            if confirmed_slot ~= slot then
+                local _, occupant = member_character(slot, session_id(in_quest))
+                if not occupant or address(occupant) ~= address(character) then return end
+            end
+        end
         local object = character:call("get_GameObject")
         if not object or object:call("get_Valid()") ~= true then return end
         local root = object:call("get_Transform()")
         local root_key, actor_key, holder_key = address(root), address(character), address(holder)
         if not root_key or not actor_key or not holder_key then return end
         return { slot = slot, actor = actor_key, holder = holder_key, root = root_key,
-            hunter = hunter_key, stage = stage, quest = in_quest }, root
+            hunter = hunter_key, stage = stage, remote_stage = remote_stage, quest = in_quest }, root
     end
     function adapter.wmp_remote_rebuild_ready(expected, mesh_ready)
         local stage, in_quest = world()
         if stage ~= expected.stage or in_quest ~= expected.quest then return "obsolete" end
         local session = session_id(in_quest)
-        local manager = sdk.get_managed_singleton("app.PlayerManager")
-        local info = manager and session and manager:call(
-            "findPlayerInfo_StableMemberIndex(System.Int32, app.net_session_manager.SESSION_TYPE)",
-            expected.slot, session)
-        local character = info and info:call("get_Character()")
+        local info, character = member_character(expected.slot, session)
         if not character then return "wait" end
-        local owner, root = adapter.wmp_remote_rebuild_owner(character)
-        if not owner or owner.actor ~= expected.actor or owner.holder ~= expected.holder
+        local owner, root = adapter.wmp_remote_rebuild_owner(character, expected.slot)
+        if not owner or owner.slot ~= expected.slot or owner.actor ~= expected.actor or owner.holder ~= expected.holder
             or owner.hunter ~= expected.hunter or owner.root ~= expected.root then return "obsolete" end
+        if owner.remote_stage ~= stage then return "wait" end
         if info:call("get_CharacterValid()") ~= true or character:get_field("_IsFirstEquipBuildEnd") ~= true then
             return "wait"
         end
