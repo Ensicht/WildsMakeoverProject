@@ -124,6 +124,21 @@ phase="stale"
 response=assert(ubs:request("npc_reload_status",request))
 assert(not response.ok and response.reason=="npc_reload_receipt_mismatch")
 
+-- 同一回执经 CBS 文件桥和 UBS 进程内入口，实际使用同一份 Host 协议。
+-- 远处演员可在外观就绪后等原生动作恢复，队列不应把它视作失败。
+for _, available in ipairs({client,ubs}) do
+    for _, status in ipairs({"queued","bone_pending","restore_pending","variant_pending",
+            "ready","native_restored","native_unmodified","motion_deferred"}) do
+        phase=status
+        response=assert(available:request("npc_reload_status",request))
+        assert(response.ok and response.npc_reload.status==status
+            and response.npc_reload.revision==request.revision, tostring(response.reason))
+    end
+    phase="bad_status"
+    response=assert(available:request("npc_reload_status",request))
+    assert(not response.ok and response.reason=="npc_reload_receipt_invalid" and not response.npc_reload)
+end
+
 local absent={WMPStaticSession={skeleton_installed=function() return false end}}
 for _, missing_client in ipairs({Client.new(absent),UbsClient.new(absent)}) do
     for _, operation in ipairs({"npc_reload","npc_reload_status"}) do

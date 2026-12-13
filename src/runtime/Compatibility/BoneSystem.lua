@@ -37,8 +37,8 @@ function Client:_request(op)
     local ok, s = pcall(request, op, { enabled = self.enabled })
     if not ok or type(s) ~= "table" or type(s.status) ~= "string"
         or type(s.message) ~= "string" or type(s.active) ~= "boolean" then
-        self.state = { status = "outcome_unknown", message = tostring(s), activity_unknown = true,
-            active = self.state.active }
+        self.state = { status = "lookup_unverified", message = tostring(s), activity_unknown = true,
+            active = false, control = "read_only", runtime_source = "bundled" }
         return false, self.state.message
     end
     self.state = s
@@ -86,8 +86,7 @@ function Client:snapshot(refresh)
 end
 
 
--- The host observes the standalone patch in its own Lua state. It only runs the
--- optional bundled provider through the fixed bootstrap path below.
+-- 随包查表补丁在私有 Lua 里自行启动。仅旧整合包需要手动开关。
 local STANDALONE = "reframework/autorun/BoneSystemLookupFix.lua"
 local STANDALONE_GUARD = "reframework/autorun/LifetimeGuard.lua"
 local PATCH = "reframework/autorun/WMPOptimizationPatches/BoneSystem/Provider.lua"
@@ -110,8 +109,7 @@ function M.private_callback(env, api)
         end
         if not provider then load_error = "bonesystem_provider_invalid" end
     end
-    -- Installed scripts are fixed for the lifetime of this private VM. A present
-    -- standalone entry gets priority even when REF dispatches the WMP entry first.
+    -- 入口脚本的存在只能决定由哪个入口负责安装。查表是否工作要看私有状态里的回执。
     local independent_present = loader(STANDALONE) ~= nil
     local standalone_guard_present = loader(STANDALONE_GUARD) ~= nil
 

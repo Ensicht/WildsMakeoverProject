@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "c3e1a641e746678db293e5bcb033e9ecbeef5de64d77c8d66df317e74ab8f4d4",
+      "sha256": "3531494e7c94d074f5f7cfaee0b51c023256b617a12b917b29c83c864717fce1",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -279,7 +279,7 @@
       "source": "src/Entry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/App.lua": {
-      "sha256": "877c43c3065fe2a05753c190e92510b658fa5a1cb5fcf2d8b29c035780b09151",
+      "sha256": "6ba366d1fd325c43e50a683ee502374c55663b8453e05537a5f19b497688fcea",
       "source": "src/runtime/App.lua"
     },
     "reframework/autorun/WildsMakeoverProject/App/LegacyCommands.lua": {
@@ -319,7 +319,7 @@
       "source": "src/runtime/Compatibility/AvmDiscovery.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/BoneSystem.lua": {
-      "sha256": "20057c95d540740177473dd22776b01a2fd1bb8f15c6641d07661130d946bf2b",
+      "sha256": "82cbde174c5383898165308803b9a4ebd8ea38de37d58c270889c8d810e605f2",
       "source": "src/runtime/Compatibility/BoneSystem.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/BoneSystemSkeleton.lua": {
@@ -355,7 +355,7 @@
       "source": "src/runtime/Config/DefaultLanguage.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Config/FileStorage.lua": {
-      "sha256": "9491ce9ca32be7274c41ad74504273ae51d862b09949954714b9fd9317b2326d",
+      "sha256": "ce7d32f593ddf9ce920889c51efde1ecbcc357aa14f06247690266e30d7c2040",
       "source": "src/runtime/Config/FileStorage.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Config/Legacy.lua": {
@@ -447,7 +447,7 @@
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "1360ace9d6dbb2698d59d7da91734322b81630b8ae216efce17d8d03fbb9bfb5",
+      "sha256": "44ffda22a5362b66f069841d69c670a43a3d3e57aba413bc33165f30da387212",
       "source": "src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NativeFaceProvider.lua": {
@@ -465,10 +465,6 @@
     "reframework/autorun/WildsMakeoverProject/NpcActorEvidence.lua": {
       "sha256": "bd04523bc6c53eb42de6ef75f4e310b416a347598b88b2b7371c71fe00602e41",
       "source": "src/runtime/NpcActorEvidence.lua"
-    },
-    "reframework/autorun/WildsMakeoverProject/NpcAdultForward.lua": {
-      "sha256": "06d3925b788c192c7fd84cd8ab9ce012601b0529de3d5d54bd29885efb4e7be7",
-      "source": "src/runtime/NpcAdultForward.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultLegResource.lua": {
       "sha256": "db2ca4af179851b231af1f03ec254644388573bf76f36d597d34d87384c5de20",
@@ -499,7 +495,7 @@
       "source": "src/runtime/NpcAdultSoleReference.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAssembly.lua": {
-      "sha256": "4a6654ca83372bb945760281492326d0ee2bb68e2a88256b0b7c2b499c2106a5",
+      "sha256": "e1b83e2e858845bb23cf98eaebba256e07f8bbb6466e187aa5945e65fe80df8f",
       "source": "src/runtime/NpcAssembly.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcBinding.lua": {
@@ -511,7 +507,7 @@
       "source": "src/runtime/NpcCompatibility.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcDriver.lua": {
-      "sha256": "836fc2a9fdc39287028c3574a1fa8063c38a4dcf256d8aae938fd9d44f48d51a",
+      "sha256": "368f1afd633b508a672f58aacc33d8ef994f302c068f1eafa88dff3428696ff4",
       "source": "src/runtime/NpcDriver.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcEventProof.lua": {
@@ -555,7 +551,7 @@
       "source": "src/runtime/NpcIdentity.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcLiveReload.lua": {
-      "sha256": "6b2c305d7f068e010f6ced9d5dc6fd5fa7a639551f07dd5b7af724044894c058",
+      "sha256": "1e6d5132312e3fb1835105b02b6816d459829ffe9d2f3ff3c3be32e47f844496",
       "source": "src/runtime/NpcLiveReload.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcNative.lua": {
@@ -635,7 +631,7 @@
       "source": "src/runtime/NpcSmallGroundSitData.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallHeelResource.lua": {
-      "sha256": "ca45fb24675cc427a41ca97ba033c63e7bca68c697e5571b060cda0d803dfdd7",
+      "sha256": "2a90e77fe8e028f73004416b59ae412276d202367e8b4571608a52f49b0c1ab1",
       "source": "src/runtime/NpcSmallHeelResource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedPose.lua": {
@@ -671,7 +667,7 @@
       "source": "src/runtime/NpcVisibilityRuntime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcWyverianLegs.lua": {
-      "sha256": "ffa1f2c10eb450975f055bb2e692ad1ee8acd40616bb2969a9d8054ca0c447b4",
+      "sha256": "2c89322b29bea4061e3635d5cbcb73b629b10b9d08ca5fb8a0a7f16a22b75a80",
       "source": "src/runtime/NpcWyverianLegs.lua"
     },
     "reframework/autorun/WildsMakeoverProject/OptionalSkeleton.lua": {
@@ -683,7 +679,7 @@
       "source": "src/runtime/OutfitDisplay.lua"
     },
     "reframework/autorun/WildsMakeoverProject/OutfitSource.lua": {
-      "sha256": "3b3fa4ff46f7d31cbff91f1fc3c722194b0ed73e965f5c399d5b21276bb63921",
+      "sha256": "0c3acda28380f98bef9003114c0cbce9345e046106422a0d193999caad610d4c",
       "source": "src/runtime/OutfitSource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/PerformanceSettings.lua": {
@@ -787,7 +783,7 @@
       "source": "src/runtime/ReplacementTable.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SavedOutfits.lua": {
-      "sha256": "49064c627940c0aae17698934575ba0446336fbcd3a89d9b09716247e468b135",
+      "sha256": "1a6248fdf042d7ce10df82b2c294e1b7f5bcca9d43c5831fcf1e14ca55331a55",
       "source": "src/runtime/SavedOutfits.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SelectionTable.lua": {
@@ -799,7 +795,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "eaf254a899a725a04777d06683282bd68b7f842483801ff799658a6883b3d74b",
+      "sha256": "88e4027a5d39449ebded92494a76294009e542969eacaa285dc1aaf662f1e8a5",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -815,7 +811,7 @@
       "source": "src/runtime/SkeletonClient.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonHost.lua": {
-      "sha256": "9121b27285ffb79a1d04179be578d1dc7d6dfc4d41792622f072e1b0cba40228",
+      "sha256": "b453bd59be3a8b9cb6ba8a00b2a4c48f4cec6a0d6f62f34f8d2e2392dba18e7f",
       "source": "src/runtime/SkeletonHost.lua"
     },
     "reframework/autorun/WildsMakeoverProject/StartupPaths.lua": {
@@ -879,11 +875,11 @@
       "source": "src/runtime/UbsHunterFaceGate.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSelectedOutfit.lua": {
-      "sha256": "aea42d96a2bbea67f38ae309ead5d43e54ae1804c69dbf64d5bd710fe55d37f0",
+      "sha256": "45af5eba64ed5bb638348f166b644e10ac5184ce611ec14df5f582df147b1ac3",
       "source": "src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
-      "sha256": "e43b008914adc38762e5e9a7f9e582144d767dc431540363db8f3e7856abe383",
+      "sha256": "4794569ab7ab77674fe30464b98f63998a028852d12d056d1221248a1e31d225",
       "source": "src/runtime/UbsSkeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/VariantPass.lua": {
@@ -897,10 +893,6 @@
     "reframework/plugins/WMPAdultForefoot.dll": {
       "sha256": "09bca66d73f30c1582e3eb88d46a21d8b2edea80c38ebc9b473fb1a1e902bff2",
       "source": "assets/runtime/reframework/plugins/WMPAdultForefootLinkedSharedSole.dll"
-    },
-    "reframework/plugins/WMPAdultForward.dll": {
-      "sha256": "14014fb663ecdc27a5e655a532463728db831f4955d9dd3d64313152b35bf64e",
-      "source": "assets/runtime/reframework/plugins/WMPAdultForward.dll"
     },
     "reframework/plugins/WMPAdultSupport.dll": {
       "sha256": "fa9217ca3185b9edd77d7905ce4769780c857f381e268a117cf8f760f303b6c4",
@@ -919,7 +911,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "9cf31d0bb289caddd8ac0bb689dd4bbee8c62d92898fdced21d7e0be4d25af9a",
+      "sha256": "302e507241b9c7220b0331fc3a88454be86ae0a651c1fae2ac887ddeb25c7f7c",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {

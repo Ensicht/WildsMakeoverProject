@@ -13,7 +13,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 ## 原生模块复编
 
-源码 ZIP 包含 10 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
+源码 ZIP 包含 9 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
 
 ### 骨架与接地资源
 
@@ -29,7 +29,7 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 python -B tools/rebuild_native.py --target uninstall --target session --msvc-root "C:/VS/VC/Tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10" --mingw "C:/llvm-mingw/bin" --out out/native
 ~~~
 
-对照 `out/native/native-rebuild.json`，两个目标的 `identical` 都应为 `true`。失败时查看对应子目录的 `compile.log` 和实际摘要。只复编这两个目标时，打包还需要其余 9 个 DLL。
+对照 `out/native/native-rebuild.json`，两个目标的 `identical` 都应为 `true`。失败时查看对应子目录的 `compile.log` 和实际摘要。只复编这两个目标时，打包还需要其余 8 个 DLL。
 
 1.3.3 的 REF 兼容修改涉及 session 和 stock-bridge。前者使用上面的 MSVC，后者使用 LLVM-MinGW。完整复建时可省略所有 --target 参数。打包后运行 lua tests/native_bindings.lua 和 lua tests/compatibility_status.lua，可检查状态隔离、功能降级以及排障菜单。
 
@@ -47,7 +47,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test3 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节，构建器将原查表入口放入 Compatibility，由统一入口按前置调用。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test3 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 

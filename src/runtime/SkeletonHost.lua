@@ -14,7 +14,8 @@ local copy, document, report_object = Settings.copy, Settings.document, Settings
 
 local reload_identity = { "npc_id", "root", "input", "outfit", "revision", "variant_only" }
 local reload_status = { queued=true, bone_pending=true, restore_pending=true, variant_pending=true,
-    ready=true, native_restored=true, native_unmodified=true, failed=true, superseded=true }
+    ready=true, native_restored=true, native_unmodified=true, motion_deferred=true,
+    failed=true, superseded=true }
 
 function SkeletonHost.npc_reload_request(value)
     if type(value) ~= "table" or type(value.npc_id) ~= "string"

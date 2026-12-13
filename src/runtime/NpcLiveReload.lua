@@ -72,7 +72,7 @@ end
 function Reload:observe(entry)
     local info = entry and entry.info
     local job = info and self.jobs[info.npc_id]
-    local prepared = job and entry.static_input and job.prepared
+    local prepared = job and job.prepared and (entry.static_input or job.prepared.live)
         and job.prepared.owner == info.key and job.prepared.actor == info.actor_key
     if not info or not info.context or not info.input_event or info.accept_field ~= "_VisualSetting"
         or info.generation ~= self.driver.generation or entry.disposed
@@ -120,13 +120,14 @@ function Reload:queue_publication(ids)
     end
 end
 
-function Reload:queue_prepared(info, input)
+function Reload:queue_prepared(info, input, live, reason)
     local id = info.npc_id
-    if not info.context or not info.actor_key or not input or self:owns(id) or self.jobs[id] then return end
+    if not info.context or not info.actor_key or not input or self.jobs[id] or self:owns(id) ~= (live == true) then return end
     self.revision = self.revision + 1
-    self.jobs[id] = {prepared={owner=info.key, actor=info.actor_key, input=input},
+    local rule = live and self.overrides[Identity.rule_id(id)]
+    self.jobs[id] = {prepared={owner=info.key, actor=info.actor_key, input=input, live=live}, face=rule and rule.face,
         revision=self.revision, due=0, deadline=self.now()+15}
-    self.rows[id] = {status="queued", reason="static_userdata_pending", revision=self.revision}
+    self.rows[id] = {status="queued", reason=reason or "static_userdata_pending", revision=self.revision}
     if self.wake then self.wake() end
 end
 
@@ -220,6 +221,10 @@ local function step(self, id, job)
             local status, detail = complete(self, id, job)
             if self.jobs[id] ~= job then return end
             if status == "ready" then return "applied" end
+            if status == "deferred" then
+                job.backend_started = nil
+                return "deferred",detail
+            end
             if status == "failed" then return "failed",detail end
             if status ~= "pending" and status ~= "retry" then return "failed","invalid_backend_completion" end
             job.reason,job.due=detail,now+0.1

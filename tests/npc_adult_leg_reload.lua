@@ -110,13 +110,14 @@ for _, lift in ipairs({0.075, 0, -0.0352}) do
     assert(curves[path] == template:sub(1, 0x254) .. string.pack("<f", lift * 100):rep(3) .. template:sub(0x261))
 end
 assert(writes == 3)
-local function support_fixture(height, measured)
+local function support_fixture(height, measured, shifts, fault)
     local layers = {}
     local root, transform, ik, constraints = {id=1}, {id=2}, {id=3}, {id=4}
     local function vector(x,y,z) return {x=x,y=y,z=z} end
     local zero = vector(0,0,0)
     transform.Scale, ik.GameObject, ik.EnableGroundAdjust = vector(height,height,height), root, true
     ik.FootPositionCtrl, ik.LeftFootPos, ik.RightFootPos = 0, zero, zero
+    local expected_lift = measured
     local suffix = measured and prepare(measured).suffix or "place48.jcns"
     local function layer(id, name, timing)
         local prefix = measured and id == 6 and temporary or fixed
@@ -130,6 +131,7 @@ local function support_fixture(height, measured)
         return obj[name:match("^get_(.+)$")]
     end
     local function call(obj, name, value)
+        if name == fault and obj == ik then return false end
         if name == "setLayerCount(System.Int32)" then
             for i=#layers,value+1,-1 do layers[i]=nil end
         else
@@ -146,17 +148,40 @@ local function support_fixture(height, measured)
         call=call, prepare_placement=prepare,
         load=function()
             return function(_, _, _, count, token, adaptive)
-                assert(count == 0 and token == (measured and prepare(measured).token or 48) and adaptive == (measured and 1 or 0))
+                assert(count == 0 and token == (expected_lift and prepare(expected_lift).token or 48) and adaptive == (measured and 1 or 0))
                 layers[1] = layer(5,"reset.jcns",0)
                 layers[2] = layer(6,suffix,1)
                 return 0
             end
         end,
     })
-    local status, lift, timing, placement = support(root,transform,ik,read,measured)
+    local status, lift, timing, placement = support(root,transform,ik,read,measured,shifts)
+    if fault then
+        assert(status=="post_solve" and not placement and timing=="after_late_update")
+        assert(ik.FootPositionCtrl==0 and ik.LeftFootPos.z==0 and ik.RightFootPos.z==0)
+        assert(ik.LeftFootPos.y==0 and ik.RightFootPos.y==0 and layers[2].OverrideUpdateTiming==1)
+        return
+    end
     assert(status == "post_solve" and placement and timing == "before_late_update_with_targets")
     assert(math.abs(lift - (measured and 0.075 or 0.048)*height) < 1e-7)
     assert(placement.current(root), "new verified placement could not be read back")
+    if shifts then
+        assert(ik.FootPositionCtrl==1 and placement.forward and ik.LeftFootPos.z~=ik.RightFootPos.z)
+        assert(math.abs(ik.LeftFootPos.z-shifts.L*height)<1e-6 and math.abs(ik.RightFootPos.z-shifts.R*height)<1e-6)
+        assert(math.abs(ik.LeftFootPos.y-lift)<1e-6 and math.abs(ik.RightFootPos.y-lift)<1e-6)
+        local _,_,_,again=support(root,transform,ik,read,measured,shifts)
+        assert(again and again.current(root) and #layers==2)
+        assert(again.forward(root,false) and ik.FootPositionCtrl==2 and ik.LeftFootPos.z==0)
+        assert(math.abs(ik.RightFootPos.y-lift)<1e-6 and again.current(root))
+        assert(again.forward(root,true) and ik.FootPositionCtrl==1 and again.current(root))
+        local function update(new_lift, scale, prior)
+            if scale then transform.Scale=vector(scale,scale,scale) end
+            expected_lift = new_lift
+            suffix = prepare(new_lift).suffix
+            return support(root,transform,ik,read,new_lift,{L=shifts.L,R=shifts.R},prior or again)
+        end
+        return root, again, layers, ik, update
+    end
     local actual = layers[2].JointConstraintsAsset.ResourcePath
     layers[2].JointConstraintsAsset.ResourcePath = (measured and fixed or temporary) .. suffix
     assert(not placement.current(root), "wrong asset owner was accepted")
@@ -167,6 +192,46 @@ local function support_fixture(height, measured)
     return root, placement, layers
 end
 
+do
+    local shifts={L=0.04,R=0.072}
+    local root,bound,layers,ik,update=support_fixture(1,0.075,shifts)
+    for _, lift in ipairs({0.075,0,-0.03}) do
+        for _, scale in ipairs({1.25,0.65,1.714,1,1.25}) do
+            local _,_,_,next_binding=update(lift,scale,bound)
+            assert(next_binding and next_binding.current(root) and #layers==2)
+            assert(math.abs(ik.LeftFootPos.z-shifts.L*scale)<1e-6)
+            assert(math.abs(ik.RightFootPos.z-shifts.R*scale)<1e-6)
+            assert(math.abs(ik.RightFootPos.y-lift*scale)<1e-6)
+            bound=next_binding
+        end
+    end
+    assert(bound.forward(root,false))
+    local _,_,_,muted=update(-0.03,0.8,bound)
+    assert(muted==bound and ik.RightFootPos.z==0)
+    assert(muted.forward(root,true) and math.abs(ik.RightFootPos.z-shifts.R*0.8)<1e-6)
+    ik.RightFootPos.z=0.03125
+    assert(not bound.current(root,true) and ik.RightFootPos.z==0.03125,"foreign foot pose was overwritten")
+end
+for _, height in ipairs({0.6,1,1.2,2.6}) do
+    local shifts={L=0.044,R=0.057}
+    local root, bound, layers, ik, update=support_fixture(height,0.075,shifts)
+    local _,_,_,retained=update(0.075)
+    assert(retained==bound and #layers==2)
+    local result, lift, _, fresh=update(-0.0352)
+    assert(result=="post_solve" and fresh~=bound and fresh.current(root) and #layers==2)
+    assert(math.abs(lift+0.0352*height)<1e-6 and math.abs(ik.RightFootPos.z-height*shifts.R)<1e-6)
+    assert(not bound.current(root),"superseded ownership survived")
+    bound=fresh
+    assert(bound.release(root) and ik.FootPositionCtrl==0 and #layers==0 and ik.RightFootPos.z==0)
+    root,bound,layers,ik=support_fixture(height,0.075,shifts)
+    ik.RightFootPos={x=0,y=0.13,z=-0.015}
+    assert(not bound.current(root) and bound.release(root) and ik.RightFootPos.z==-0.015,
+        "do not erase another controller's targets")
+    for _,name in ipairs({"set_LeftFootPos","set_RightFootPos","set_FootPositionCtrl"}) do
+        support_fixture(height,0.075,shifts,name)
+    end
+end
+print("PASS local foot targets, corrected late contact, scaling, toggles, reuse and current owner")
 for _, setting in ipairs({{height=1},{height=3.8,measured=0.075}}) do
     local root, placement, layers = support_fixture(setting.height,setting.measured)
     assert(placement.release(root) and #layers == 0, "private support pair survived retirement")
@@ -356,3 +421,49 @@ do
     assert(release(root,2,1)=="ready" and releases==3)
 end
 print("PASS only successful native-empty retarget applies may author a verified release receipt")
+
+-- 投影按实际脚链计算。分别变动一侧，另一侧必须保持原结果。
+do
+    local heel = assert(loadfile('src/runtime/NpcSmallHeelResource.lua'))()
+    local raw, support = heel.derive(base, true, false, true)
+    assert(raw and support)
+    local files, reads = {}, 0
+    local project = heel.forward_for_resource({read=function(path)
+        reads=reads+1
+        return files[path]
+    end}, Resource)
+    local function register(data)
+        local name = "WMP_AdultSole7_" .. Resource.key(base) .. "_" .. Resource.key(data)
+        files[Resource.source_path(name)]=data
+        return Resource.game_path(name,true), Resource.source_path(name)
+    end
+    local path = register(raw)
+    local ref = assert(project(path))
+    assert(project(path)==ref and reads==1)
+    local function anchor(leg, delta)
+        local encoded = (leg..'_Toe'):gsub('.', '%0\0') .. '\0\0'
+        local n=string.unpack('<I4',raw,33)
+        local ptr=assert(raw:find(encoded,48+n*72+1,true))-1
+        for i=0,n-1 do
+            local at=49+i*64
+            if string.unpack('<I8',raw,at)==ptr then
+                local pos = at+40
+                return float(raw,pos,string.unpack('<f',raw,pos)+delta)
+            end
+        end
+        error('toe unavailable')
+    end
+    for _, side in ipairs({'L','R'}) do
+        local other = side=='L' and 'R' or 'L'
+        for _, distance in ipairs({-.07, .02, .13}) do
+            local projected = assert(project(register(anchor(side,distance))))
+            assert(math.abs(projected[side]-ref[side])>.5*math.abs(distance))
+            assert(projected[other]==ref[other])
+        end
+    end
+    assert(not project(register(base)), "source without support accepted")
+    local stale, key = register(anchor("R",.025))
+    files[key] = raw
+    assert(not project(stale), "wrong resource reused")
+end
+print("PASS adult ankle projection follows both authored foot chains independently")

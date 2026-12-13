@@ -85,26 +85,16 @@ function Assembly.open(env, store, saved_outfits)
             self.settings, self.index = nil, nil
         else
             assert(state.stage == "selected", "invalid_session_stage")
-            -- 首次没有保存套装缓存时，只为下一次游戏启动准备缓存。
-            -- 标志随静态输入冻结，读档、切图和 REF 重载都不会迟装或切换到动态方案。
+            -- 开场没缓存时不发布静态包。读档后的首批清单交给现有换装队列，
+            -- 保持开场记录不变，避免把本局已经生效的换装记作静态预生成。
             if input.saved_outfits_deferred == true then
                 self.saved_outfits_deferred, self.stage = true, "deferred"
-                self:update_saved_outfit_state(saved_outfits)
+                self.reason = "waiting_for_saved_outfits"
             end
         end
     end)
     if not ok then self.stage, self.reason, self.failure_stage = "unavailable", tostring(failure), step end
     return self
-end
-
-function Assembly:update_saved_outfit_state(source)
-    if not self.saved_outfits_deferred then return false end
-    local reason = "waiting_for_saved_outfits"
-    if source and source.write_failed then reason = "saved_outfit_cache_write_failed"
-    elseif source and source.snapshot then reason = "saved_outfits_restart_required" end
-    local changed = self.reason ~= reason
-    self.reason = reason
-    return changed
 end
 
 local function verified_rows(plan, coverage)

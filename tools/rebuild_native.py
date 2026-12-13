@@ -18,7 +18,6 @@ TARGETS = {
     "guard-status": "WMPLifetimeGuardStatus.dll",
     "forefoot": "WMPForefoot.dll",
     "adult-forefoot": "WMPAdultForefoot.dll",
-    "adult-forward": "WMPAdultForward.dll",
     "adult-support": "WMPAdultSupport.dll",
     "npc-face": "WMPNpcFace.dll",
     "stock-bridge": "WMPBoneSystemBridge.dll",
@@ -94,12 +93,6 @@ def mingw(component, target, bin_dir, framework):
         flags = ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-static"]
         return [compiler, *flags, f"-I{source}", *SHARED, source / "bridge.cpp",
                 "-lbcrypt", "-o", target]
-    if component == "adult-forward":
-        return [bin_dir / "x86_64-w64-mingw32-clang++.exe", "-std=c++23", "-O2", "-Wall",
-                "-Wextra", "-Werror", "-Wno-unused-function", "-static", "-D_WIN32_WINNT=0x0A00",
-                "-DABSOLUTE_RDX_EMBED", "-DWMP_ENDPOINT_FORWARD", *SHARED, "-Wl,--exclude-all-symbols",
-                f"-I{source}", f"-I{source / 'native'}", source / "AdultForwardSolver.cpp",
-                source / "native/absolute_rdx.cpp", source / "native/trampolines.S", "-o", target]
     if component == "npc-face":
         sdk = framework / "REFramework"
         flags = [*CLANG, "-Wno-extern-c-compat", "-fms-extensions", "-fno-fast-math",

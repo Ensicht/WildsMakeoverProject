@@ -116,11 +116,16 @@ function Module.new(env, changed, keep_stock_skeleton)
     local actors = setmetatable({}, {__mode = "k"})
     local retired_outfits = setmetatable({}, {__mode = "k"})
     local restore_helpers, worn_key
-    local owner, slot, original, wrapped, close_cbs_fit
+    local owner, slot, original, wrapped, close_cbs_fit, policy
     local hide_slot, hide_original, hide_wrapped
     local setter_slot, setter_original, setter_wrapped
     local updating, kept_stock
     local observer = {}
+
+    local function forget_replaced_face(actor)
+        local face = actor.root and actor.root:call("getPartsObject", 935285574)
+        if face and address(face) ~= actor.face_addr then actor.face_addr = nil end
+    end
 
     local function publish(actor, source, lbs)
         local root, region = rawget(actor, "go"), rawget(actor, "root")
@@ -152,6 +157,14 @@ function Module.new(env, changed, keep_stock_skeleton)
                 changed(root, before.part, previous, nil)
             end
             return
+        end
+        -- 新来源没有显隐配置时，作者不会登记新脸。只在本次 WMP 换装时撤销已换掉的旧脸，
+        -- 否则监听器会把同一角色反复判为刚刚重建，写回服装骨架。
+        if actor.face_addr and not source.t then
+            local api = env.WildsMakeoverProject
+            if api and api.owns_npc_outfit and api.owns_npc_outfit(root, part:call("get_Name")) then
+                forget_replaced_face(actor)
+            end
         end
         -- 已结算的作者来源只探测一次。来源、骨架重挂、角色代际变化会重新认证。
         if not lbs or data or actor.applied then
@@ -188,8 +201,8 @@ function Module.new(env, changed, keep_stock_skeleton)
         return true
     end
 
-    local function connect(native)
-        if not debug or not debug.getinfo or not debug.getupvalue or not debug.setupvalue then return end
+    local function connect(native, can_observe)
+        if not debug or not debug.getinfo or not debug.getupvalue then return end
         local depth = 2
         while true do
             local info = debug.getinfo(depth, "Sf")
@@ -201,6 +214,10 @@ function Module.new(env, changed, keep_stock_skeleton)
                     if not key then break end
                     if key == "update_actor" and type(update) == "function"
                         and author_source(debug.getinfo(update, "S")) then
+                        -- 使用已确认的作者更新函数所持设置表。开关由作者维护，不另读文件。
+                        local settings = upvalue(debug, info.func, "settings") or upvalue(debug, update, "settings")
+                        if type(settings) == "table" then policy = settings end
+                        if not can_observe or not debug.setupvalue then return end
                         local helpers = {}
                         for i = 1, 255 do
                             local name, helper = debug.getupvalue(update, i)
@@ -225,10 +242,7 @@ function Module.new(env, changed, keep_stock_skeleton)
                                 updating, kept_stock = previous, kept
                                 if not ok then error(result, 0) end
                                 if preserved and face_address and actor.face_addr == face_address then
-                                    local checked, face = pcall(function()
-                                        return actor.root and actor.root:call("getPartsObject", 935285574)
-                                    end)
-                                    if checked and face and address(face) ~= face_address then actor.face_addr = nil end
+                                    pcall(forget_replaced_face, actor)
                                 end
                             else
                                 result = update(actor)
@@ -297,8 +311,12 @@ function Module.new(env, changed, keep_stock_skeleton)
     function observer.scan(current, native)
         roots = current
         -- 这些入口用于 UBS 的独立配置功能。早期后端继续使用原有装配兼容。
-        if not owner and type(native.config_names) == "function" and type(native.part_bones) == "function" then
-            connect(native)
+        if not owner then
+            local can_observe = type(native.config_names) == "function" and type(native.part_bones) == "function"
+            if can_observe or policy == nil then
+                policy = policy or false
+                connect(native, can_observe)
+            end
         end
     end
 
@@ -444,6 +462,10 @@ function Module.new(env, changed, keep_stock_skeleton)
         return actor and (actor.feet ~= nil or actor.feet_zero ~= nil or actor.pose ~= nil or actor.bind ~= nil) or false
     end
 
+    -- 无法读取开关时保持既有行为，不能从某次扫描碰巧没有 NPC 推断功能被关闭。
+    function observer.npc_bones_enabled()
+        return not policy or (rawget(policy, "NPC") ~= false and rawget(policy, "Enabled") ~= false)
+    end
     function observer.available() return owner ~= nil end
 
     function observer.close()
@@ -460,7 +482,7 @@ function Module.new(env, changed, keep_stock_skeleton)
             local _, current = debug.getupvalue(owner, slot)
             if current == wrapped then debug.setupvalue(owner, slot, original) end
         end
-        owner, slot, original, wrapped = nil, nil, nil, nil
+        owner, slot, original, wrapped, policy = nil, nil, nil, nil, nil
         hide_slot, hide_original, hide_wrapped = nil, nil, nil
         setter_slot, setter_original, setter_wrapped, updating, kept_stock = nil, nil, nil, nil, nil
         roots = {}

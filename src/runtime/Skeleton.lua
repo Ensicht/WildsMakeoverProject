@@ -511,15 +511,13 @@ function API.retire_event_faces()
     for key in pairs(API.event_face_entries) do API.retire_event_face(key) end
 end
 
-function API.retire_registered_entry(entry, restore_current)
+function API.retire_registered_entry(entry, restore_current, replacing)
     if not entry then return end
     local pointer = entry.update_pointer
     if pointer and API.npc_update_entries[pointer] == entry then API.npc_update_entries[pointer] = nil end
     entry.update_pointer = nil
-    entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
     entry.adult_head_pending = nil
     entry.adult_head_root, entry.adult_head_body = nil, nil
-    if API.adult_forward then API.adult_forward.retire(entry) end
     local retire_head = entry.retire_adult_head
     if retire_head then
         entry.retire_adult_head = nil
@@ -528,7 +526,8 @@ function API.retire_registered_entry(entry, restore_current)
     if entry.retire_small_linked then entry.retire_small_linked(restore_current) end
     local retire_support = entry.retire_adult_support
     entry.adult_support, entry.retire_adult_support = nil, nil
-    if retire_support then retire_support(restore_current) end
+    -- 同根重建时鞋底接地点可能已变。由旧持有者释放自己的约束，避免下一套沿用过期高度。
+    if retire_support then retire_support(restore_current or replacing) end
     API.retire_expression_scope(entry)
 end
 
@@ -1767,7 +1766,6 @@ end
 
 -- 一次重读对应一个字典代际，旧目标缓存会在原更新路径中自然失效。
 local function load_config()
-    if API.adult_forward then API.adult_forward.reset() end
     config = load_main_config()
     dictionary_generation = dictionary_generation + 1
     stats.dictionary_generation = dictionary_generation
@@ -4761,78 +4759,17 @@ local nonhuman_ik = (function()
         end)
     end
 
-    API.adult_forward = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcAdultForward.lua"))().new(function()
-        local bind = API.native("wmp_adult_forward_bind")
-        local unbind = bind and API.native("wmp_adult_forward_unbind")
-        return bind, unbind
-    end)
-    if re and re.on_script_reset then re.on_script_reset(API.adult_forward.reset) end
     performance.adult_forward = {}
 
-    function helper.update_forward(entry, now)
-        local task = entry.adult_forward_pending
-        if not task or now < task.next or not config.enabled or scene_transition.active
-            or normal_runtime_menu_suspended then return end
-        task.next, task.checks = now + 1.05, task.checks + 1
-        local ok, status = pcall(function()
-            if config.mode ~= "api_fix_bone" or config.auto_apply_bone == false
-                or scene_generation ~= task.generation
-                or dictionary_generation ~= task.dictionary or entry.player_character_rejected then
-                return "cancelled"
-            end
-            local root = read(entry.character,"get_GameObject")
-            local root_id = native_address(root)
-            if not root_id then return "retry" end
-            if root_id ~= task.root then return "owner_changed" end
-            local motion = get_component(root,"via.motion.Motion")
-            local custom = get_component(root,"via.motion.CustomSkeleton")
-            local rig = get_component(root,"via.motion.RetargetRig")
-            local transform = get_transform(root)
-            local motion_id, skeleton_id = native_address(motion), native_address(custom)
-            local rig_id, transform_id = native_address(rig), native_address(transform)
-            if (motion_id and motion_id ~= task.motion) or (skeleton_id and skeleton_id ~= task.skeleton)
-                or (task.rig and rig_id and rig_id ~= task.rig)
-                or (task.transform and transform_id and transform_id ~= task.transform) then
-                return "owner_changed"
-            end
-            -- Native rebuilds can temporarily hide an attachment. Use the same
-            -- bounded retry as an unpublished controller, without writing to it.
-            if not (motion_id and skeleton_id and rig_id and transform_id) then return "retry" end
-            local path = resource_path(custom,"get_SkeletonResourceHandle")
-            if type(path) ~= "string" or path == "" then return "retry" end
-            if normalized(path) ~= task.desired then return "owner_changed" end
-            if read(motion,"get_JointsConstructed") ~= true then return "retry" end
-            -- The native controller can publish the rig after the equipment is ready.
-            local published = read(read(entry.character,"get_RetargetCtrl"),"get_RetargetRig")
-            if not published then return "retry" end
-            if not same_runtime_object(published,rig) then return task.rig and "owner_changed" or "retry" end
-            task.rig, task.transform = rig_id, transform_id
-            local left = native_address(read(transform,"getJointByName(System.String)","L_Shin"))
-            local right = native_address(read(transform,"getJointByName(System.String)","R_Shin"))
-            -- The construction flag can be published before the actual joint handles.
-            if not left or not right or left == right then return "retry" end
-            return API.adult_forward.sync(entry,{root=task.root,rig=rig_id,transform=transform_id,motion=task.motion,
-                left=left,right=right,resource=task.desired},task.shifts)
-        end)
-        if ok and (status == "retry" or status == "rig_in_use") and task.checks < 4 then return end
-        entry.adult_forward_pending = nil
-        entry.adult_forward_bound = ok and status == "bound" and task or nil
-        local log = performance.adult_forward
-        log[#log+1] = {root=task.root,npc=entry.npc_id,status=ok and status or "lua_error",checks=task.checks}
-        if #log > 24 then table.remove(log,1) end
-    end
-
-    function helper.pause_forward()
-        API.adult_forward.reset()
-        -- Existing outfits stay assembled when this switch is off. Keep only
-        -- their validated scalar inputs for the normal readiness path on resume.
+    function helper.forward_enabled(value)
+        if scene_transition.active then return end
         for _, entry in pairs(registered) do
-            local bound = entry.adult_forward_bound
-            if bound and bound.dictionary == dictionary_generation then
-                bound.next, bound.checks = 0, 0
-                entry.adult_forward_pending = bound
+            local binding = entry.adult_support
+            if binding and binding.forward and entry.scene_generation == scene_generation
+                and is_valid_managed_object(entry.character) then
+                local root = read(entry.character,"get_GameObject")
+                if is_valid_managed_object(root) then binding.forward(root, value) end
             end
-            entry.adult_forward_bound = nil
         end
     end
 
@@ -5063,7 +5000,7 @@ local nonhuman_ik = (function()
         -- A native controller may take over the targets. Restore the original
         -- placement phase at the existing ownership check, without reapplying offsets.
         local placement = entry.adult_support
-        if placement and not placement.current(root) and placement.restore(root) then
+        if placement and not placement.current(root, true) and placement.restore(root) then
             entry.adult_support = nil
         end
 
@@ -5081,8 +5018,7 @@ local nonhuman_ik = (function()
                 or (head_body and head_body.motion == body.motion and head_body.motion_epoch)
             local epoch = previous_epoch and motion_epoch(motion)
             if epoch and epoch ~= previous_epoch then return true end
-            local forward = leg_component and (entry.adult_forward_bound or entry.adult_forward_pending)
-            local rig = leg_component and (legs.retarget_rig or (forward and forward.rig))
+            local rig = leg_component and legs.retarget_rig
             if component_replaced(root, "via.motion.CustomSkeleton", body.skeleton)
                 or component_replaced(root, "via.motion.IkLeg2", leg_component)
                 or component_replaced(root, "via.motion.RetargetRig", rig) then
@@ -5131,10 +5067,12 @@ local nonhuman_ik = (function()
             or plan.adult_sole == "7" or plan.adult_sole == "9" then
             local measured = plan.adult_sole == "9"
             if measured and plan.measured_lift == nil then return "sole_geometry_unavailable" end
+            -- 直接把鞋形投影交给本人的落脚控制器，左右前移与整体抬升一起提交和撤销。
+            local shifts = nonhuman_family.adult_forward_offsets(plan.desired)
             local ok, status, lift, timing, placement = pcall(apply_adult_support, root, root_transform, component, read,
-                measured and plan.measured_lift or nil)
+                measured and plan.measured_lift or nil, shifts, entry.adult_support)
             if not ok then return "call_failed" end
-            if placement then
+            if placement and placement ~= entry.adult_support then
                 local owner = native_address(root)
                 entry.adult_support = placement
                 entry.retire_adult_support = function(release)
@@ -5149,17 +5087,11 @@ local nonhuman_ik = (function()
             if timing == "last" and (plan.support_attempts or 0) < 3 then
                 return "timing_pending", lift, timing
             end
-            if status == "post_solve" and (plan.adult_sole == "7" or plan.adult_sole == "9") then
-                local shifts = nonhuman_family.adult_forward_offsets(plan.desired)
-                if shifts then
-                    -- Reuse the rig recorded at the retarget commit even when its
-                    -- component getter is temporarily empty during equipment setup.
-                    local rig = binding.retarget_rig or native_address(get_component(root,"via.motion.RetargetRig"))
-                    entry.adult_forward_pending = { root=plan.root, motion=plan.motion,
-                        skeleton=plan.skeleton, transform=native_address(root_transform), rig=rig,
-                        desired=plan.desired, generation=plan.generation, dictionary=plan.dictionary,
-                        shifts=shifts, next=0, checks=0 }
-                end
+            if shifts then
+                local log = performance.adult_forward
+                log[#log+1] = {root=plan.root, npc=entry.npc_id, left=shifts.L, right=shifts.R,
+                    status=placement and placement.forward and "bound" or timing or status, method="ik_leg_local"}
+                if #log > 24 then table.remove(log,1) end
             end
             return status, lift, timing
         end
@@ -5175,6 +5107,7 @@ local nonhuman_ik = (function()
         if not nonhuman_retry.ready(plan, now) then return end
         local profile = plan.profile
         plan.checks = plan.checks + 1
+        plan.root_only = nil
         if plan.assigned then plan.setup_checks = (plan.setup_checks or 0) + 1 end
         metrics.checks = metrics.checks + 1
         plan.next_check = now + retry_interval
@@ -5219,20 +5152,24 @@ local nonhuman_ik = (function()
                 return "skipped", "native IK changed during bone application"
             end
             if read(motion, "get_JointsConstructed") ~= true then return "pending", "target joints not constructed" end
-            local setup_ready = plan.assigned and read(component, "get_Setuped") == true
-            if plan.assigned and not setup_ready then
-                return "pending", "asset assigned; waiting for native IK setup"
+            if plan.assigned then
+                local setup = read(component, "get_Setuped")
+                if setup ~= true then
+                    -- 只更新根节点时，游戏可暂停腿部求解。沿用现有的低频复查，
+                    -- 不强制唤醒动作，也不让菜单一直重复提交已换好的模型。
+                    if setup == false and not plan.handed_off and entry.npc_bone_input
+                        and plan.setup_checks >= max_setup_checks and read(motion, "get_UpdateRootOnly") == true then
+                        plan.root_only = true
+                        return "pending", "native_motion_root_only"
+                    end
+                    return "pending", "asset assigned; waiting for native IK setup"
+                end
             end
             local chain_ok, chain_error = human_leg_chain(candidate)
             if not chain_ok then
                 return plan.assigned and "skipped" or "pending", chain_error
             end
-            if plan.assigned then
-                if setup_ready then
-                    return complete(plan, candidate, motion)
-                end
-                return "pending", "asset assigned; waiting for native IK setup"
-            end
+            if plan.assigned then return complete(plan, candidate, motion) end
             -- 已验证的同一实例交给原生辅助器；锁忙沿用原节流，其他失败不重复写入。
             local result = nonhuman_resources("ik", plan.candidate, plan.component)
             if result == 2 then return "pending", "native Scene lock busy; throttled retry" end
@@ -5735,8 +5672,6 @@ local nonhuman_forefoot = (function()
 
     function helper.finish(plan, bone_ok, entry)
         if not plan or not bone_ok then return end
-        entry.adult_forward_pending, entry.adult_forward_bound = nil, nil
-        API.adult_forward.retire(entry)
         entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
     end
@@ -6271,9 +6206,9 @@ local function inspect_character(character, source, resolution, cache_entry, opt
         end
         table.insert(candidate_reports, report)
         if not final_ok and motion and custom_skeleton and bone_data then
-            if config.auto_apply_bone == false then
+            if config.auto_apply_bone == false or options.armor_only then
                 final_ok = true
-                final_status = "bone disabled by config"
+                final_status = options.armor_only and "provider_npc_disabled" or "bone disabled by config"
             else
                 stats.stage_attempts = stats.stage_attempts + 1
                 local nonhuman_plan = cache_entry and registered[tostring(character)] == cache_entry
@@ -6850,7 +6785,7 @@ local function register_character(character, source, replace_entry, restore_curr
         local ignored_type = type_ok and (type_name == "app.PorterCharacter" or type_name == "app.OtomoCharacter")
             and type_name or nil
         stats.seen = stats.seen + 1
-        API.retire_registered_entry(registered[key], restore_current)
+        API.retire_registered_entry(registered[key], restore_current, replace_entry ~= nil)
         entry = {
             character = character,
             registration_key = key,
@@ -7107,8 +7042,7 @@ local function update_registered()
             local pending_bone = entry.pending_target and config.auto_apply_bone ~= false
             local work_due = config.enabled and not entry.ignored_runtime_type and entry.wmp_admitted ~= false
                 and (inspect_due or pending_bone or entry.nonhuman_ik_pending or entry.adult_head_pending
-                    or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending
-                    or entry.adult_forward_pending)
+                    or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending)
             local expired = now - entry.last_seen > entry_ttl
             local valid = entry.character ~= nil
             -- 无装配工作的一帧只使用 Lua 心跳。即将调用游戏或到达原检查间隔时核对包装。
@@ -7128,7 +7062,6 @@ local function update_registered()
                 if entry.nonhuman_fingers_pending then nonhuman_fingers.update(entry, now) end
                 if entry.human_aux_pending then human_aux.update(entry, now) end
                 if entry.nonhuman_forefoot_pending then nonhuman_forefoot.update(entry, now) end
-                if entry.adult_forward_pending then nonhuman_ik.update_forward(entry, now) end
                 if entry.pending_target and config.auto_apply_bone ~= false then
                     local ready_state = update_entry_readiness(entry, now)
                     if ready_state then
@@ -7163,9 +7096,9 @@ local function update_registered()
                             local resolution, match_status = resolve_target(entry.character, root_obj, entry)
                             entry.match_status = match_status or (resolution and resolution.match_source) or "unmatched"
                             if resolution and (config.apply_once ~= true or not entry.applied or resolution.cache_changed) then
-                                if config.auto_apply_bone == false then
+                                if config.auto_apply_bone == false or API.npc_bones_paused then
                                     local ok, _, matched_target, matched_body_id, matched_bone_body_id, armor_variant_status =
-                                        inspect_character(entry.character, entry.source, resolution, entry)
+                                        inspect_character(entry.character, entry.source, resolution, entry, {armor_only=API.npc_bones_paused})
                                     if ok then
                                         entry.applied = true
                                         entry.target = matched_target
@@ -7201,7 +7134,7 @@ end
     local requests, variants, originals, generation, scope = {}, {}, {}, scene_generation
     local pending = {}
     local terminal = { ready = true, native_restored = true, native_unmodified = true,
-        failed = true, superseded = true }
+        motion_deferred = true, failed = true, superseded = true }
 
     local function address(object)
         if not object then return nil end
@@ -7819,8 +7752,24 @@ end
         end
     end
 
+    -- 只在后端明确切换 NPC 接管时撤销旧登记。下一次原生更新会带回仍在场的对象。
+    -- 关闭期间仍允许换装、应用差分。联机猎人和播片有各自的入口。
+    local function sync_npc_policy()
+        local paused = not API.npc_bones_enabled()
+        if paused == (API.npc_bones_paused == true) then return end
+        API.npc_bones_paused = paused
+        for key, entry in pairs(registered) do
+            if not entry.ignored_runtime_type and not entry.player_character_rejected then
+                if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
+                API.retire_registered_entry(entry, true)
+                registered[key] = nil
+            end
+        end
+    end
+
     function API.update_npc_reloads(update)
         API.retire_npc_reload_generation()
+        if API.npc_bones_enabled then sync_npc_policy() end
         if not next(pending) then return update() end
         local now = normal_runtime_clock()
         for task in pairs(pending) do
@@ -7840,6 +7789,12 @@ end
                         restore(task, current)
                     elseif not config.enabled or config.auto_apply_bone == false then
                         set(task, "failed", "bone_backend_disabled")
+                    elseif API.npc_bones_paused then
+                        -- 调用方已核对本次模型。只刷新这身衣服，不能等已禁用的挂骨回执。
+                        retire_restore_entry(current)
+                        local entry = register_character(current.character, "WMP.menu_reload")
+                        if entry then entry.wmp_context_npc_id = task.npc_id end
+                        set(task, "native_unmodified", "provider_npc_disabled")
                     else
                         refresh_backend_outfit(task, current)
                         if not task.started then
@@ -7890,12 +7845,13 @@ end
                     and entry and entry.forefoot_root_failure then
                     set(task, "failed", entry.forefoot_root_failure)
                 end
+                local legs = entry and entry.nonhuman_ik_pending
+                local root_only = legs and legs.root_only
                 if requests[task.npc_id] == task and not terminal[task.status] and entry and entry.applied
                     and registered[entry.registration_key] == entry
                     and entry.body_id == task.outfit
-                    and not (entry.nonhuman_ik_pending or entry.adult_head_pending
-                        or entry.nonhuman_fingers_pending or entry.human_aux_pending
-                        or entry.nonhuman_forefoot_pending or entry.adult_forward_pending) then
+                    and not (entry.adult_head_pending or entry.nonhuman_fingers_pending or entry.human_aux_pending)
+                    and (root_only or not (legs or entry.nonhuman_forefoot_pending)) then
                     local current = resolve(task)
                     local state = current and probe_candidate_bone_state(current.root, "root")
                     local original = originals[task.root]
@@ -7905,7 +7861,13 @@ end
                         and (not original.reconstructing or original.stage_epoch
                             and read(state.motion, "get_SkeletonConstructCount") ~= original.stage_epoch) then
                         original.input, task.path = address(current.input), state.resource_path
-                        set(task, "ready", "bone_ready")
+                        -- 装配已验收。接地和前脚掌仍留在本实例的普通登记中，随游戏恢复完整动作。
+                        if root_only then
+                            legs.handed_off, legs.root_only = true, nil
+                            set(task, "motion_deferred", "native_motion_root_only")
+                        else
+                            set(task, "ready", "bone_ready")
+                        end
                     end
                 end
             end
@@ -7963,7 +7925,7 @@ local function set_skeleton_enabled(value)
     assert(type(value) == "boolean", "boolean enabled setting required")
     config.enabled = value
     if API.set_instance_enabled then API.set_instance_enabled(value) end
-    if not value then nonhuman_ik.pause_forward() end
+    nonhuman_ik.forward_enabled(value)
     return true
 end
 

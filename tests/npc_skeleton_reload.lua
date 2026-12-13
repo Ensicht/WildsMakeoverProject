@@ -266,6 +266,7 @@ local function fixture(options)
             return options.author_ready==true
         end
     end
+    if options.policy then backend.npc_bones_enabled=function() return options.policy.enabled end end
     function backend.apply_skeleton(candidate, _, skeleton, _, data)
         assert(depth > 0, "requested bone stage escaped native global frame")
         calls.stages = calls.stages + 1
@@ -377,7 +378,9 @@ local function fixture(options)
         return value
     end
     return { alma = alma, nata = nata, service = service, backend = backend, calls = calls,
-        tick = tick, request = request, status = status, object = object, declare_chest = declare_chest }
+        tick = tick, request = request, status = status, object = object, declare_chest = declare_chest,
+        -- 模拟游戏原生更新的独立作用域。只在没有显式重建请求时使用。
+        natural_tick = function() return env.WMPStaticSession.with_global_frame(tick) end }
 end
 
 -- Cancelling a retired frontend ticket must not affect the replacement.
@@ -967,6 +970,40 @@ for _, ubs in ipairs({false,true}) do
 end
 print("PASS CBS and UBS retire only recorded native-empty retargets before restoring stock")
 
+-- A registered model can outlive a single hot-reload request. The game can
+-- update only its root until the actor comes into view. Keep the IK owner alive.
+for _,ubs in ipairs({false,true}) do
+    local f=fixture({ubs=ubs,epoch_pending=true})
+    local actor,entry=f.alma
+    actor.chest.fields.name="ch03_034_0012"
+    local capture=f.backend.capture_npc_bone
+    f.backend.capture_npc_bone=function(root,motion,skeleton,registered)
+        entry=registered
+        return capture(root,motion,skeleton,registered)
+    end
+    local req=f.request(actor,actor.chest.fields.name,1)
+    assert(f.service.npc_reload(req)); f.tick()
+    assert(entry and f.status(req).status=="bone_pending")
+    local plan={assigned=true,next_check=math.huge}
+    entry.nonhuman_ik_pending=plan
+    entry.nonhuman_forefoot_pending={next_check=math.huge}
+    plan.root_only=true
+    f.tick()
+    assert(f.status(req).status=="bone_pending","unfinished skeleton accepted")
+    actor.motion.fields.epoch=actor.motion.fields.epoch+1
+    actor.motion.fields.ready=true
+    plan.root_only=nil
+    f.tick()
+    assert(f.status(req).status=="bone_pending","pending legs silently discarded")
+    plan.root_only=true
+    f.tick()
+    local result=f.status(req)
+    assert(result.status=="motion_deferred" and result.reason=="native_motion_root_only",result.reason)
+    assert(entry.nonhuman_ik_pending==plan and plan.handed_off and not plan.root_only and entry.nonhuman_forefoot_pending)
+    f.natural_tick()
+    assert(f.status(req).status=="motion_deferred" and entry.nonhuman_ik_pending==plan)
+end
+
 -- One backend may have the new resource installed before its native path getter
 -- and the animation joints agree. Only a current matching reload can wait.
 do
@@ -1068,3 +1105,27 @@ for _, setting in ipairs({ {reference_count = 0}, {reference_count = -1},
     assert(f.calls.wrappers == wrappers + 2, "unknown or local wrapper did not retain the original registration path")
 end
 print("PASS NPC heartbeat avoids repeated wrapping and idle SDK validation while preserving re-registration and retirement")
+
+do
+    local policy={enabled=false}
+    local f=fixture({ubs=true,policy=policy})
+    f.alma.chest.fields.name="ch03_034_0012"
+    local first=f.request(f.alma,"ch03_034_0012",1)
+    assert(f.service.npc_reload(first))
+    for i=1,100 do f.tick() end
+    assert(f.calls.stages==0,"disabled provider must not be retried")
+    assert(f.status(first).status=="native_unmodified" and f.status(first).reason=="provider_npc_disabled")
+    policy.enabled=true
+    for i=1,10 do f.natural_tick() end
+    local applied=f.calls.stages
+    assert(applied>0,"present actors resume without a new menu edit")
+    for i=1,15 do f.natural_tick() end
+    assert(f.calls.stages==applied,"resumed actors should not be rebuilt every tick")
+    policy.enabled=false
+    for i=1,15 do f.natural_tick() end
+    assert(f.calls.stages==applied)
+    policy.enabled=true
+    for i=1,10 do f.natural_tick() end
+    assert(f.calls.stages>applied)
+end
+print("PASS ordinary NPC backend suspension, live update completion and resume")

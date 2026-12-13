@@ -121,44 +121,83 @@ local function matches_offset(value, y)
         and math.abs(value.z) < 1e-5
 end
 
--- Keep the existing world lift, but publish it before Chain2 and compensate
--- the original IkLeg2 targets by exactly the same world-space amount.
-local function coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read)
-    local vector = env.vector
-    if not vector then return end
+-- 接地高度和前后补偿必须由同一个 IkLeg2 写入。原版脚锁和其他作者的目标不属于 WMP。
+-- LocalOffset 随角色转向，WorldOffset 仅供不含鞋形投影的旧贴地数据。
+local local_offset, world_offset = 1, 2
+local function controls_for(env, ik, read, lift, height, shifts)
+    local mode = "FootPositionCtrl"
+    local left, right = "LeftFootPos", "RightFootPos"
+    -- IkLeg2 的局部偏移会跟随角色转向，不会再次乘角色缩放。左右脚的投影可以不同。
+    local left_z = shifts and shifts.L * height or 0
+    local right_z = shifts and shifts.R * height or 0
+    local forward = left_z ~= 0 or right_z ~= 0
+    local desired = forward and local_offset or world_offset
+    local function matches(key, y, z)
+        local value = read(ik, "get_" .. key)
+        if key == mode then return value == y end
+        return value and math.abs(value.x) < 1e-5 and math.abs(value.y - y) < 1e-5 and math.abs(value.z - z) < 1e-5
+    end
+    local function put(key, y, z)
+        env.call(ik, "set_" .. key, key == mode and y or env.vector(0, y, z))
+        return matches(key, y, z)
+    end
+    local function current()
+        return matches(mode, desired) and matches(left, lift, left_z) and matches(right, lift, right_z)
+    end
+    local function release()
+        -- 归还只限本次提交的成对值。其他控制器后来写入的目标原样保留。
+        if not matches(left, lift, left_z) or not matches(right, lift, right_z) then return true end
+        if matches(mode, desired) then
+            if not put(mode, 0) then return false end
+        elseif not matches(mode, 0) then
+            return true
+        end
+        local reset = put(right, 0, 0)
+        return put(left, 0, 0) and reset
+    end
+    local function apply()
+        if not matches(mode, 0) or not matches(left, 0, 0) or not matches(right, 0, 0) then return false end
+        if put(left, lift, left_z) and put(right, lift, right_z) and put(mode, desired) and current() then return true end
+        if matches(mode, 0) then
+            if matches(right, lift, right_z) then put(right, 0, 0) end
+            if matches(left, lift, left_z) then put(left, 0, 0) end
+        end
+        return false
+    end
+    -- 相同对象在换装、延后应用身高时会保留原有的落脚控制器。
+    -- 始终由未缩放的尺寸重算，避免连续换装时把偏移反复相乘。
+    local function change(to, scale, y)
+        if desired == to and scale == height then return current() end
+        if not current() or not release() then return false end
+        local prev, old_scale, old_y, a, b = desired, height, lift, left_z, right_z
+        desired, height, lift = to, scale, y
+        left_z = to == local_offset and shifts.L * scale or 0
+        right_z = to == local_offset and shifts.R * scale or 0
+        if apply() then return true end
+        desired, height, lift, left_z, right_z = prev, old_scale, old_y, a, b
+        apply()
+        return false
+    end
+    local function toggle(enable)
+        return change(enable and local_offset or world_offset, height, lift)
+    end
+    local function resize(scale, y)
+        return change(desired, scale, y)
+    end
+    return current, apply, release, forward and toggle or nil, resize
+end
+
+local function coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read, shifts)
+    if not env.vector then return end
     local root_id, ik_id = env.address(root), env.address(ik)
     local constraints_id, layer_id = env.address(constraints), env.address(place)
     local reset_id = env.address(read(constraints, "getLayer(System.Int32)", first))
     if not (root_id and ik_id and constraints_id and layer_id and reset_id) then return end
     if env.address(read(ik, "get_GameObject")) ~= root_id then return end
     local lift = placement_metres(mm) * height
-    local mode, left, right = "FootPositionCtrl", "LeftFootPos", "RightFootPos"
     local timing = "get_OverrideUpdateTiming"
     local set_timing = "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)"
-    local offset, zero = vector(0, lift, 0), vector(0, 0, 0)
-
-    local function controls(expected_mode, expected_y)
-        return read(ik, "get_" .. mode) == expected_mode
-            and matches_offset(read(ik, "get_" .. left), expected_y)
-            and matches_offset(read(ik, "get_" .. right), expected_y)
-    end
-
-    local function put(field, value, expected)
-        env.call(ik, "set_" .. field, value)
-        local current = read(ik, "get_" .. field)
-        if field == mode then return current == expected end
-        return matches_offset(current, expected)
-    end
-
-    local function restore_targets()
-        if controls(2, lift) and not put(mode, 0, 0) then return false end
-        if read(ik, "get_" .. mode) ~= 0 then return true end
-        -- A rejected or interrupted commit may have set only one vector.
-        local restored = true
-        if matches_offset(read(ik, "get_" .. right), lift) then restored = put(right, zero, 0) end
-        if matches_offset(read(ik, "get_" .. left), lift) then restored = put(left, zero, 0) and restored end
-        return restored
-    end
+    local current_targets, apply_targets, restore_targets, toggle, resize = controls_for(env, ik, read, lift, height, shifts)
 
     local function owned_layer(current_root)
         if env.address(current_root) ~= root_id
@@ -204,22 +243,27 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
 
     local binding = {
         restore = restore, release = release,
-        current = function(current_root)
+        curve = type(mm) == "table" and mm.token or mm, projection = shifts,
+        forward = toggle and function(current_root, enabled)
+            return owned_layer(current_root) and same_ik(current_root) and toggle(enabled)
+        end,
+        current = function(current_root, synchronize)
             local current = owned_layer(current_root)
-            local actual_height = actor_height(transform, read, type(mm) == "table")
-            return current and read(current, timing) == before_late
-                and same_ik(current_root) and controls(2, lift)
-                and actual_height and math.abs(placement_metres(mm) * actual_height - lift) < 1e-5
+            if not current or read(current, timing) ~= before_late
+                or not same_ik(current_root) or not current_targets() then return false end
+            local scale = actor_height(transform, read, type(mm) == "table")
+            if scale == height then return true end
+            if not scale or not synchronize or not resize(scale, placement_metres(mm) * scale) then
+                return false
+            end
+            height = scale
+            return true
         end,
     }
 
     local phase = read(place, timing)
     if phase == after_late then
-        if not controls(0, 0) then return end
-        if not (put(left, offset, lift) and put(right, offset, lift) and put(mode, 2, 2)) then
-            restore_targets()
-            return
-        end
+        if not apply_targets() then return end
         env.call(place, set_timing, before_late)
         local recorded = read(place, timing)
         if recorded ~= before_late then
@@ -229,7 +273,7 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
             return binding
         end
     elseif phase == before_late then
-        if not controls(2, lift) then return end
+        if not current_targets() and not apply_targets() then return end
     else
         return
     end
@@ -253,7 +297,7 @@ end
 
 function Module.new_support(env)
     local native
-    return function(root, transform, ik, read, measured)
+    return function(root, transform, ik, read, measured, shifts, previous)
         local adaptive = measured ~= nil
         local height = actor_height(transform, read, adaptive)
         if not height then return "unavailable_scale" end
@@ -269,11 +313,24 @@ function Module.new_support(env)
         if adaptive and not mm then return "sole_resource_unavailable" end
         if not adaptive then mm = math.floor(math.min(48, 50 / height) + 0.5) end
         local lift = placement_metres(mm) * height
+        -- 换装或装备几何晚到时，旧接地点仍可能挂在同一实例上。
+        -- 先核对本次绑定，目标一致可以直接复用，不碰原生或其他部件后来写入的值。
+        if previous and previous.current(root, true) then
+            local prior = previous.projection
+            if previous.curve == (adaptive and mm.token or mm)
+                and (prior == shifts or (prior and shifts and prior.L == shifts.L and prior.R == shifts.R)) then
+                return "post_solve", lift, "before_late_update_with_targets", previous
+            end
+            if previous.release(root) then
+                count = read(constraints, "getLayerCount")
+                if type(count) ~= "number" then return "constraints_unavailable" end
+            end
+        end
         -- The pair/targets can survive a session cache refresh for this actor.
         if count >= 2 then
             local existing = owned_placement(constraints, count - 2, mm, read)
             if existing and read(existing, "get_OverrideUpdateTiming") == before_late then
-                local binding = coherent_placement(env, root, transform, ik, constraints, count - 2, mm, height, existing, read)
+                local binding = coherent_placement(env, root, transform, ik, constraints, count - 2, mm, height, existing, read, shifts)
                 if binding then return "post_solve", lift, "before_late_update_with_targets", binding end
                 env.call(existing, "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)", after_late)
                 if read(existing, "get_OverrideUpdateTiming") == after_late then
@@ -300,7 +357,7 @@ function Module.new_support(env)
             local timing, place
             if first then timing, place = placement_timing(constraints, first, mm, read, env.call, result == 0) end
             if place then
-                local binding = coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read)
+                local binding = coherent_placement(env, root, transform, ik, constraints, first, mm, height, place, read, shifts)
                 if binding then return "post_solve", lift, "before_late_update_with_targets", binding end
             end
             if result == 0 or timing then

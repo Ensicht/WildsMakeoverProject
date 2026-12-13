@@ -39,3 +39,37 @@ assert(reopened.value.replacement.weights.saved_0_001==5)
 assert(reopened:switch_outfit_source("avm",function() return true end))
 assert(reopened.value.replacement.rules[1].outfits.ids[1]=="ch03_035_0012")
 print("PASS online source rule banks, persistence failure, edits and reset against a frozen native source")
+
+-- 缓存未生成时不请求 JSON 解析，也不扫描目录。已有缓存仍应在进场前可用。
+do
+    local Files=require("WildsMakeoverProject.Config.FileStorage")
+    local Source=require("WildsMakeoverProject.SavedOutfits")
+    local file_text, opened, closed, parses, paths, scans = nil, 0, 0, 0, 0, 0
+    local files=Files.new({
+        io={open=function(path, mode)
+            assert(path=="WildsMakeoverProject/SavedOutfits.json" and mode=="rb")
+            opened=opened+1
+            if not file_text then return nil end
+            return {read=function(_,what) assert(what=="*a");return file_text end,
+                    close=function()closed=closed+1 end}
+        end},
+        json={load_file=function() paths=paths+1 end,
+              load_string=function(text)
+                parses=parses+1
+                if text=="bad" then error("corrupt cache") end
+                return {schema="wmp.saved-outfits.v1",role=2,rows={}}
+              end},
+        fs={glob=function()scans=scans+1 end}
+    })
+    assert(Source.new(nil,files).status=="awaiting_save")
+    file_text=""
+    assert(Source.new(nil,files).status=="awaiting_save")
+    assert(parses==0)
+    file_text="good"
+    assert(Source.new(nil,files).snapshot.role==2)
+    file_text="bad"
+    assert(Source.new(nil,files).status=="awaiting_save")
+    assert(opened==4 and closed==3 and parses==2 and paths==0 and scans==0)
+    assert(Source.new(nil,{load=function()return {schema="wmp.saved-outfits.v1",role=1,rows={}} end}).cached_at_start)
+end
+print("PASS optional saved wardrobe cache absent, empty, present, malformed and injected storage")

@@ -186,6 +186,24 @@ do
     assert(reload:work() and reload.rows[alma].status == "accepted")
 end
 
+-- The leg controller belongs to the normal actor lifetime. Once the backend
+-- hands it back, neither a second equipment change nor a cancellation is due.
+do
+    local e,r=fixture({alma})
+    local cancelled=0
+    r.cancel=function() cancelled=cancelled+1 end
+    e.complete=function(_,_,_,started)
+        if not started then return "pending","waiting_for_bone_stage" end
+        return "deferred","native_motion_root_only"
+    end
+    r:configure({outfits=true})
+    r:work(); e.time=0.1; assert(r:work())
+    e.time=0.25; assert(not r:work())
+    assert(r.rows[alma].status=="deferred" and r.rows[alma].model_ready)
+    assert(r.rows[alma].reason=="native_motion_root_only" and cancelled==0)
+    e.time=17; assert(not r:work() and e.completions==2 and #e.requests==1)
+end
+
 -- Busy/loading retries have a due time and a deadline; they do not spin forever.
 do
     local env, reload = fixture({nata})
@@ -381,7 +399,7 @@ do
     local visible,detail,visibility_calls=false,"visibility_pending",0
     local backend_ready=false
     app.visibility={backend_ready=function(_,current)
-        assert(current==token and reply.npc_reload.status=="ready")
+        assert(current==token and (reply.npc_reload.status=="ready" or reply.npc_reload.status=="motion_deferred"))
         backend_ready=true
         return true
     end, reload_status=function(_,current)
@@ -394,12 +412,19 @@ do
     assert(phase=="pending" and why=="visibility_pending","bone-ready NPC was completed before visibility drained")
     visible=true
     assert(complete(true)=="ready")
+    reply.npc_reload={status="motion_deferred",reason="native_motion_root_only"}
+    visible=false
+    assert(complete(true)=="pending","root-only motion skipped appearance verification")
+    visible=true
+    phase,why=complete(true)
+    assert(phase=="deferred" and why=="native_motion_root_only" and visibility_calls==4)
+    reply.npc_reload={status="ready"}
     visible,detail=nil,"visibility_input_changed"
     phase,why=complete(true)
     assert(phase=="failed" and why==detail)
     local outfit=token.outfit
     token.outfit=nil
-    assert(complete(true)=="ready" and visibility_calls==3,"native restore waited for a retired visibility owner")
+    assert(complete(true)=="ready" and visibility_calls==5,"native restore waited for a retired visibility owner")
     token.outfit,app.visibility=outfit,nil
     reply.npc_reload={status="failed",reason="restore_baseline_unavailable"}
     local status,reason=complete(true)

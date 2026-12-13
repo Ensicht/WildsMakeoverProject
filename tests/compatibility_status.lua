@@ -94,3 +94,25 @@ menu_instance:diagnostics(ui,main,labels,"en")
 assert(count==2 and clicks==1)
 assert(table.concat(table_rows," "):find("read_only",1,true))
 print("PASS bundled provider states, conditional diagnostics, read-only controls and refresh caching")
+
+-- 前一次成功不等于这次仍在运行。保留原始报错，清除过期的运行状态。
+do
+    local returns="ok"
+    local observer=bone.new({}, {skeleton={request=function()
+        if returns=="missing" then return nil,"bonesystem_bridge_unavailable" end
+        if returns=="error" then error("internal file path") end
+        return {ok=true,compatibility={bonesystem={status="lookup_working",active=true,
+            message="lookup_working",control="read_only",runtime_source="bundled"}}}
+    end}})
+    assert(observer:snapshot(true).active)
+    for _,s in ipairs({"missing","error"}) do
+        returns=s
+        local record=observer:snapshot(true)
+        assert(record.status=="lookup_unverified" and not record.active and not view.can_toggle(record))
+        assert(record.activity_unknown and record.runtime_source=="bundled")
+        local expected = s=="error" and "internal file" or "bonesystem_bridge_unavailable"
+        assert(view.details("bonesystem",record,"zh"):find(expected,1,true))
+    end
+    returns="ok"
+    assert(observer:snapshot(true).active)
+end

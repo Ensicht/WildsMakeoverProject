@@ -33,7 +33,8 @@ local labels = {
         source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
         source_hint = "（切换来源无需重启；两种来源各自保留规则和权重。）",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
-        saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
+        live_catalog_ready = "开场没有套装缓存，本局已载入套装清单。",
+        live_catalog_empty = "开场没有套装缓存，当前清单中没有可用套装。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
         small_foot_pose_hint = "（下次启动游戏时生效）",
@@ -115,7 +116,8 @@ local labels = {
         source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
         source_hint = "(Source changes apply without restarting. Each source keeps its own rules and weights.)",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
-        saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
+        live_catalog_ready = "No outfit cache at startup. The current catalog is loaded.",
+        live_catalog_empty = "No outfit cache at startup. The current catalog has no usable outfits.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
         small_foot_pose_hint = "(Applies on next game launch)",
@@ -898,7 +900,10 @@ function Menu:diagnostics(imgui, main, t, language)
     if assembly then
         local detail = t.static_detail .. " · " .. tostring(assembly.stage)
         if assembly.failure_stage then detail = detail .. " · " .. assembly.failure_stage end
-        if assembly.reason then detail = detail .. " · " .. tostring(assembly.reason):match("^[^\n\r]*") end
+        if assembly.reason then
+            local hint = assembly.saved_outfits_deferred and t[assembly.reason]
+            detail = detail .. " · " .. (hint or tostring(assembly.reason):match("^[^\n\r]*"))
+        end
         Text.wrap(imgui, detail)
         if assembly.stage == "published" then
             Text.wrap(imgui, t.static_counts:format(assembly.count or 0, assembly.verified_instances or 0))

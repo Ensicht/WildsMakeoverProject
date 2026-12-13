@@ -58,7 +58,6 @@ inline void skeleton(lua_State* state) {
           "wmp_resource_human_aux", "wmp_resource_ik", "wmp_resource_wyverian_legs",
           "wmp_resource_wyverian_legs_release");
     group(state, L"WMPAdultForefoot.dll", "wmp_adult_forefoot_apply", "wmp_adult_forefoot_inspect");
-    group(state, L"WMPAdultForward.dll", "wmp_adult_forward_bind", "wmp_adult_forward_unbind");
     group(state, L"WMPAdultSupport.dll",
           "wmp_adult_support_apply", "wmp_owned_wyverian", "wmp_small_foot_pose_for_process");
     group(state, L"WMPStockFaceGate.dll", "wmp_bone_query_face_owners", "wmp_npc_face_gate_control");
@@ -72,7 +71,7 @@ inline Dispatch bridge() noexcept {
 }
 
 inline void main_table(lua_State* state, lua_CFunction bootstrap) {
-    lua_createtable(state, 0, 27);
+    lua_createtable(state, 0, 25);
     skeleton(state);
     group(state, L"WMPNpcFace.dll", "wmp_npc_face_validate", "wmp_npc_face_copy");
     group(state, L"BoneSystemLookupFix.dll", "bonesystem_lookup_bootstrap");

@@ -110,6 +110,7 @@ function Module.new(env)
     local selected = SelectedOutfit.new(env, function(...)
         if result.outfit_profile_changed then result.outfit_profile_changed(...) end
     end, keep_stock_skeleton)
+    result.npc_bones_enabled = selected.npc_bones_enabled
     result.outfit_profile = selected.get
     result.outfit_profile_observed = selected.available
     result.refresh_outfit = selected.refresh
@@ -340,6 +341,7 @@ function Module.new(env)
     function result.snapshot()
         local native, reason = provider()
         local view = { provider = "ubs", available = native ~= nil, reason = reason, expressions = expressions.snapshot() }
+        if result.npc_bones_enabled then view.npc_bones_enabled = result.npc_bones_enabled() end
         for key, value in pairs(stats) do view[key] = value end
         return view
     end
