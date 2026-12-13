@@ -28,6 +28,7 @@
 #include "LegacyNativeRoute.hpp"
 #include "ProcessResourcePublisher.hpp"
 #include "UninstallClient.hpp"
+extern "C" int wmp_lifetimeguard_external_status(lua_State* state);
 #include "UninstallInterlock.hpp"
 #include "PublicationStartup.hpp"
 #include "OfficialPakInventory.generated.hpp"
@@ -2817,6 +2818,7 @@ int open_library(lua_State* state) {
 #else
                                        {"request_uninstall",request_uninstall},{"uninstall_pending",uninstall_pending},
                                        {"begin_uninstall",begin_uninstall},{"uninstall_progress",uninstall_progress},
+                                       {"lifetimeguard_status",wmp_lifetimeguard_external_status},
                                        {"activate",activate},{"face",face},{"sha256",hash_bytes},{"baseline",baseline_resource},
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},

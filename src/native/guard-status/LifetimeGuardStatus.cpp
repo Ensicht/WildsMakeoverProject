@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 
 namespace {
 constexpr wchar_t path[] = L"reframework\\plugins\\DStorageFileLifetimeGuard.dll";
@@ -51,8 +52,14 @@ void flag(lua_State* state, const char* name, bool value) {
 extern "C" __declspec(dllexport) int wmp_lifetimeguard_external_status(lua_State* state) {
     if (lua_gettop(state) != 0) return 0;
     wchar_t full[4096]{};
-    const auto length = GetFullPathNameW(path, static_cast<DWORD>(sizeof(full) / sizeof(full[0])), full, nullptr);
-    if (!length || length >= sizeof(full) / sizeof(full[0])) return 0;
+    // Resolve against the running game, even if a launcher changed the working directory.
+    constexpr DWORD capacity = static_cast<DWORD>(sizeof(full) / sizeof(full[0]));
+    const auto length = GetModuleFileNameW(nullptr, full, capacity);
+    if (!length || length >= capacity) return 0;
+    auto* slash = std::wcsrchr(full, L'\\');
+    if (!slash || static_cast<std::size_t>(slash + 1 - full) + sizeof(path) / sizeof(path[0]) > capacity)
+        return 0;
+    std::memcpy(slash + 1, path, sizeof(path));
 
     HMODULE module{};
     // Hold an already loaded module only for the readback. This never loads a

@@ -94,6 +94,10 @@ local states = {
 }
 
 local messages = {
+    guard_probe_unavailable = {"无法读取独立保护器状态，请检查 WMP 文件是否齐全", "LifetimeGuard status reader missing. Check the WMP installation."},
+    guard_probe_failed = {"读取独立保护器状态失败，可刷新重试", "Could not read LifetimeGuard status. Refresh to retry."},
+    guard_provider_not_detected = {"未检测到独立 LifetimeGuard", "Standalone LifetimeGuard not detected"},
+    guard_reply_invalid = {"独立保护器状态格式不明", "Unrecognized LifetimeGuard status"},
     native_not_observed = {"尚未取得原生回执", "Native receipt not observed"},
     provider_not_initialized = {"原生适配器尚未初始化", "Native provider not initialized"},
     provider_ready_no_hooks = {"适配器已加载，尚未安装保护", "Provider loaded; protection not installed"},

@@ -874,6 +874,15 @@ function Menu:uninstall(imgui, main, t)
     end
 end
 
+local function errors(imgui, main)
+    local first = main.startup_failure or main.last_error
+    if first then Text.wrap(imgui, first.stage .. ": " .. first.message) end
+    local receipt = main.receipt_failure
+    if receipt and receipt ~= first then
+        Text.wrap(imgui, receipt.stage .. ": " .. receipt.message)
+    end
+end
+
 function Menu:diagnostics(imgui, main, t, language)
     if not imgui.tree_node(t.diagnostics .. "##WMPDiagnostics") then
         self.diagnostics_open = false
@@ -956,7 +965,7 @@ function Menu:diagnostics(imgui, main, t, language)
         end
         imgui.end_table()
     end
-    if main.last_error then Text.wrap(imgui,main.last_error.stage .. ": " .. main.last_error.message) end
+    errors(imgui, main)
     self:uninstall(imgui, main, t)
     imgui.tree_pop()
 end
@@ -1105,9 +1114,7 @@ function Menu:draw(imgui, main)
         Text.colored(imgui, main.status == "initialization_failed" and t.failed or t.starting, Text.feedback_color)
     end
     if not (main.ready and main.replacement) then self:feedback(imgui, t, false) end
-    if main.last_error and (not main.ready or not main.replacement) then
-        Text.wrap(imgui, main.last_error.stage .. ": " .. main.last_error.message)
-    end
+    if not main.ready or not main.replacement then errors(imgui, main) end
     if main.ready and settings then self:language(imgui, main, t) end
     imgui.tree_pop()
 end
