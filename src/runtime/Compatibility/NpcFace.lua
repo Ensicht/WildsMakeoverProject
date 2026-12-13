@@ -34,29 +34,26 @@ function Module.adapter(fn)
         end,
     }
 end
-local function load_native()
-    local fn, message = package.loadlib('reframework/plugins/WMPStockFaceGate.dll', 'wmp_npc_face_gate_control')
-    if not fn then return nil, message end
+local function load_native(bindings)
+    local fn = bindings and bindings.wmp_npc_face_gate_control
+    if type(fn) ~= 'function' then return nil, 'stock gate capability unavailable' end
     return Module.adapter(fn)
-end
-
-local function read_sks_owners()
-    return package.loadlib('reframework/plugins/WMPStockFaceGate.dll', 'wmp_bone_query_face_owners')
 end
 
 function Module.new(private, options)
     private, options = private or {}, options or {}
+    local bindings = private.WMPStaticSession and private.WMPStaticSession.bindings
     local query_owners = options.sks_owners
-    if query_owners == nil and type(options.face_identity) == 'function' then
-        local ok, query = pcall(read_sks_owners)
-        if ok and type(query) == 'function' then query_owners = query end
+    if query_owners == nil and type(options.face_identity) == 'function' and bindings
+        and type(bindings.wmp_bone_query_face_owners) == 'function' then
+        query_owners = bindings.wmp_bone_query_face_owners
     end
     local ownership_revision, shape_count = nil, 0
     local stock, stock_count, stock_owned, stock_sequence = {}, 0, 0, 0
     local stock_dirty = false
     local native, unavailable = options.native
     if native == nil then
-        local ok, value, message = pcall(load_native)
+        local ok, value, message = pcall(load_native, bindings)
         if ok then native, unavailable = value, message else unavailable = value end
     end
     local available = type(native) == 'table'

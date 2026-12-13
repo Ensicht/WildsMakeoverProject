@@ -43,7 +43,7 @@ function Client:_request(op)
     end
     self.state = s
     local accepted = s.status == "working" or s.status == "disabled" or s.status == "patch_not_installed"
-        or s.status == "external_owner"
+        or s.control == "read_only"
     return accepted, s.message
 end
 
@@ -77,7 +77,10 @@ function Client:snapshot(refresh)
     if not self.closed and refresh == true then self:_request("snapshot") end
     local s = {}
     for key, value in pairs(self.state) do s[key] = value end
-    s.enabled, s.closed = self.enabled, self.closed
+    if s.control ~= "read_only" then s.enabled = self.enabled end
+    s.closed = self.closed
+    if s.control ~= "read_only" and s.status ~= "patch_not_installed" and not s.activity_unknown
+        and (s.status == "working" or s.status == "disabled") then s.control = "switch" end
     s.observation = "last_private_receipt"
     return s
 end
@@ -133,11 +136,16 @@ function M.private_callback(env, api)
             if type(external) == "table" and type(external.snapshot) == "function" then
                 observed, receipt = pcall(external.snapshot)
             end
-            local result = state("external_owner", standalone_guard_present
-                and "independent_lifetimeguard_owns_lookup" or "independent_lookup_fix_not_modified")
-            result.external_active = observed and type(receipt) == "table" and receipt.installed == true
-            result.activity_unknown = not observed or type(receipt) ~= "table"
-            result.runtime_source = "standalone"
+            -- 查表补丁与主包共用同一安装路径。以这次私有状态中仍持有的
+            -- 查表函数为准，单独发现入口文件不能证明已经生效。
+            local known = observed and type(receipt) == "table" and type(receipt.installed) == "boolean"
+            local active = known and receipt.installed or false
+            local status = active and "lookup_working" or known and "lookup_inactive" or "lookup_unverified"
+            local result = state(status, status)
+            result.active, result.external_active = active, active
+            result.activity_unknown, result.control = not known, "read_only"
+            result.runtime_source = standalone_guard_present and not independent_present
+                and "standalone" or "bundled"
             if result.external_active then
                 result.skipped_calls = receipt.skipped_calls
                 result.other_cells_unchanged = receipt.other_cells_unchanged

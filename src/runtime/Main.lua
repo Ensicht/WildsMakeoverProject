@@ -16,7 +16,7 @@ local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.2"
+Main.VERSION = "1.3.3"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -383,7 +383,8 @@ function Main:install(entry_us)
         -- NpcDriver owns the input ticket and source reference until natural retirement.
         self.driver = m.NpcDriver.new({ api = api, native = native, projection = m.NpcProjection, assembly = self.assembly,
             types = m.NpcTypes, service = self.service, visibility = visibility, outfit_policy = compatibility,
-            owned_wyverian = env.package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") })
+            owned_wyverian = env.WMPStaticSession and env.WMPStaticSession.bindings
+                and env.WMPStaticSession.bindings.wmp_owned_wyverian })
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
         self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,

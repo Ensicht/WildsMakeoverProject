@@ -77,12 +77,10 @@ main.require = function(name)
     return value
 end
 local stale_id = false
-local transport = {json=env.json,package={loadlib=function()
-    return function()
-        bridge:dispatch()
-        if stale_id then files[Bridge.RESPONSE].id="previous-command" end
-    end
-end}}
+local transport = {json=env.json,WMPStaticSession={bindings={wmp_bonesystem_bootstrap=function()
+    bridge:dispatch()
+    if stale_id then files[Bridge.RESPONSE].id="previous-command" end
+end}}}
 local Client=assert(native_loadfile("src/runtime/BoneSystemClient.lua","t",main))()
 local client=Client.new(transport)
 request.extra={unserialized_owner=true}

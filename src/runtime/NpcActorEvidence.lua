@@ -143,10 +143,8 @@ local function skeleton_snapshot(native, root)
 end
 
 local function sks_snapshot(main, native, owner, input)
-    local package_api = main.env and main.env.package
-    local loadlib = package_api and package_api.loadlib
-    if type(loadlib) ~= "function" then return {available=false, reason="sks_facehold_owner_provider_unavailable"} end
-    local query = loadlib("reframework/plugins/WMPStockFaceGate.dll", "wmp_bone_query_face_owners")
+    local session = main.env and main.env.WMPStaticSession
+    local query = session and session.bindings and session.bindings.wmp_bone_query_face_owners
     if type(query) ~= "function" then return {available=false, reason="sks_facehold_owner_provider_unavailable"} end
     local function pair()
         local face = owner:get_field("_FaceCreator")

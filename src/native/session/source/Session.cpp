@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_set>
 #include "GlobalFrameScope.hpp"
+#include "NativeBindings.hpp"
 #ifdef WMP_ALMA_CARRIER_QUALIFICATION
 #include "AlmaTemplates.generated.hpp"
 #include "EmbeddedAlma.generated.hpp"
@@ -2836,12 +2837,52 @@ int open_library(lua_State* state) {
     return 1;
 }
 
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+// 只有经过原桥接校验、持有宿主锁的私有状态才能到这里。它可能跨主脚本
+// 重置继续生存，故按该状态的注册结果复用，不在进程中保存 lua_State*。
+int install_private(lua_State* state) {
+    lua_getglobal(state, "WMPStaticSession");
+    if (lua_istable(state, -1)) {
+        lua_getfield(state, -1, "bindings");
+        if (lua_istable(state, -1)) return 0;
+        return luaL_error(state, "WMP private session occupied");
+    }
+    if (!lua_isnil(state, -1)) return luaL_error(state, "WMP private session occupied");
+    lua_pop(state, 1);
+    static const luaL_Reg api[] = {
+        {"uninstall_pending", uninstall_pending}, {"with_global_frame", with_global_frame},
+        {"scan_startup_paths", scan_startup_paths}, {"packed_foot_mesh", packed_foot_mesh},
+        {nullptr, nullptr}};
+    luaL_newlib(state, api);
+    lua_createtable(state, 0, 20);
+    wmp::bindings::skeleton(state);
+    lua_setfield(state, -2, "bindings");
+    lua_setglobal(state, "WMPStaticSession");
+    return 0;
+}
+
+bool prepare_private(lua_State* state) {
+    const int saved = lua_gettop(state);
+    if (!lua_checkstack(state, 2)) return false;
+    lua_pushcfunction(state, install_private);
+    const int status = lua_pcall(state, 0, 0, 0);
+    lua_settop(state, saved);
+    return status == LUA_OK;
+}
+
+int bootstrap_private(lua_State* state) {
+    const auto dispatch = wmp::bindings::bridge();
+    return dispatch ? dispatch(state, prepare_private) : luaL_error(state, "WMP bridge unavailable");
+}
+#endif
+
 int install(lua_State* state) {
     lua_getglobal(state, "WMPStaticSession");
     if (!lua_isnil(state, -1)) return luaL_error(state, "WMPStaticSession global already occupied");
     lua_pop(state, 1);
     open_library(state);
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
+    wmp::bindings::main_table(state, bootstrap_private);
     if (!initial_lua_seen.exchange(true)) {
         lua_pushboolean(state, true);
         lua_pushcclosure(state, activate, 1);

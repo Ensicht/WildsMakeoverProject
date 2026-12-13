@@ -81,11 +81,12 @@ local labels = {
         old_bonesystem_loaded = "旧 BoneSystem 仍在运行，UBS 未接管",
         ubs_provider_check_failed = "UBS 状态读取失败",
         skeleton_backend_conflict = "同时检测到 BS 与 UBS，请只保留一种前置并重启游戏",
+        bonesystem_bridge_unavailable = "BoneSystem 桥接未注册，请检查 WMP 插件是否完整",
         skeleton_detection_unavailable = "无法识别骨骼前置，请检查 WMP 原生插件",
         sync = "NPC 骨骼同步",
         sync_auto = "自动", sync_pending = "等待确认", sync_waiting = "桥接未就绪",
         sync_manual_off = "手动停用", sync_disable = "排障：停用 NPC 骨骼同步",
-        optimization_patches = "优化兼容补丁", component = "组件", status = "状态", requested = "启用",
+        optimization_patches = "内置兼容与优化补丁", component = "组件", status = "实际状态", requested = "控制", read_only = "只读",
         compatibility_group = "兼容（对本Mod常用前置的多人下性能优化，建议开启）",
         expression_distance = "只对指定范围内 NPC 启用表情", custom_distance = "当前自定义值：%s m",
         npc_quest_expression = "任务中性能优化",
@@ -163,11 +164,12 @@ local labels = {
         old_bonesystem_loaded = "The old BoneSystem is still active. UBS has not taken over.",
         ubs_provider_check_failed = "Could not check UBS status",
         skeleton_backend_conflict = "Both BS and UBS are installed. Keep one prerequisite and restart the game.",
+        bonesystem_bridge_unavailable = "BoneSystem bridge not registered. Check the WMP installation.",
         skeleton_detection_unavailable = "Could not detect the skeleton backend. Check WMP native plugins.",
         sync = "NPC Skeleton Sync",
         sync_auto = "Automatic", sync_pending = "Awaiting confirmation", sync_waiting = "Bridge not ready",
         sync_manual_off = "Manually disabled", sync_disable = "Troubleshooting: disable NPC skeleton sync",
-        optimization_patches = "Optimization Compatibility Patches", component = "Component", status = "Status", requested = "Enabled",
+        optimization_patches = "Built-in compatibility and optimization", component = "Component", status = "Runtime status", requested = "Control", read_only = "Read only",
         compatibility_group = "Compatibility (Multiplayer performance optimizations for common prerequisites; recommended)",
         expression_distance = "Enable expressions only for NPCs within range", custom_distance = "Current custom value: %s m",
         npc_quest_expression = "Quest performance optimization",
@@ -404,8 +406,6 @@ function Menu:performance(imgui, main, t, language)
         local name, key = spec[1], spec[2]
         local open = imgui.tree_node(t[name] .. "##WMPCompatibility_" .. name)
         if open then
-            local changed, value = imgui.checkbox(t.enabled .. "##WMPCompatibility_" .. key, compatibility[key] ~= false)
-            if changed then self:result(main:configure("compatibility", {[key] = value})) end
             local refresh = imgui.button(t.refresh_status .. "##WMPCompatibilityRefresh_" .. name)
             local settings = tostring(App.settings_view(main).general.enabled) .. ":"
                 .. tostring((App.settings_view(main).compatibility or {})[key] ~= false)
@@ -418,7 +418,12 @@ function Menu:performance(imgui, main, t, language)
                 end
                 self.compatibility_records[name], self.compatibility_settings[name] = record, settings
             end
-            StatusView.draw(imgui, name, self.compatibility_records[name], language)
+            local record = self.compatibility_records[name]
+            if StatusView.can_toggle(record) then
+                local changed, value = imgui.checkbox(t.enabled .. "##WMPCompatibility_" .. key, compatibility[key] ~= false)
+                if changed then self:result(main:configure("compatibility", {[key] = value})) end
+            else imgui.text(t.read_only) end
+            StatusView.draw(imgui, name, record, language)
             imgui.tree_pop()
         end
         self.compatibility_open[name] = open
@@ -959,9 +964,11 @@ function Menu:diagnostics(imgui, main, t, language)
                 StatusView.tooltip(imgui,detail)
             end
             imgui.table_set_column_index(2)
-            local selected, enabled = imgui.checkbox("##WMPCompatibility_" .. key,
-                App.settings_view(main).compatibility[key] ~= false)
-            if selected then self:result(main:configure("compatibility",{[key]=enabled})) end
+            if StatusView.can_toggle(record) then
+                local selected, enabled = imgui.checkbox("##WMPCompatibility_" .. key,
+                    App.settings_view(main).compatibility[key] ~= false)
+                if selected then self:result(main:configure("compatibility",{[key]=enabled})) end
+            else imgui.text(t.read_only) end
         end
         imgui.end_table()
     end

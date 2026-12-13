@@ -18,22 +18,21 @@ function Guard.new(env, options)
         session = tostring(os.time()) .. ":" .. serial .. ":" .. tostring({}), commands = {},
         state = { status = "not_started", message = "native_not_observed", active = false,
             requested_enabled = false, restart_required = false, unloaded = false, activity_unknown = true } }, Guard)
-    -- 优先用已加载的会话插件读取独立保护器，避免相对路径和系统语言影响状态。
+    -- 随包保护器自行启动。WMP 只读取同一进程的运行数据，不重复安装或关闭它。
     local session = env.WMPStaticSession
     if session and type(session.lifetimeguard_status) == "function" then
         self.independent_probe = session.lifetimeguard_status
         self:_snapshot_independent()
-        if self.state.runtime_source == "standalone" then return self end
+        if self.state.runtime_source == "bundled" then return self end
     end
-    -- Legacy installations may still expose the old integrated interface.
-    local ok = pcall(function()
-        for _, name in ipairs({ "start", "close", "snapshot" }) do
-            local fn, reason = env.package.loadlib("reframework/plugins/WMPLifetimeGuard.dll", "wmp_lifetimeguard_" .. name)
-            assert(type(fn) == "function", reason or "provider_export_missing")
-            self.commands[name] = fn
-        end
-    end)
-    if not ok then
+    -- 旧整合版只使用 REF 已经注册的完整命令组。
+    local registered = session and session.bindings
+    if registered and type(registered.wmp_lifetimeguard_start) == "function"
+        and type(registered.wmp_lifetimeguard_close) == "function"
+        and type(registered.wmp_lifetimeguard_snapshot) == "function" then
+        self.commands = {start = registered.wmp_lifetimeguard_start, close = registered.wmp_lifetimeguard_close,
+            snapshot = registered.wmp_lifetimeguard_snapshot}
+    else
         self.observe_only = true
         if not self.independent_checked then self:_snapshot_independent() end
     end
@@ -43,12 +42,7 @@ end
 function Guard:_request(name)
     if self.busy then return false, "lifetimeguard_busy" end
     if self.observe_only then
-        if self.state.runtime_source == "standalone" then
-            self.state.requested_enabled = self.desired
-            return true, self.state.message
-        end
-        self.state.requested_enabled = self.desired
-        return false, self.state.message
+        return self.state.runtime_source == "bundled", self.state.message
     end
     self.busy, self.sequence = true, self.sequence + 1
     local id = self.session .. ":" .. self.sequence
@@ -103,28 +97,41 @@ function Guard:close()
         self:_request("close")
         self.closed = true
     end
-    return self.state.status == "disabled" or self.state.runtime_source == "standalone", self.state.message
+    return self.state.status == "disabled" or self.state.runtime_source == "bundled", self.state.message
+end
+
+-- 状态由原生回执决定。文件存在、模块已加载和各层确已安装是三件事。
+local function protection(r)
+    if not r.loaded then return "not_loaded", false end
+    if not r.available then return "loaded_unverified", false, true end
+    if r.lifecycle_available == false then return "lifecycle_unavailable", false end
+    if r.file_state == 0 then return "waiting_for_factory", false end
+    if r.file_state == 2 then return "installing", false end
+    if type(r.file_state) ~= "number" or r.lifecycle_available ~= true then
+        return "loaded_unverified", false, true
+    end
+    if r.file_state ~= 1 then return "guard_failed", false end
+    if r.retry_state == 2 then return "guard_file_and_retry", true end
+    if r.retry_state == nil then return "guard_file", true end
+    return "guard_retry_pending", true
 end
 
 function Guard:_snapshot_independent()
     self.independent_checked = true
     if not self.independent_probe then
-        local okay, fn = pcall(self.env.package.loadlib,
-            "reframework/autorun/WildsMakeoverProject/Compatibility/WMPLifetimeGuardStatus.dll",
-            "wmp_lifetimeguard_external_status")
-        self.independent_probe = okay and type(fn) == "function" and fn or false
+        local session = self.env.WMPStaticSession
+        local fn = session and session.lifetimeguard_status
+        self.independent_probe = type(fn) == "function" and fn or false
     end
     local okay, result = false, nil
     if self.independent_probe then okay, result = pcall(self.independent_probe) end
     if okay and type(result) == "table" and type(result.loaded) == "boolean"
         and type(result.available) == "boolean" then
         self.observe_only = true
-        self.state = {status = "external_owner",
-            message = result.loaded and "external_provider_loaded_wmp_yielded"
-                or "external_provider_file_present_not_loaded",
-            runtime_source = "standalone", external_present = true, external_loaded = result.loaded,
-            activity_unknown = not result.available, active = false, requested_enabled = self.desired,
-            restart_required = false, runtime = result}
+        local status, active, unknown = protection(result)
+        self.state = {status=status, message=status, active=active,
+            runtime_source="bundled", external_present=true, external_loaded=result.loaded,
+            activity_unknown=unknown == true, control="read_only", runtime=result}
         return
     end
     -- Keep platform-specific loader strings out of both ImGui and JSON.
@@ -142,8 +149,14 @@ function Guard:snapshot(refresh)
         else self:_request("snapshot") end
     end
     local result = copy(self.state)
-    result.desired_enabled, result.closed = self.desired, self.closed
-    result.observation = self.observe_only and result.runtime_source == "standalone"
+    result.closed = self.closed
+    if self.observe_only then
+        result.control = "read_only"
+        result.requested_enabled = nil
+    else
+        result.control, result.desired_enabled = "switch", self.desired
+    end
+    result.observation = self.observe_only
         and "last_native_observation" or "last_native_receipt"
     return result
 end

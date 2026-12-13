@@ -7,6 +7,15 @@ local API = ...
 if type(API) ~= "table" or type(API.initialize_skeleton) ~= "function" then return end
 if rawget(_G, "WMPSkeleton") then return end
 
+-- UBS 作用域从主状态继承接口，CBS 私有状态有独立接口表。
+-- 单个辅助函数缺失只影响对应修正。
+function API.native(name)
+    local session = _G.WMPStaticSession
+    local fn = session and session.bindings and session.bindings[name]
+    if type(fn) == "function" then return fn end
+    return nil, "native_unavailable:" .. name
+end
+
 -- =============================================================================
 -- 配置常量与运行时状态
 -- =============================================================================
@@ -2302,7 +2311,7 @@ end
 function API.owned_wyverian(character, root, entry)
     if not entry then return nil end
     if API.owned_wyverian_lookup == nil then
-        API.owned_wyverian_lookup = package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") or false
+        API.owned_wyverian_lookup = API.native("wmp_owned_wyverian") or false
     end
     if not API.owned_wyverian_lookup then return nil end
     local ok, body_id, chest, chest_name = pcall(function()
@@ -4681,23 +4690,22 @@ end)()
 -- 新建 holder/layer 不进入 Lua 包装缓存；原生模块在一次调用内持有、交付并释放。
 -- 这里只缓存函数，不缓存场景对象或资源，也不新增回调。
 local nonhuman_resources = (function()
-    local exports, load_error = {}, nil
+    local exports, load_errors = {}, {}
     return function(kind, root, component, count)
-        if load_error then error(load_error) end
+        if load_errors[kind] then error(load_errors[kind]) end
         if not exports[kind] then
             local ok, result = pcall(function()
                 assert(_VERSION == "Lua 5.4", "Lua 5.4 required")
-                local path = "reframework/plugins/WMPForefoot.dll"
-                local probe = assert(package.loadlib(path, "wmp_resource_probe"))
+                local probe = assert(API.native("wmp_resource_probe"))
                 assert(probe(0x42534638, 0, 0, 0, 0, 0, 0) == 1, "native resource ABI refused")
                 if kind == "fingers" then
                     -- Optional before dispatch only; a missing export must not poison IK.
-                    local found, optional = pcall(package.loadlib, path, "wmp_resource_fingers_helpers")
-                    if found and type(optional) == "function" then return optional end
+                    local optional = API.native("wmp_resource_fingers_helpers")
+                    if optional then return optional end
                 end
-                return assert(package.loadlib(path, "wmp_resource_" .. kind))
+                return assert(API.native("wmp_resource_" .. kind))
             end)
-            if not ok then load_error = tostring(result); error(load_error) end
+            if not ok then load_errors[kind] = tostring(result); error(load_errors[kind]) end
             exports[kind] = result
         end
         return exports[kind](0x42534638, root, component, count or 0, 0, 0, 0)
@@ -4738,10 +4746,7 @@ local nonhuman_ik = (function()
     local native_leg_env = {
         address = native_address, component = get_component, read = read, call = safe_call,
         vector = Vector3f.new, with_backend_rig = API.with_backend_rig,
-        load = function(export)
-            local plugin = export == "wmp_adult_support_apply" and "WMPAdultSupport" or "WMPForefoot"
-            return package.loadlib("reframework/plugins/" .. plugin .. ".dll", export)
-        end,
+        load = API.native,
     }
     local apply_retarget = retarget.new(native_leg_env)
     API.release_npc_retarget = retarget.new_release(native_leg_env)
@@ -4757,9 +4762,8 @@ local nonhuman_ik = (function()
     end
 
     API.adult_forward = assert(loadfile("reframework/autorun/WildsMakeoverProject/NpcAdultForward.lua"))().new(function()
-        local path = "reframework/plugins/WMPAdultForward.dll"
-        local bind = package.loadlib(path, "wmp_adult_forward_bind")
-        local unbind = bind and package.loadlib(path, "wmp_adult_forward_unbind")
+        local bind = API.native("wmp_adult_forward_bind")
+        local unbind = bind and API.native("wmp_adult_forward_unbind")
         return bind, unbind
     end)
     if re and re.on_script_reset then re.on_script_reset(API.adult_forward.reset) end
@@ -5318,7 +5322,7 @@ local human_aux = (function()
         recent_window = function() return tonumber(config.readiness_recent_seen_window) or 0.5 end,
         retry_interval = function() return tonumber(config.inspect_interval) or 1.0 end,
         append = function(root, component, count, gender)
-            if not append then append = assert(package.loadlib("reframework/plugins/WMPForefoot.dll", "wmp_resource_human_aux")) end
+            if not append then append = assert(API.native("wmp_resource_human_aux")) end
             return append(0x42534638, root, component, count, gender, 0, 0)
         end,
     })
@@ -5691,11 +5695,10 @@ local nonhuman_forefoot = (function()
         native_error = "native helper unavailable"
         local ok, result = pcall(function()
             assert(_VERSION == "Lua 5.4", "Lua 5.4 required")
-            local path = "reframework/plugins/WMPForefoot.dll"
-            local probe = assert(package.loadlib(path, "wmp_forefoot_probe"))
+            local probe = assert(API.native("wmp_forefoot_probe"))
             assert(probe(0x42534638, 0, 0, 0, 0, 0, 0) == 8, "native argument ABI refused")
-            native_check = assert(package.loadlib(path, "wmp_forefoot_inspect"))
-            return assert(package.loadlib(path, "wmp_forefoot_apply"))
+            native_check = assert(API.native("wmp_forefoot_inspect"))
+            return assert(API.native("wmp_forefoot_apply"))
         end)
         if not ok then native_error = tostring(result); return nil, native_error end
         native_apply, native_error = result, nil
@@ -5704,9 +5707,8 @@ local nonhuman_forefoot = (function()
 
     local function adult_operations()
         if adult_check == nil then
-            local path = "reframework/plugins/WMPAdultForefoot.dll"
-            adult_apply = package.loadlib(path, "wmp_adult_forefoot_apply") or false
-            adult_check = adult_apply and package.loadlib(path, "wmp_adult_forefoot_inspect") or false
+            adult_apply = API.native("wmp_adult_forefoot_apply") or false
+            adult_check = adult_apply and API.native("wmp_adult_forefoot_inspect") or false
         end
         return adult_check, adult_apply
     end
@@ -5808,7 +5810,7 @@ local nonhuman_forefoot = (function()
         local constraints = get_component(object, "via.motion.JointConstraints")
         if not constraints then return nil end
         if not native_inspect then
-            native_inspect = assert(package.loadlib("reframework/plugins/WMPForefoot.dll", "wmp_forefoot_constraint"))
+            native_inspect = assert(API.native("wmp_forefoot_constraint"))
         end
         local count = read(constraints, "getLayerCount")
         if type(count) ~= "number" or count % 1 ~= 0 or count < 0 or count > 16 then
@@ -7225,15 +7227,7 @@ end
 
     local function protected(callback)
         if not scope then
-            local api = rawget(_G, "WMPStaticSession")
-            if not api and package and package.loadlib then
-                local loaded, open = pcall(package.loadlib,
-                    "reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
-                if loaded and type(open) == "function" then
-                    local opened, value = pcall(open)
-                    if opened then api = value end
-                end
-            end
+            local api = _G.WMPStaticSession
             scope = api and api.with_global_frame
         end
         if type(scope) ~= "function" then return nil, "native_global_frame_unavailable" end

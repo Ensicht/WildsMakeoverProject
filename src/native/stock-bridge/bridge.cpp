@@ -130,7 +130,9 @@ reframework_plugin_initialize(const REFrameworkPluginInitializeParam *param) {
 }
 
 // Re-read the current private state under the host lock; never retain an old state.
-extern "C" __declspec(dllexport) int wmp_bonesystem_bootstrap(lua_State *main_state) {
+// The registration callback comes only from WMPStaticSession, never from Lua.
+extern "C" __declspec(dllexport) int wmp_bonesystem_dispatch(lua_State *main_state,
+                                                          bool (*prepare)(lua_State *)) {
     if (!api)
         return 0;
     HMODULE module = GetModuleHandleW(L"BoneSystem.dll");
@@ -162,10 +164,14 @@ extern "C" __declspec(dllexport) int wmp_bonesystem_bootstrap(lua_State *main_st
         LuaLock lock;
         void *state = stock_vm::read<void *>(state_slot, 0);
         ok = state && state != main_state;
-        if (ok)
-            ok = stock_vm::run(base, state, code.data(), code.size(), true, error);
-        else
+        if (!ok) {
             error = "BoneSystem private state is unavailable or equals main state";
+        } else if (stock_vm::top(state) < 0 || !prepare || !prepare(static_cast<lua_State *>(state))) {
+            ok = false;
+            error = "WMP private Lua registration failed";
+        } else {
+            ok = stock_vm::run(base, state, code.data(), code.size(), true, error);
+        }
     }
     if (ok)
         api->log_info(

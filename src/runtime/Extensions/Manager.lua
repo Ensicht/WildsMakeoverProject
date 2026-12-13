@@ -75,6 +75,8 @@ function Manager:snapshot(refresh, name)
                 for key, field in pairs(value) do row[key] = field end
             elseif not ok then row.status, row.message = "unavailable", text(value) end
         end
+        -- 自动运行的补丁以本次读取的实际状态为准，旧配置只表示过去的意向。
+        if row.control == "read_only" then row.enabled, row.requested_enabled = nil, nil end
         result[definition.name] = row
     end
     return result

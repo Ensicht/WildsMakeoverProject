@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.2.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.2` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.3.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.3` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -23,13 +23,15 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 `WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。
 
-1.3.2 的这两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
+上述两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
 
 ~~~powershell
 python -B tools/rebuild_native.py --target uninstall --target session --msvc-root "C:/VS/VC/Tools/MSVC/14.44.35207" --sdk-root "C:/Program Files (x86)/Windows Kits/10" --mingw "C:/llvm-mingw/bin" --out out/native
 ~~~
 
 对照 `out/native/native-rebuild.json`，两个目标的 `identical` 都应为 `true`。失败时查看对应子目录的 `compile.log` 和实际摘要。只复编这两个目标时，打包还需要其余 9 个 DLL。
+
+1.3.3 的 REF 兼容修改涉及 session 和 stock-bridge。前者使用上面的 MSVC，后者使用 LLVM-MinGW。完整复建时可省略所有 --target 参数。打包后运行 lua tests/native_bindings.lua 和 lua tests/compatibility_status.lua，可检查状态隔离、功能降级以及排障菜单。
 
 改动清理器或共用代码后，按以下顺序更新发行输入。
 

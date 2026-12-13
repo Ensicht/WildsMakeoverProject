@@ -37,10 +37,10 @@ function Module.new(env, on_scan)
     local last_revision, needs_review
     local stats = { hunter_bindings = 0, hunter_paused = 0, hunter_resumed = 0, hunter_faults = 0, hunter_rebinds = 0 }
     local self = {}
-    local ok, query = pcall(env.package.loadlib, "reframework/plugins/WMPStockFaceGate.dll",
-        "wmp_bone_query_face_owners")
-    if ok and type(query) == "function" then self.query = query end
-    query = self.query
+    local session = env.WMPStaticSession
+    local query = session and session.bindings and session.bindings.wmp_bone_query_face_owners
+    if type(query) ~= "function" then query = nil end
+    self.query = query
 
     local function component(object, name)
         if not object then return end

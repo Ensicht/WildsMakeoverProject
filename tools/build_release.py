@@ -73,9 +73,10 @@ def add_compatibility(files: dict[str, bytes], inputs: Path) -> None:
                 raise BuildError(f"compatibility payload changed: {component}")
             for name in members:
                 if name in runtime:
-                    destination = (PREFIX + "Compatibility/BoneSystemLookupEntry.lua"
-                        if component == "BoneSystemLookupFix" and name == "reframework/autorun/BoneSystemLookupFix.lua"
-                        else name)
+                    # WMP's backend-aware entry calls the same registered native bootstrap.
+                    if component == "BoneSystemLookupFix" and name == "reframework/autorun/BoneSystemLookupFix.lua":
+                        continue
+                    destination = name
                 elif name == "LICENSE" or name.startswith("licenses/"):
                     destination = relative(f"licenses/{component}/{name.removeprefix('licenses/')}")
                 else:

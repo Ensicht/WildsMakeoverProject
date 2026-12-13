@@ -72,9 +72,9 @@ for _, case in ipairs({{true,false,1},{false,true,0},{false,false,0},{true,true,
     env._G = env
     env.loadfile = function(path)
         if path:match("/SkeletonBackend.lua$") then return function() return Backend end end
-        assert(path:match("/Compatibility/BoneSystemLookupEntry.lua$"))
-        return function() invoked = invoked + 1 end
+        error("unexpected script " .. tostring(path))
     end
+    env.WMPStaticSession.bindings = {bonesystem_lookup_bootstrap = function() invoked = invoked + 1 end}
     setmetatable(env,{__index=_G})
     assert(loadfile("src/runtime/BoneSystemLookupEntry.lua","t",env))()
     assert(invoked == case[3])

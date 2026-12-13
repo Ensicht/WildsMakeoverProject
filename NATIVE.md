@@ -7,3 +7,11 @@ WMP 的原生模块来自 src/native。Windows SDK、MSVC 和 LLVM-MinGW 由开�
 静态装配模块固定 nlohmann JSON 头文件的断言路径，使重新编译时的诊断信息与本机源码位置无关。
 
 WMPStaticSession 的 `with_global_frame(callback)` 为同步 NPC 重建提供原生 GlobalFrame 作用域，保护原生 setup 交接期间的零引用 Prefab 临时副本。入口按游戏代码特征和展开信息解析；回调正常返回或报错均配对退出，不保存线程上下文。DLL 与调用脚本须使用同一发行包。原始 USER 的进程资源表同时保留已发布私有路径与原始模板的对应关系，取消接管后再次指定或主 Lua 重载后可继续复用原装副本。
+
+### Lua 接口的注册与重载
+
+REF 加载插件后，WMPStaticSession 在主 Lua 状态创建回调中注册 WMPStaticSession.bindings。这里仅解析同目录已加载模块中的固定接口，实际调用继续沿用各模块的能力检查。主状态重载时重建函数表。独立的早期装配状态只使用装配 API。
+
+BoneSystem 的私有脚本状态由原桥接在宿主锁内核验并按需初始化，只获得骨架、表情及卸载所需接口。UBS 沿用主状态。两个脚本状态不互传 Lua 表，也不持有对方的状态指针。安装或更新时一并更换 WMPStaticSession.dll、WMPBoneSystemBridge.dll 和脚本。随附的查表补丁复用原始 DLL 和私有脚本，由 WMP 的统一入口调用。
+
+复编涉及的两个模块时，在 [构建命令](REBUILD.md) 中使用 `--target session --target stock-bridge`，并传入正确的 MSVC、Windows SDK 及 LLVM-MinGW 路径。

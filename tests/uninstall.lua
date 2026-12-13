@@ -384,7 +384,7 @@ do
     assert(loadfile("src/runtime/Skeleton.lua","t",private))(backend)
     local native = {uninstall_pending=function() return true end}
     local called, restored, original = 0,0,function() end
-    private.package={loadlib=function() return function() return native end end}
+    private.WMPStaticSession=native
     private.WMPNpcExpressions={observe_stock=noop,original_bind_face=original,close=function() restored=restored+1 end}
     private.WMPConfigureCompatibility=function(options) assert(options.operation=="stop"); called=called+1 end
     private.__WMPBoneSystemBridgeAttempted = true

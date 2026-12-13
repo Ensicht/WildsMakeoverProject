@@ -15,13 +15,6 @@ local hunter_face_type = "app.characteredit.protagonist.cXXAppearance"
 local male_hunter_face_type = "app.characteredit.protagonist.cXYAppearance"
 local tribal_face_type = "app.characteredit.tribes.cXXAppearance"
 
-local function load_api(env)
-    if env.WMPStaticSession then return env.WMPStaticSession end
-    if not env.package or not env.package.loadlib then return nil end
-    local open = env.package.loadlib("reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
-    if type(open) == "function" then return open() end
-end
-
 local function resource_key(name)
     if type(name) ~= "string" or name == "" then return nil end
     return name:lower():gsub("^@", ""):gsub("\\", "/"):gsub("^natives/stm/", ""):gsub("%.3$", "")
@@ -43,7 +36,7 @@ function Assembly.open(env, store, saved_outfits)
     local self = setmetatable({json=env.json, sdk=env.sdk, stage="unavailable", accepted={}, count=0}, Assembly)
     local step = "load_session_api"
     local ok, failure = pcall(function()
-        self.api = assert(load_api(env), "static_session_unavailable")
+        self.api = assert(env.WMPStaticSession, "static_session_unavailable")
         step = "start_session"
         local mode, seed = self.api.start(store.value.npc.replacement_mode or "static")
         assert((mode == "static" or mode == "dynamic") and type(seed) == "number", seed or "invalid_session_mode")

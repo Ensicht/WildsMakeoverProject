@@ -92,6 +92,6 @@ assert(g:close())
 env.WMPStaticSession=nil
 g=Guard.new(env)
 assert(not g:start() and g:snapshot().message=="guard_probe_unavailable")
-env.package.loadlib=function()return function()return {loaded=true,available=false}end end
+env.WMPStaticSession={lifetimeguard_status=function()return {loaded=true,available=false}end}
 assert(g:snapshot(true).external_loaded and g:snapshot().activity_unknown)
 print("PASS startup cause, secondary report failures, standalone status and refresh")

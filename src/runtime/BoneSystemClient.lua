@@ -1,4 +1,6 @@
 local Client = {}
+-- 骨架接口异常时保留原生装配、菜单与报告，错误由 skeleton_startup 单独记录。
+Client.allow_degraded_startup = true
 Client.__index = Client
 
 function Client.new(env)
@@ -8,6 +10,10 @@ function Client.new(env)
     end
     return setmetatable({ env = env, sequence = 0, busy = false, ready = false,
         session = tostring(os.time()) .. ":" .. tostring({}), last_error = nil }, Client)
+end
+
+function Client:dependency_issue()
+    if self.last_error == "bonesystem_bridge_unavailable" then return self.last_error end
 end
 
 function Client:stop_for_uninstall()
@@ -31,8 +37,13 @@ function Client:request(operation, settings, startup_skeleton_paths)
     local id = self.session .. ":" .. self.sequence
     local ok, result = pcall(function()
         if not self.loader then
-            local loader, err = self.env.package.loadlib("reframework/plugins/WMPBoneSystemBridge.dll", "wmp_bonesystem_bootstrap")
-            self.loader = assert(loader, err)
+            local session = self.env.WMPStaticSession
+            local bindings = session and session.bindings
+            self.loader = bindings and bindings.wmp_bonesystem_bootstrap
+            if type(self.loader) ~= "function" then
+                self.loader = nil
+                error("bonesystem_bridge_unavailable", 0)
+            end
         end
         assert(self.env.json.dump_file("WildsMakeoverProject/Skeleton/Command.json",
             { id = id, operation = operation, settings = settings, startup_skeleton_paths = startup_skeleton_paths }) ~= false, "skeleton_command_write_failed")
