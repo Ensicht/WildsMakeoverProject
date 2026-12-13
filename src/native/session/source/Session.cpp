@@ -2097,6 +2097,7 @@ const char* publish_files(bool initial_preparation, const face_material::LiveFac
 const char* publication_receipt(bool initial_lua, bool initial_preparation,
                                 const face_material::LiveFaceTypes& live_types, std::string_view& receipt) {
     std::lock_guard<std::mutex> guard(session.mutex);
+    if (uninstall::pending.load()) return "uninstall_pending";
     if (!session.publication.empty()) { receipt = session.publication; return nullptr; }
     if (session.publication_failure) return session.publication_failure;
     if (!initial_lua) return "startup_lua_window_closed";
@@ -2112,6 +2113,7 @@ const char* publication_receipt(bool initial_lua, bool initial_preparation,
 }
 
 int activate(lua_State* state) {
+    if (uninstall::pending.load()) return error_result(state,"uninstall_pending");
     const int argc = lua_gettop(state);
     if (argc > 2 || (argc && !lua_isboolean(state, 1)) || (argc == 2 && !lua_istable(state, 2)))
         return error_result(state, "unexpected_arguments");
@@ -2549,6 +2551,7 @@ int personal_cache_read(lua_State* state) {
 }
 
 int personal_cache_write(lua_State* state) {
+    if (uninstall::pending.load()) return error_result(state,"uninstall_pending");
     if (lua_gettop(state) != 2 || lua_type(state, 1) != LUA_TSTRING)
         return error_result(state, "personal_cache_write_arguments_invalid");
     std::optional<Digest> expected;
@@ -2569,6 +2572,7 @@ int personal_cache_write(lua_State* state) {
         if (!root) return error_result(state, "personal_cache_requires_game_executable");
         {
             std::lock_guard guard(session.personal_cache_mutex);
+            if (uninstall::pending.load()) return error_result(state,"uninstall_pending");
             if (const auto* error = personal_face::write(*root, argument(state, 1), expected)) return error_result(state, error);
         }
         lua_pushboolean(state, true);
@@ -2684,6 +2688,7 @@ int packed_foot_mesh(lua_State* state) {
 
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
 int baseline_resource(lua_State* state) {
+    if (uninstall::pending.load()) return error_result(state,"uninstall_pending");
     const auto requested = argument(state, 1);
     if (lua_gettop(state) != 1 || requested.empty()) return error_result(state, "asset_string_required");
     const auto key = asset_key(std::string(requested));
@@ -2696,6 +2701,7 @@ int baseline_resource(lua_State* state) {
         if (_wcsicmp(executable.filename().c_str(), L"MonsterHunterWilds.exe") != 0)
             return error_result(state, "baseline_game_path_unavailable");
         std::lock_guard<std::mutex> guard(session.mutex);
+        if (uninstall::pending.load()) return error_result(state,"uninstall_pending");
         const auto* item = find_template(key);
         if (!item) {
             for (const auto& candidate : global_templates) {
@@ -2736,6 +2742,7 @@ int with_global_frame(lua_State* state) {
 }
 
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
+static uninstall::SessionGuard* active_installation{};
 static bool cleanup_capable = false;
 int uninstall_pending(lua_State* state) {
     lua_pushboolean(state, uninstall::pending.load());
@@ -2756,6 +2763,50 @@ int request_uninstall(lua_State* state) {
     }
 }
 
+// Lua 已关闭所有写入方。释放本次发布及原版输入的文件句柄后，才允许清理器处理本代。
+int begin_uninstall(lua_State* state) {
+    if (lua_gettop(state)!=0 || !uninstall::pending.load() || !active_installation)
+        return error_result(state,"uninstall_not_requested");
+    try {
+        const auto root=personal_face::current_game_root();
+        if (root) {
+            {
+                std::scoped_lock lock(session.mutex,session.personal_cache_mutex);
+                session.publisher.reset();
+                session.baselines.detach();
+                active_installation->retire();
+            }
+            if (uninstall::begin(*root)) {
+                lua_pushboolean(state,true);
+                return 1;
+            }
+        }
+    } catch (...) {}
+    uninstall::start_failed.store(true);
+    return error_result(state,"uninstall_begin_failed");
+}
+
+int uninstall_progress(lua_State* state) {
+    const auto p=uninstall::snapshot();
+    lua_createtable(state,0,6);
+    if (p.notice) {
+        char path[112]{};
+        std::snprintf(path,sizeof(path),"reframework/WMP-Uninstall-%lu-%llu.txt",
+                      GetCurrentProcessId(),static_cast<unsigned long long>(
+                          publication::detail::process_birth(GetCurrentProcess())));
+        lua_pushstring(state,path);
+        lua_setfield(state,-2,"report");
+    }
+    const char* tag=p.state==uninstall::done ? "done" : p.state==uninstall::failed ? "failed" :
+        p.state==uninstall::cleaning ? "cleaning" : "stopping";
+    lua_pushstring(state,tag);lua_setfield(state,-2,"state");
+    lua_pushinteger(state,p.percent);lua_setfield(state,-2,"percent");
+    lua_pushinteger(state,p.files);lua_setfield(state,-2,"files");
+    lua_pushinteger(state,p.folders);lua_setfield(state,-2,"folders");
+    lua_pushinteger(state,p.errors);lua_setfield(state,-2,"failed");
+    return 1;
+}
+
 #endif
 int open_library(lua_State* state) {
     static const luaL_Reg methods[] = {{"start",start},{"outfit_source",outfit_source},
@@ -2765,6 +2816,7 @@ int open_library(lua_State* state) {
                                        {"lease_alma",lease_alma},
 #else
                                        {"request_uninstall",request_uninstall},{"uninstall_pending",uninstall_pending},
+                                       {"begin_uninstall",begin_uninstall},{"uninstall_progress",uninstall_progress},
                                        {"activate",activate},{"face",face},{"sha256",hash_bytes},{"baseline",baseline_resource},
                                        {"face_inputs",face_inputs},{"stage_face",stage_face},{"early_face_source",early_face_source},
                                        {"personal_cache_read",personal_cache_read},{"personal_cache_write",personal_cache_write},
@@ -2877,8 +2929,13 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
     // 与退出清理器共享安装目录标识。一般启动只登记一次；旧进程正在清理时才等待。
     if (const auto root = personal_face::current_game_root()) {
-        static const uninstall::SessionGuard active_session(*root);
-        if (!active_session && active_session.error() == ERROR_TIMEOUT) return false;
+        static uninstall::SessionGuard active_session(*root);
+        active_installation = &active_session;
+        if (!active_session) {
+            if (init->functions->log_info)
+                init->functions->log_info("[WMPStaticSession] Could not register session (%lu)",active_session.error());
+            return false;
+        }
         cleanup_capable = static_cast<bool>(active_session);
     }
 #endif
@@ -2903,6 +2960,10 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
                               static_cast<unsigned long long>(moved), static_cast<long long>(elapsed));
             }
             try_stock_ref_startup(*root, init->sdk);
+            // 本轮首批装配优先。慢速清理异步运行，缺少工具不能妨碍正常换装。
+            if (cleanup_capable && uses_game_plugin_directory(*root) &&
+                !uninstall::schedule(*root, recovered.blocked==0) && ref->log_info)
+                ref->log_info("[WMPStaticSession] Deferred cleanup unavailable");
         }
 #endif
         return true;

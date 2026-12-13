@@ -70,12 +70,17 @@ function Client:retire_loading_scene()
 end
 
 function Client:stop_for_uninstall()
-    if self.closed then return true end
     self.closed, self.ready = true, false
+    -- 两个入口分别确认。一个失败时仍需停用另一个，重试不重复已成功的操作。
+    local function stop(target)
+        if not target then return true end
+        local ok, result, reason = pcall(target.stop_for_uninstall)
+        return ok and result ~= false and (result ~= nil or reason == nil)
+    end
     local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
-    local ok = not runtime or pcall(runtime.stop_for_uninstall)
-    if self.api then self.api.stop_for_uninstall() end
-    if not ok then return false, "ubs_shutdown_failed" end
+    self.runtime_stopped = self.runtime_stopped or stop(runtime)
+    self.api_stopped = self.api_stopped or stop(self.api)
+    if not self.runtime_stopped or not self.api_stopped then return false, "ubs_shutdown_failed" end
     return true
 end
 

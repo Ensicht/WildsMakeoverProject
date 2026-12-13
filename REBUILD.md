@@ -15,9 +15,9 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 
 源码 ZIP 包含 10 个 DLL 和 1 个退出清理器的 C++ 源码及固定依赖。按 [原生编译](NATIVE.md) 的说明使用 `tools/rebuild_native.py`。复建已发安装包时，直接用源码包附带的 `native-inputs/` 即可。
 
-### 退出清理器与静态装配模块
+### 会话清理器与静态装配模块
 
-`WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。清理器由 WMP 调用，等游戏进程结束后才清理文件，无需手动运行。
+`WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。
 
 1.3.2 的这两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
 
@@ -33,7 +33,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 2. 将这 32 个字节按原顺序写入 `src/native/session/source/UninstallToolDigest.hpp` 的 `tool_digest`，再单独编译 `--target session`，得到 `out/native/session/WMPStaticSession.dll`。
 3. 在 `source_manifest.json` 中更新 `reframework/plugins/` 下这两项的 SHA-256，再运行上面的双目标命令核对。将这两个文件按各自子目录放入包含其余原生输入的构建目录，使用 `tools/build_release.py --native` 指向该目录，构建后再用 `--check` 复核。
 
-`lua54 tests/uninstall.lua` 核对菜单确认、取消、登记失败和停用。原生退出握手测试 `tests/native_uninstall.cpp` 仅在独立测试目录中使用。`tests/native_static_recovery.cpp` 用新的本地 NTFS 目录核对旧静态资源的清理和保留范围，两个测试都不需要安装游戏。
+`lua54 tests/uninstall.lua` 核对菜单确认、取消、停用失败重试与进度。原生清理握手测试 `tests/native_uninstall.cpp` 仅在独立测试目录中使用。另用 `tests/native_retired_identity.cpp` 核对旧进程号复用和访问受限时的识别。`tests/native_static_recovery.cpp` 用新的本地 NTFS 目录核对旧静态资源的清理和保留范围，两个测试都不需要安装游戏。
 
 ## 首次菜单语言
 

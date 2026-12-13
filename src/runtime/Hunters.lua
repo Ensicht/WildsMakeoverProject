@@ -194,10 +194,11 @@ function Hunters:report()
     return self.runtime:report()
 end
 
--- Consume the existing reset callback once, including when shutdown precedes script reset.
+-- 已关闭的实例只允许显式重试上次失败的卸载回调。
 function Hunters:close(reason)
-    if self.closed then return false, "hunters_closed" end
     local uninstall = reason == "uninstall"
+    local retry = uninstall and self.uninstall_retries
+    if self.closed and not retry then return false, "hunters_closed" end
     if self.attempted and not self.native_cleanup and not uninstall then
         return false, "runtime_reset_callback_unavailable"
     end
@@ -205,22 +206,35 @@ function Hunters:close(reason)
     self.pending_work, self.work = false, nil
     local cleanup, reset = self.native_cleanup, self.on_reset
     self.native_cleanup, self.on_scene, self.on_reset, self.on_settled = nil, nil, nil, nil
-    local stopped = true
     if uninstall then
-        local ok, err = pcall(self.runtime.stop_for_uninstall, self.runtime)
-        if not ok then self:record_error("runtime_stop", err); stopped = false end
+        local pending = retry or {runtime_stop=true, runtime_cleanup=cleanup, reset_listener=reset}
+        self.uninstall_retries = nil
+        local function finish(name, operation, ...)
+            if not pending[name] then return end
+            local ok, result, failure = pcall(operation, ...)
+            if ok and result ~= false and (result ~= nil or failure == nil) then
+                pending[name] = nil
+            else
+                self:record_error(name, ok and (failure or "shutdown_failed") or result)
+            end
+        end
+        finish("runtime_stop", self.runtime.stop_for_uninstall, self.runtime)
+        finish("runtime_cleanup", pending.runtime_cleanup)
+        finish("reset_listener", pending.reset_listener, reason, self.runtime.selection.generation)
+        if next(pending) then
+            self.uninstall_retries = pending
+            return false, "runtime_cleanup_failed"
+        end
+        return true
     end
     local ok, err = true, nil
     if cleanup then ok, err = pcall(cleanup) end
     if not ok then self:record_error("runtime_cleanup", err) end
     if reset then
         local called, failure = pcall(reset, reason or "owner_cleanup", self.runtime.selection.generation)
-        if not called then
-            self:record_error("reset_listener", failure)
-            if uninstall then stopped = false end
-        end
+        if not called then self:record_error("reset_listener", failure) end
     end
-    if not ok or not stopped then return false, "runtime_cleanup_failed" end
+    if not ok then return false, "runtime_cleanup_failed" end
     return true
 end
 

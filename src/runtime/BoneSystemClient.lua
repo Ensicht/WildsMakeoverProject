@@ -11,11 +11,15 @@ function Client.new(env)
 end
 
 function Client:stop_for_uninstall()
-    if self.closed then return true end
+    if self.uninstall_retired then return true end
     self.closed, self.ready = true, false
-    -- Wake only an existing private host. It reads the process flag before
-    -- command dispatch, so this does not require another command or response file.
-    if self.loader then self.loader() end
+    -- 禁止新命令后，仍需允许重试唤醒已有的私有宿主。不再写入命令或回执。
+    if self.loader then
+        local ok, result, reason = pcall(self.loader)
+        if not ok or result == false or (result == nil and reason ~= nil) then
+            return false, ok and (reason or "private_shutdown_failed") or result
+        end
+    end
     self.uninstall_retired = true
     return true
 end

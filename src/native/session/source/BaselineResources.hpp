@@ -49,12 +49,10 @@ class Resources {
     }
 
 public:
-    ~Resources() {
-        if (!mount_) return;
+    // 不在 DLL 卸载期间遍历文件系统。退出清理器按进程代次核对并移除。
+    void detach() noexcept {
         mount_ = publication::detail::Handle{};
         entries_.clear();
-        std::error_code ignored;
-        fs::remove_all(payload_, ignored);
     }
 
     struct Reply {

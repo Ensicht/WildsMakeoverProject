@@ -93,6 +93,8 @@ public:
     }
     explicit operator bool() const noexcept { return error_ == ERROR_SUCCESS; }
     DWORD error() const noexcept { return error_; }
+    // 仅在用户确认停用且全部发布句柄已关闭后交还本会话的标记。
+    void retire() noexcept { active_.reset(); }
 };
 
 // Construct and destroy on the cleaning thread. Refuse immediately on conflict
