@@ -96,15 +96,39 @@ local function run(use_class, userdata)
         elseif i%3==1 then assert(q[35]==1 and q[37]==63)
         else assert(q[35]==0 and q[37]==19)end
     end
+    -- 当前调用尚未返回时，另一轮登记交回同一地址的新包装。
+    local replacement=unit(901)
+    local function bind_again(object)
+        return assert(bind(function()return object end,generation,function()return true end,first))
+    end
+    local r1,r2=values[first],values[replacement]
+    r1[35],r1[37],r2[35],r2[37]=0,11,0,43
+    enter(901)
+    assert(r1[35]==1 and r1[37]==7 and bind_again(replacement)==a)
+    enter(901)
+    assert(r2[35]==1 and r2[37]==7 and metric.active==2)
+    leave()
+    assert(r2[35]==0 and r2[37]==43 and r1[35]==1)
+    leave()
+    assert(r1[35]==0 and r1[37]==11)
+    a()
+    local release=bind_again(first)
+    assert(release~=a)
+    a()
+    enter(901)
+    assert(r1[35]==1 and r2[35]==0)
+    leave()
+    release()
+    assert(metric.active==1)
     generation=13
     enter(902);leave()
     a();a();b()
     enter(901);leave()
-    assert(metric.active==0 and metric.submitted==1200 and metric.consumed==200 and #scope==0)
+    assert(metric.active==0 and metric.submitted==1203 and metric.consumed==200 and #scope==0)
     if use_class and userdata then assert(class_calls>8000 and lookups==0)
     else assert(lookups>8000 and class_calls==0) end
     return table.concat(log,",")
 end
 local standard=run(false,true)
 assert(standard==run(true,true) and standard==run(true,false))
-print("PASS 3600 head motion overrides including nested calls, consumed, early returns and external changes")
+print("PASS 3609 head motion overrides including nesting, rebinding, early returns and external changes")
