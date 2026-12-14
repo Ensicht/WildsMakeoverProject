@@ -5683,6 +5683,7 @@ local nonhuman_forefoot = (function()
             options.joint_rotation_bind = API.native("wmp_joint_rotation_bind")
             options.seated_sample = API.native("wmp_seated_sample")
             options.linked_walk = API.native("wmp_linked_walk")
+            options.linked_drive = API.native("wmp_linked_drive")
             options.linked_sit = API.native("wmp_linked_sit")
             options.ground_track = ground
             options.ground_sample = ground.bind(motion, read, stats, true, read_linked, motion_value)

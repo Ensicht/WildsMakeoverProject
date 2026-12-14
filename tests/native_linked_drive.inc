@@ -1,0 +1,121 @@
+-- 由 native_linked_drive.cpp 执行。只接受本地构建的插件与模拟的 REF SDK。
+local owner,root,motion=joint(0),joint(1),joint(2)
+local ok,_,x,y,z=wmp_pose_owner(root,motion,3,owner)
+assert(ok and x==.75 and y==.75 and z==.75)
+assert(wmp_pose_owner(root,motion,3,nil))
+local function denied(reason,...)
+    local yes,why=wmp_pose_owner(...)
+    assert(yes==false and why==reason)
+end
+denied("rebind",root,motion,4,owner)
+status(0,false,true)
+denied("retired",root,motion,3,nil)
+status(0,false,false,true)
+denied("rebind",root,motion,3,owner)
+status(0,false,false,false,true)
+denied("retired",root,motion,3,owner)
+assert(wmp_pose_owner(root,motion,3,nil))
+assert(wmp_pose_owner(owner,motion,3,nil)==nil)
+assert(wmp_pose_owner(root,motion,-1,owner)==nil)
+status(0)
+local source,target={},{}
+for i=1,11 do source[i]=joint(3+i) end
+for i=1,12 do target[i]=joint(14+i) end
+
+local function rig(thigh)
+    local data={}
+    local function append(...)
+        for i=1,select("#",...) do data[#data+1]=select(i,...) end
+    end
+    for _,sign in ipairs({1,-1}) do
+        append(.11*sign,-.03,0, 0,0,0,1)
+        append(0,-thigh,0, 0,0,0,1)
+        append(0,-.12,0, 0,0,0,1)
+        append(0,thigh-.48,0, 0,0,0,1)
+        append(0,-.03,.09, 0,0,0,1)
+        append(0,-.01,.10, 0,0,0,1)
+        for _=1,3 do append(1,0,0) end
+        append(0,-1,0, 0,-1,0, 0,-.04/math.sqrt(.0377),.19/math.sqrt(.0377))
+        append(0,thigh-.60,0, 0,-.04,.19, 0,0,0,1)
+        append(.06,thigh,.60-thigh,math.sqrt(.0377))
+    end
+    return data
+end
+local function rounded(n) return (string.unpack("f",string.pack("f",n))) end
+local function frame(i,lift)
+    local params={}
+    local function add(k,x,y,z)
+        local a=math.sin(i*.017+k)*.12
+        local rx,rw=math.sin(a),math.cos(a)
+        joint(3+k,x,y,z,rx,0,0,rw,0,.68,0)
+        params[#params+1]={x=rounded(x),y=rounded(y),z=rounded(z)}
+        params[#params+1]={x=rounded(rx),y=0,z=0,w=rounded(rw)}
+    end
+    add(1,0,.68,.01*math.cos(i*.08))
+    if lift then params[#params+1]={x=0,y=rounded(.68),z=0} end
+    for n=0,1 do
+        local x=(1-2*n)*.11
+        for j=1,5 do
+            add(1+5*n+j,x,.66-.1*(j==5 and 6 or j),.02*j+.024*math.sin(i*.14+n))
+        end
+    end
+    return params
+end
+local rows={{},{}}
+for _,leg in ipairs(rows) do for i=1,6 do leg[i]={p={},q={}} end end
+local function equal(p,q,x,y,z,a,b,c,d)
+    local f="fffffff"
+    return string.pack(f,p.x,p.y,p.z,q.x,q.y,q.z,q.w)==string.pack(f,x,y,z,a,b,c,d)
+end
+local count=0
+for _,thigh in ipairs({.18,.27,.36}) do
+    for _,mode in ipairs({0,1,2}) do
+        local ankle,lift=mode~=0,mode==2
+        local value=rig(thigh)
+        local step,commit=wmp_linked_drive(target,owner,source,value,ankle,lift)
+        local reference=wmp_linked_walk(value,ankle)
+        assert(step and commit and reference)
+        local valid=0
+        for i=1,500 do
+            local values=frame(i,lift)
+            local k=.89+i%53*.005
+            local offset=lift and (i%5)*.004 or 0
+            local old={x=0,y=rounded(.68),z=0}
+            if i%3==1 then old=nil elseif i%3==2 then old.x=.01 end
+            local expected=reference(values,k,i%3==0 and offset or 0,rows)
+            status(0)
+            local height,px,py,pz=step(source,k,old,offset)
+            assert(height==expected)
+            if height then
+                if lift then assert(px==0 and py==rounded(.68) and pz==0) else assert(not px) end
+                assert(commit(target,rows))
+                local writes,reads=status()
+                assert(writes==24 and reads==(lift and 23 or 22))
+                for j=1,12 do
+                    local row=rows[(j-1)//6+1][(j-1)%6+1]
+                    assert(equal(row.p,row.q,select(2,joint(14+j))))
+                end
+                valid=valid+1
+                assert(not pcall(commit,target,rows))
+            end
+        end
+        assert(valid>=300,tostring(valid))
+        count=count+valid
+        status(0)
+        frame(2,lift)
+        assert(step(source,1,nil,0))
+        status(0,false,false,false,false,true)
+        assert(commit(target,rows)==false and status()==0)
+        status(3)
+        assert(step(source,1,nil,0))
+        assert(not pcall(commit,target,rows) and status()==3)
+        assert(not pcall(commit,target,rows) and status()==3)
+        status(-3)
+        assert(not step(source,1,nil,0) and status()==0)
+        status(0,true)
+        assert(not step(source,1,nil,0) and status()==0)
+        status(0)
+        assert(not wmp_linked_drive(target,joint(3),source,value,ankle,lift))
+    end
+end
+print("PASS",count,"same double lift, exact float outputs on both sides, 24 ordered writes, reference loss, epoch and partial failures")

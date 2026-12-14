@@ -55,6 +55,29 @@ local function prepare_legs(bind, sides, ankle, seated)
     return bind(data,supports)
 end
 
+-- 同一实例的驱动和代理只在绑定时列出。原有的 sides 和 hip 持有全部托管引用。
+local function prepare_drive_step(bind, sdk_api, transform, hip, sides, ankle, lift)
+    local source, target = {sdk_api.to_ptr(hip)}, {}
+    for _, side in ipairs(sides) do
+        for _, i in ipairs({1,2,3,4,6}) do source[#source+1] = sdk_api.to_ptr(side.driven[i]) end
+        for _, joint in ipairs(side.proxies) do target[#target+1] = sdk_api.to_ptr(joint) end
+    end
+    if #source ~= 11 or #target ~= 12 then return end
+    local compute, apply = prepare_legs(function(values, use_ankle)
+        return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, not not lift)
+    end, sides, ankle, false)
+    if type(compute) ~= "function" or type(apply) ~= "function" then return end
+    local position = {}
+    return function(scale, previous, offset)
+        local height, x, y, z = compute(source, scale, previous, offset)
+        if height and x then
+            position.x, position.y, position.z = x, y, z
+            return height, position
+        end
+        return height
+    end, function(poses) return apply(target, poses) end
+end
+
 local function prepare_proxy_writer(sdk_api, options, owner, sides)
     if type(sdk_api.to_ptr) ~= "function" then return end
     local bind = options.joint_write_bind
@@ -1410,10 +1433,16 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             for i=1,6 do leg[i]={p={},q={}} end
         end
     end
+    local drive_step, drive_submit
     local solve_walk,solve_sit,sit_points,arm_targets
     if walk_batch and submit_proxies and type(options.linked_walk) == "function" then
         local ok,method = pcall(prepare_legs,options.linked_walk,sides,use_ankle,false)
         if ok and type(method) == "function" then solve_walk = method end
+        if solve_walk and type(options.linked_drive) == "function" then
+            local prepared, compute, submit = pcall(prepare_drive_step, options.linked_drive,
+                sdk_api, root_transform, hip, sides, use_ankle, walking_hip_parent)
+            if prepared then drive_step, drive_submit = compute, submit end
+        end
     end
     if sit_batch and submit_proxies and type(options.linked_sit) == "function"
         and type(ground_track.loop_rows) == "function" then
@@ -1570,6 +1599,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             restore_sit()
         end
         -- 恢复坐姿可能写入 Hip，必须先恢复后读取。
+        -- 连续处理当帧的驱动读数，仍先写髋位，再写十二个代理。未能求解时尚未发起任何写入。
+        if drive_step then
+            local lift, current = drive_step(scale.x, owned_output, owned_lift)
+            if lift then
+                if current then write_lift(current, scale.x, lift) end
+                if not drive_submit(local_poses) then write_plain_proxies() end
+                return "applied"
+            end
+        end
         local sample_world,h,current,values
         if walk_batch then sample_world,h,current,values = walk_batch() end
         if not sample_world then
