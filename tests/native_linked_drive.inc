@@ -415,6 +415,24 @@ do
     assert(select(3,sample(motion,1020))==10)
     motion_case(0,1,0)
     print("PASS 2400 ground clocks, different layers, released layers, missing motion, getter failures and balanced leases")
+    -- 提升后的低四字节可能全是 0。必须验证实际时间，不只验证是否进入了地坐动作。
+    for turn=1,512 do
+        local source=turn*.03125 + math.sin(turn)*.0125
+        local expected=string.unpack("f",string.pack("f",source))
+        motion_case(1020,turn,source)
+        local key,id,clock=sample(motion,1020)
+        assert(key==1020 and id==turn and clock==expected)
+    end
+    for _,source in ipairs({0.0,-0.0,0.125,-5.5,1.0,87.25,math.huge,-math.huge,0/0}) do
+        motion_case(1020,1,source)
+        local _,_,clock=sample(motion,1020)
+        if source~=source then assert(clock~=clock)
+        else
+            assert(clock==source)
+            if source==0 then assert(1/clock==1/source) end
+        end
+    end
+    print("PASS 521 promoted frame times, low zero word, precision and nonfinite input")
 end
 
 do
@@ -439,4 +457,57 @@ do
     joint(0,1,2,3,0,0,0,1,0,0,0)
     assert(select("#",read(owner))==7)
     print("PASS 2000 seated root pairs, owner and type changes, both getter failures, no writes")
+end
+
+-- 位置和旋转共用同一批表键。覆盖全长、混排、非有限输入及读取中断。
+do
+    local function make(n)
+        local subjects, output, fmt = {}, {}, {}
+        for i=1,n do
+            local j=4+(i%10)
+            subjects[i]=joint(j,j,-j,2*j,0,.5,-.25,.75,j+5,j+6,j+7)
+            fmt[i]=("PRpr"):sub((i-1)%4+1,(i-1)%4+1)
+            output[i]={x=999,y=999,z=999,w=999,extra=777}
+        end
+        local spec=table.concat(fmt)
+        return subjects,spec,output
+    end
+    local count=0
+    for n=1,128 do
+        local subjects,spec,out=make(n)
+        status(0)
+        assert(wmp_joint_read_bind(subjects,spec,out,owner))
+        assert(wmp_joint_read_batch(subjects,spec,out))
+        for i,row in ipairs(out) do
+            local p=4+(i%10)
+            local _,a,b,c,d,e,f,g=joint(p)
+            assert(row.extra==777)
+            if i%4==1 then assert(row.x==p and row.y==-p and row.z==2*p and row.w==999)
+            elseif i%4==2 then assert(row.x==0 and row.y==.5 and row.z==-.25 and row.w==.75)
+            elseif i%4==3 then assert(row.x==a and row.y==b and row.z==c and row.w==999)
+            else assert(row.x==d and row.y==e and row.z==f and row.w==g) end
+            count=count+1
+        end
+        local writes,reads=status()
+        assert(writes==0 and reads==n)
+    end
+    local q,s,v=make(128)
+    assert(wmp_joint_read_bind(q,s,v,owner))
+    for i=2,#q do
+        status(-i)
+        assert(not wmp_joint_read_batch(q,s,v))
+        for _,row in ipairs(v) do assert(row.x==999 and row.w==999) end
+    end
+    status(0,true)
+    assert(not wmp_joint_read_batch(q,s,v))
+    status(0)
+    assert(not wmp_joint_read_batch(q,'',v))
+    assert(not wmp_joint_read_batch(q,'!'..s:sub(2),v))
+    setmetatable(v[64],{})
+    assert(not wmp_joint_read_batch(q,s,v))
+    setmetatable(v[64],nil)
+    joint(5,math.huge,0,1,0,0,0,1,0,0,0)
+    assert(not wmp_joint_read_batch(q,s,v))
+    assert(v[1].x==999 and v[128].x==999)
+    print('PASS joint batch fields',count,'mixed outputs and 127 interrupted rounds')
 end

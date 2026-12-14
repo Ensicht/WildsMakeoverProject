@@ -50,7 +50,8 @@ int drop{}, attempt{}, failAt{}, leases{};
 Row motion_layers[2]{};
 int layer_index{},layer_invocations{};
 unsigned bank_id{},motion_id{};
-float motion_time{};
+// REF 调用包装器会把返回的 System.Single 提升为 double。
+double motion_time{};
 Row* row(void* p) {
     for (auto& item:motion_layers) if (p==&item) return &item;
     if (p==&actor) return &actor;
@@ -291,7 +292,7 @@ int main(int argc,char** args) {
     lua_register(l,"motion_case",motion_case);
     lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin","wmp_joint_read_bind","wmp_joint_read_batch"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

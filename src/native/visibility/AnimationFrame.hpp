@@ -33,7 +33,9 @@ struct Access {
 struct Reading {
     Object motion{},lease{};
     std::uint32_t expected{},bank{},id{};
-    float frame{};
+    // get_Frame 声明为 Single，REF 的方法调用层按 double 交回标量。
+    // 和 Lua 读取相同，不把返回区按内存中的原始浮点字段解释。
+    double frame{};
 
     bool sample(const Api* a) {
         static thread_local Access current;
