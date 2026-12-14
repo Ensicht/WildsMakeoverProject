@@ -53,7 +53,7 @@ inline void group(lua_State* state, const wchar_t* plugin, Names... exports) {
 // 主脚本与 BoneSystem 的私有脚本共用函数实现，各自拥有独立的 Lua 表。
 inline void skeleton(lua_State* state) {
     group(state, L"WMPVisibility.dll", "wmp_joint_read_bind", "wmp_joint_read_batch",
-          "wmp_joint_write_bind", "wmp_joint_rotation_bind", "wmp_seated_sample", "wmp_linked_walk", "wmp_linked_sit");
+          "wmp_pose_owner", "wmp_joint_write_bind", "wmp_joint_rotation_bind", "wmp_seated_sample", "wmp_linked_walk", "wmp_linked_sit");
     group(state, L"WMPForefoot.dll",
           "wmp_forefoot_apply", "wmp_forefoot_constraint", "wmp_forefoot_inspect", "wmp_forefoot_probe",
           "wmp_resource_probe", "wmp_resource_fingers", "wmp_resource_fingers_helpers",

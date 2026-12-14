@@ -5613,6 +5613,20 @@ local nonhuman_forefoot = (function()
         return test
     end
     local motion_value = exact_value(REManagedObject)
+    -- 借用的地址只用于当前绑定，角色与动作仍由下方 owns_joints 的闭包保活。
+    local function prepare_owner(root, motion, transform, epoch, adult)
+        local inspect = API.native("wmp_pose_owner")
+        if not inspect or type(sdk.to_ptr) ~= "function" then return end
+        local obj, animation = sdk.to_ptr(root), sdk.to_ptr(motion)
+        local owner
+        if not adult then
+            owner = sdk.to_ptr(transform)
+            if not owner then return end
+        end
+        local sequence = math.tointeger(epoch)
+        if not sequence or not obj or not animation then return end
+        return function() return inspect(obj, animation, sequence, owner) end
+    end
     local function linked_runtime()
         if linked then return linked end
         local directory = "reframework/autorun/WildsMakeoverProject/"
@@ -5628,7 +5642,13 @@ local nonhuman_forefoot = (function()
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local adult = options.adult_sole
+            local prepared, probe = pcall(prepare_owner, root, motion, transform, epoch, adult)
+            if not prepared then probe = nil end
             local function owns_joints(restoring, shoe)
+                if adult and probe and not restoring and not shoe then
+                    local active, why = probe()
+                    if active ~= nil then return active, why end
+                end
                 -- 角色退场时，旧 Motion 仍可能报告已构建、代次不变。小型姿态已有自己的根检查。
                 if adult then
                     local valid = read_linked(root, "get_Valid")
@@ -5653,6 +5673,7 @@ local nonhuman_forefoot = (function()
                 if tick and tick() == "applied" then return tick,reset end
                 return
             end
+            options.frame_owner = probe
             options.root_address = managed.address
             -- 仅在本次挂接时获取宿主已登记的批处理接口，未提供时逐关节处理。
             options.joint_read_bind = API.native("wmp_joint_read_bind")

@@ -1542,11 +1542,24 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
 
 
     local begin_frame
+    local frame_owner = options and options.frame_owner
+    local sampled_scale = {}
     local function solve_frame()
         if begin_frame then begin_frame() end
-        if not owns_root() then return "retired" end
-        if ownership and not ownership(false) then return "rebind" end
-        local scale = call(root_transform, "get_Scale")
+        local scale
+        if frame_owner then
+            local active, reason, x, y, z = frame_owner()
+            if active == false then return reason end
+            if active and x and y and z then
+                sampled_scale.x, sampled_scale.y, sampled_scale.z = x, y, z
+                scale = sampled_scale
+            end
+        end
+        if not scale then
+            if not owns_root() then return "retired" end
+            if ownership and not ownership(false) then return "rebind" end
+            scale = call(root_transform, "get_Scale")
+        end
         if not scale or scale.x <= 0 or math.abs(scale.x-scale.y) > .0001 or math.abs(scale.x-scale.z) > .0001 then
             return "scale"
         end

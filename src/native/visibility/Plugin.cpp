@@ -34,6 +34,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 }
 
 #include "JointRead.hpp"
+#include "PoseOwner.hpp"
 
 #include "JointWrite.hpp"
 #include "JointRotation.hpp"
