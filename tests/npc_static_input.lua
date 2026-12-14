@@ -834,6 +834,78 @@ equal(newly_enabled.baseline_reads(),0,"first assignment and cancellation avoid 
 equal(newly_enabled.driver.count,0,"cancelled first assignment retires projection ownership")
 print("PASS retained original to first live assignment and cancellation without side-loading")
 
+-- The engine can pass the original again to recreate and then setup, even
+-- when the first setup already accepted WMP's live input. During a saved
+-- catalog refresh this state might never have had a published replacement.
+do
+    for _, data in ipairs({{alma,alma_path,alma_source},{nata,nata_path,nata_path}}) do
+        local id,asset,uri=table.unpack(data)
+        local a=assemble({})
+        a.plan.states={{npc=id,asset=asset,source_visual=uri}}
+        local input=visual(id,1,9,0)
+        input.uri=uri
+        local f=live_fixture(a,id,input,{scene_npc=true,typed_key=true,not_loaded=true,baseline_pending=true})
+        -- REF uses string keys in the normal live-observation queue.
+        f.who.id=tostring(f.who.id)
+        f.driver.api=setmetatable({identity=function(o) if o then return tostring(o.id) end end},{__index=f.driver.api})
+        f.driver.native.reload_status=function(self,actor,token)
+            equal(actor,id)
+            equal(token.owner,self:key(f.who))
+            equal(token.actor,f.who.id)
+            equal(token.input,tostring(f.who.current.id))
+            return true
+        end
+        f.who.current=input
+        equal(request_live(f,{outfits={[id]=true}}).status,"not_loaded")
+        f.options.not_loaded=false
+        local first=accept(f.driver,f.who,input)
+        local expected=first.replacement
+        equal(f.baseline_reads(),0)
+        equal(chest_id(expected),99)
+        for _,event in ipairs({"recreate","setup","recreate"}) do
+            local tx,why=f.driver:prepare(event,f.who,input)
+            assert(tx, event .. " lost retained stock input: " .. tostring(why))
+            f.driver:attach(tx)
+            if event=="recreate" then
+                -- The controller can forward its received input to setup.
+                local child=accept(f.driver,f.who,tx.replacement)
+                equal(child.replacement,expected,"nested setup must not clone again")
+            else
+                f.who.current=tx.replacement
+            end
+            f.driver:finish(tx,true)
+            assert(tx.accepted and tx.reused,"same live input must remain accepted")
+            equal(f.who.current,expected,"same original must not trigger a second clone")
+        end
+        equal(f.baseline_reads(),0,"accepted stock input does not require a private baseline")
+        f.advance(); f.reload:work()
+        equal(f.reload.rows[id].status,"applied")
+        equal(f.requests(),0,"no extra native reload is needed")
+        equal(f.driver.count,1)
+        equal(f.driver.stats.built,1)
+        f.service.select=function() return nil,"disabled",7 end
+        request_live(f,{outfits={[id]=true}})
+        equal(f.who.current,input,"restore to the original seen by the game")
+        equal(f.baseline_reads(),0)
+    end
+    -- A different incoming object does not inherit the previous receipt
+    -- just because it advertises the same URI.
+    local a=assemble({})
+    a.plan.states={{npc=alma,asset=alma_path,source_visual=alma_source}}
+    local changed=live_fixture(a,alma,retained_original,{baseline_pending=true})
+    changed.who.current=retained_original
+    request_live(changed,{outfits={[alma]=true}})
+    local another=visual(alma,1,9,0)
+    another.uri=alma_source
+    local before=changed.who.current
+    local tx,reason=changed.driver:prepare("recreate",changed.who,another)
+    equal(tx,nil)
+    equal(reason,"baseline_pending")
+    equal(changed.who.current,before)
+    equal(changed.baseline_reads(),1)
+end
+print("PASS repeated native original after late first setup, retained on two NPCs")
+
 do
     local untouched=live_fixture(retained_assembly,alma,retained_original)
     untouched.who.current=retained_original

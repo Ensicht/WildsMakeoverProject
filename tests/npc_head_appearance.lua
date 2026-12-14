@@ -35,7 +35,7 @@ local function fixture(options)
         get_SkeletonConstructCount = function() return 1 end})
     hair.components = {['app.CharacterEditRegion'] = region, ['app.MeshSetting'] = setting, ['via.motion.Motion'] = motion}
     root.components = {['app.CharacterEditRegionRoot'] = regions}
-    local style = object('style_value', {_Value = options.bald and 0 or 5750})
+    local style = object('style_value', {_Value = options.bald and 0 or options.fixed or 5750})
     local appearance = object('appearance', {_HairStyle = object('style', {_Value = style})})
     local mc = object('mc', {_Appearance = appearance, IsUnapplicable = false, _CharacterEditRegionRoot = regions},
         {isFinishPartsSetup = function() return not options.head_pending end})
@@ -77,9 +77,9 @@ local function fixture(options)
     helper.methods.setupEyebrowsObj = function() write('brows') end
     helper.methods.setupBeardObj = function() write('beard') end
     helper.methods.setHairStyle = function(self, value)
-        write('style'); assert(value == 5750); self.fields._HairStyle = value
+        write('style'); assert(value == (options.style or 5750)); self.fields._HairStyle = value
         -- NPC5750 has no HairAdjustParam. Helmet display rules still apply.
-        self.fields._AdjustParam = nil
+        self.fields._AdjustParam = options.style and object("current_hair") or nil
     end
     helper.methods.isHunterHelmDispOut = function() return options.hidden_helmet == true end
     helper.methods.updateHair = function(self, hidden)
@@ -98,7 +98,57 @@ local function fixture(options)
         write('other'); assert(hidden == (options.hidden_helmet == true))
     end
     helper.methods.updateFacial = function() write('facial') end
-    local sdk = {typeof = function(name) return name end, find_type_definition = function(name)
+    local lookups, repairs = 0, 0
+    if options.recover then helper.fields._HelmParam = nil end
+    input.fields._Gender = options.gender or 1
+    local key = object('helmId')
+    if not options.no_key then helm.fields._ArmorSetId = key end
+    local packages = object('packages', {}, {
+        ContainsKey = function(_, id)
+            assert(id == key)
+            return not options.unregistered
+        end,
+        get_Item = function(_, id)
+            assert(id == key)
+            if options.retire_at_lookup then current = false end
+            if options.another_helmet then helm.fields._Object = object('late replacement') end
+            if options.native_wins then
+                helper.fields._HelmParam = object('later_native', {_DispOffHear = false, _DispOffHearOtherParts0 = false})
+            end
+            if not options.missing then return object('package', {_VisualParam = param}) end
+        end
+    })
+    local list = object('list', {}, {get_ArmorPackages = function() return packages end})
+    local catalog = object('catalog', {[input.fields._Gender == 1 and '_FemaleArmorList' or '_MaleArmorList'] = list})
+    local manager = object('manager', {}, {get_Catalog = function() return catalog end})
+    helper.methods.setHelmParam = function(self, value)
+        assert(value == param and not self.fields._HelmParam)
+        write('helm_param')
+        repairs = repairs + 1
+        if not options.reject_param then self.fields._HelmParam = value end
+    end
+    local function enum_field(name, value)
+        return {get_name = function() return name end, is_static = function() return true end,
+            get_data = function() return value end}
+    end
+    local sdk = {typeof = function(name) return name end,
+        get_managed_singleton = function(name)
+            lookups = lookups + 1
+            assert(name == 'app.PlayerManager')
+            return manager
+        end, find_type_definition = function(name)
+        if name == 'app.characteredit.Definition.HAIR_STYLE_Fixed' then
+            return {get_fields = function() return {
+                enum_field('ID_520', -1113463296), enum_field('ID_506', 109059808),
+                {is_static = function() return false end},
+            } end}
+        end
+        if name == 'app.characteredit.Definition.HAIR_STYLE' then
+            return {get_field = function(_, key)
+                if key == 'ID_520' then return enum_field(key, 45) end
+                if key == 'ID_506' then return enum_field(key, 31) end
+            end}
+        end
         if name == 'app.IHasCharaMakeController' then return name end
         return {get_field = function(_, field)
             assert(field == 'Hair'); return {get_data = function() return 1341135168 end}
@@ -116,6 +166,7 @@ local function fixture(options)
     return {head = head, entry = entry, helper = helper, owner = owner, hair = hair, options = options,
         armors = slots, mesh = mesh, face = face, input = input, object = object,
         run = function() return head:apply(entry, slots, function() return current end) end,
+        lookups = function() return lookups end, repairs = function() return repairs end,
         writes = function() return writes end, retire = function() current = false end,
         replace_hair = function()
             hair = object('hair'); hair.components = {['app.CharacterEditRegion'] = region, ['app.MeshSetting'] = setting,
@@ -173,3 +224,43 @@ local replaced = fixture({hide = true}); assert(replaced.run())
 local next_hair = replaced.replace_hair(); assert(replaced.run())
 assert(next_hair.display_mode == 1)
 print('PASS ordinary helmet binding, native full/partial hair policy, late Hair, owner exclusion and scalar reuse')
+-- The serialized ID and the runtime enum are distinct even for the same hair.
+for _, row in ipairs({{-1113463296, 45}, {109059808, 31}}) do
+    for _, gender in ipairs({0, 1}) do
+        local m = fixture({fixed = row[1], style = row[2], gender = gender, recover = true, partial = true})
+        local ok, why, info = m.run()
+        assert(ok and why == 'helmet_hair_applied', why)
+        assert(info.style == row[2] and info.fixed_style == row[1] and info.catalog_param)
+        assert(info.native_adjust_param and info.hair_policy == 'other_parts_0')
+        assert(m.lookups() == 1 and m.repairs() == 1 and m.helper.fields._HairStyle == row[2])
+        local first = m.writes()
+        assert(m.run() and m.lookups() == 1 and m.repairs() == 1 and m.writes() == first)
+        m.helper.fields._HelmParam = nil
+        assert(m.run() and m.lookups() == 2 and m.repairs() == 2)
+        assert(m.run() and m.lookups() == 2 and m.repairs() == 2)
+        local original = fixture({fixed = row[1], style = row[2], gender = gender, hide = true})
+        ok, why, info = original.run()
+        assert(ok and original.lookups() == 0 and info.native_adjust_param and info.style == row[2])
+        assert(not info.catalog_param and info.hair_policy == 'hidden')
+    end
+end
+local lateParam = fixture({recover = true, missing = true})
+local done, why = lateParam.run()
+assert(not done and why == 'helmet_param_pending' and lateParam.writes() == 0)
+lateParam.options.missing = false
+assert(lateParam.run() and lateParam.repairs() == 1)
+local noKey = fixture({recover = true, no_key = true})
+assert(not noKey.run() and noKey.lookups() == 0 and noKey.writes() == 0)
+local absent = fixture({recover = true, unregistered = true})
+assert(not absent.run() and absent.repairs() == 0 and absent.writes() == 0)
+local changedDuring = fixture({recover = true, retire_at_lookup = true})
+assert(not changedDuring.run() and changedDuring.writes() == 0)
+local unrelated = fixture({recover = true, another_helmet = true})
+assert(not unrelated.run() and unrelated.writes() == 0)
+local race = fixture({recover = true, native_wins = true})
+assert(not race.run() and race.repairs() == 0 and race.writes() == 0)
+assert(race.helper.fields._HelmParam.kind == 'later_native')
+assert(race.run() and race.repairs() == 0 and race.lookups() == 1)
+local failedParam = fixture({recover = true, reject_param = true})
+assert(not failedParam.run() and failedParam.repairs() == 1 and failedParam.writes() == 1)
+print('PASS current stock helmet, delayed parameter lookup, live hair enum, both genders, retained vs missing and changed owner')

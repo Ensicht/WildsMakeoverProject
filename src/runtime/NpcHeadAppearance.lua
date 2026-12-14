@@ -13,12 +13,47 @@ function Head.new(sdk, native, identity)
     for _, name in ipairs({'app.HairAdjustController', 'app.IHasCharaMakeController', 'app.CharacterEditRegionRoot',
         'app.CharacterEditRegion', 'app.MeshSetting', 'via.render.Mesh', 'via.motion.Motion'}) do types[name] = assert(sdk.typeof(name)) end
     local hashes = assert(sdk.find_type_definition('app.characteredit.Definition.RegionNameHash'))
-    return setmetatable({native = native, identity = identity, types = types,
+    return setmetatable({sdk = sdk, native = native, identity = identity, types = types,
         hair = assert(hashes:get_field('Hair'))}, Head)
 end
 
 function Head:_component(object, name)
     return object and object:call('getComponent(System.Type)', self.types[name])
+end
+
+-- 存档中的发型是固定编号，控制器接收当前版本的运行时枚举。
+-- 只在首次处理露脸套装时按字段名映射，之后只查数字，不持有角色或资源。
+function Head:_hair_style(fixed_id)
+    if not self.styles then
+        local fixed = self.sdk.find_type_definition('app.characteredit.Definition.HAIR_STYLE_Fixed')
+        local current = self.sdk.find_type_definition('app.characteredit.Definition.HAIR_STYLE')
+        local map = {}
+        if fixed and current then
+            for _, field in ipairs(fixed:get_fields()) do
+                if field:is_static() then
+                    local target = current:get_field(field:get_name())
+                    if target then map[field:get_data(nil)] = target:get_data(nil) end
+                end
+            end
+        end
+        self.styles = map
+    end
+    return self.styles[fixed_id] or fixed_id
+end
+
+-- 头盔晚于角色重建时，原生 setup 可能没收到头盔参数。沿用当前头部
+-- 创建器的完整装备键，直接查游戏已加载的护具目录，不拼装文件路径。
+function Head:_helmet_param(helm, input)
+    local key = helm:get_field('_ArmorSetId')
+    local gender = input:get_field('_Gender')
+    if not key or (gender ~= 0 and gender ~= 1) then return end
+    local manager = self.sdk.get_managed_singleton('app.PlayerManager')
+    local catalog = manager and manager:call('get_Catalog')
+    local list = catalog and catalog:get_field(gender == 1 and '_FemaleArmorList' or '_MaleArmorList')
+    local packages = list and list:call('get_ArmorPackages')
+    if not packages or packages:call('ContainsKey', key) ~= true then return end
+    local package = packages:call('get_Item', key)
+    return package and package:get_field('_VisualParam')
 end
 
 function Head:_apply(entry, armors, owner_current)
@@ -63,8 +98,9 @@ function Head:_apply(entry, armors, owner_current)
     local appearance = controller:get_field('_Appearance')
     local edit = appearance and appearance:get_field('_HairStyle')
     local value = edit and edit:get_field('_Value')
-    local style = value and value:get_field('_Value')
-    if math.type(style) ~= 'integer' then return false, 'hair_style_pending' end
+    local fixed = value and value:get_field('_Value')
+    if math.type(fixed) ~= 'integer' then return false, 'hair_style_pending' end
+    local style = self:_hair_style(fixed)
     local regions = controller:get_field('_CharacterEditRegionRoot')
     if not regions or not same(regions, self:_component(root, 'app.CharacterEditRegionRoot')) then
         return false, 'head_regions_pending'
@@ -100,8 +136,11 @@ function Head:_apply(entry, armors, owner_current)
         end
     end
     local param = helper:get_field('_HelmParam')
+    local restore_param = param == nil
+    if restore_param then param = self:_helmet_param(helm, input) end
     if not param then return false, 'helmet_param_pending' end
-    local hidden = helper:call('isHunterHelmDispOut()')
+    local hidden = false
+    if not restore_param then hidden = helper:call('isHunterHelmDispOut()') end
     local off, partial = param:get_field('_DispOffHear'), param:get_field('_DispOffHearOtherParts0')
     if type(hidden) ~= 'boolean' or type(off) ~= 'boolean' or type(partial) ~= 'boolean' then
         return false, 'helmet_visibility_pending'
@@ -112,7 +151,7 @@ function Head:_apply(entry, armors, owner_current)
             identity(face), identity(hair), identity(mesh), identity(appearance), identity(param),
             identity(motion), tostring(epoch), tostring(style), tostring(hidden), tostring(off), tostring(partial)}, ':')
     end
-    local function current()
+    local function current_parts()
         return owns() and same(helm:get_field('_Object'), helmet)
             and same(helm:get_field('_VisualSetting'), input)
             and same(self:_component(helmet, 'app.HairAdjustController'), helper)
@@ -121,19 +160,23 @@ function Head:_apply(entry, armors, owner_current)
             and same(character:call('get_CharaMakeController'), controller)
             and same(controller:get_field('_Appearance'), appearance)
             and same(controller:get_field('_CharacterEditRegionRoot'), regions)
-            and value:get_field('_Value') == style
+            and value:get_field('_Value') == fixed
             and same(self:_component(hair, 'via.motion.Motion'), motion)
             and motion:call('get_JointsConstructed') == true and motion:call('get_SkeletonConstructCount') == epoch
             and same(regions:call('getPartsObject(System.UInt32)', hash), hair)
             and same(region:get_field('_Root'), regions) and same(region:get_field('_MeshSetting'), setting)
-            and same(setting:call('get_Mesh'), mesh) and same(helper:get_field('_HelmParam'), param)
+            and same(setting:call('get_Mesh'), mesh)
+    end
+    local function current()
+        return current_parts() and same(helper:get_field('_HelmParam'), param)
     end
     local function bound()
         return same(helper:get_field('_OwnerObj'), root) and same(helper:get_field('_FaceObj'), face)
             and same(helper:get_field('_HairObj'), hair) and helper:get_field('_HairStyle') == style
             and helper:get_field('_HairDispType') == mode
     end
-    local receipt = {style = style, hair_policy = mode == 1 and 'hidden' or mode == 2 and 'other_parts_0' or 'visible',
+    local receipt = {style = style, fixed_style = fixed, catalog_param = restore_param,
+        hair_policy = mode == 1 and 'hidden' or mode == 2 and 'other_parts_0' or 'visible',
         helm_hidden = hidden, owner = identity(owner), input = identity(input), helmet = identity(helmet),
         face = identity(face), hair = identity(hair)}
     if entry.head_appearance_stamp == stamp() and current() and bound() then
@@ -145,6 +188,12 @@ function Head:_apply(entry, armors, owner_current)
         helper:call(method, ...)
     end
     local accepted, reason = self.native.with_global_frame(function()
+        if restore_param then
+            assert(current_parts(), 'head_owner_or_parts_changed')
+            if not helper:get_field('_HelmParam') then
+                helper:call('setHelmParam(app.user_data.PlayerArmorVisualParam)', param)
+            end
+        end
         for _, name in ipairs({'setupOwnerObj', 'setupFaceObj', 'setupHairObj', 'setupEyebrowsObj', 'setupBeardObj'}) do
             call(name .. '(app.IHasCharaMakeController)', character)
         end

@@ -507,7 +507,7 @@
       "source": "src/runtime/NpcCompatibility.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcDriver.lua": {
-      "sha256": "368f1afd633b508a672f58aacc33d8ef994f302c068f1eafa88dff3428696ff4",
+      "sha256": "4219abcc7bdab0dbc16426ca8a9e95523948e6aaa25f6257f27a8d4301969a30",
       "source": "src/runtime/NpcDriver.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcEventProof.lua": {
@@ -527,7 +527,7 @@
       "source": "src/runtime/NpcFaceReceiver.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcHeadAppearance.lua": {
-      "sha256": "ba8a64263c40e7538b41bcbaef5a7daf15b23a82572dbd48a78637e198ec7978",
+      "sha256": "9ca8354f622ee2ca3d0d4a269422fb7e253fb0dac2a6d346ec9eb1062d218c68",
       "source": "src/runtime/NpcHeadAppearance.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcHeadMotionBasis.lua": {
