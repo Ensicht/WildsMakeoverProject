@@ -101,15 +101,22 @@ local function fixture(count, methods, events)
             local result = service[key]
             if not result then return end
             local gui_method = name == "app.GUIManager"
+            if gui_method then run.menu_lookups = (run.menu_lookups or 0) + 1 end
             return {
                 is_static = function() return methods == "incompatible" end,
                 get_num_params = function() return gui_method and 1 or 0 end,
-                get_param_types = function() return gui_method and {definition("app.GUIID.ID")} or {} end,
-                get_declaring_type = function() return definition(name) end,
+                get_param_types = function() return gui_method and {definition(methods == "bad_gui_parameter" and "System.String" or "app.GUIID.ID")} or {} end,
+                get_declaring_type = function()
+                    return definition(methods == "inherited" and ("parent." .. name) or name)
+                end,
                 get_return_type = function() return definition(result) end,
                 call = function(_, obj, id)
                     run.typed = run.typed + 1
-                    if gui_method then return manager:call(key, id) end
+                    if gui_method then
+                        run.gui_typed = (run.gui_typed or 0) + 1
+                        if methods == "lost_gui" then error("stale interface") end
+                        return manager:call(key, id)
+                    end
                     if key == "get_Child" then
                         if methods == "fault" then run.faults = run.faults + 1; error("lost getter") end
                         run.child_reads = run.child_reads + 1
@@ -376,6 +383,22 @@ if not source then
     assert(not event.resolve(true))
     f.scene()
     assert(not newer.resolve(false) and retired==1)
+end
+
+-- A GUI method may be inherited. Registering actors still uses the exact
+-- declaring types, and a stale method reverts to the existing by-name path.
+if not source then
+    for _, mode in ipairs({"inherited", "bad_gui_parameter", "lost_gui", "incompatible", false}) do
+        local f = fixture(2, mode)
+        for i=0,31 do
+            f.open = i % 4 >= 2
+            f.tick(i/64)
+        end
+        assert(f.menu_lookups == (mode and 1 or nil))
+        assert(f.gui == (mode == "lost_gui" and 31 or 32))
+        assert((f.gui_typed or 0) == (mode == "inherited" and 32 or mode == "lost_gui" and 1 or 0))
+        if mode == "inherited" then assert(f.typed == 32 and f.named > 0) end
+    end
 end
 
 -- Fractional times are exact multiples of 1/64 to test both sides of the

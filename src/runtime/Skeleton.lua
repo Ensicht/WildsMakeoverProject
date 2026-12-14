@@ -233,12 +233,12 @@ local function resolve_quest_menu_id()
 end
 
 -- 只保留方法元数据，实例仍从当前场景取。缺少同一重载时沿用按名调用。
-function API.registration_method(owner, name, result, parameter)
+function API.registration_method(owner, name, result, parameter, inherited)
     local ok, method = pcall(function()
         local td = sdk.find_type_definition(owner)
         local candidate = td and td:get_method(name)
         if not candidate or candidate:is_static() or candidate:get_num_params() ~= (parameter and 1 or 0)
-            or candidate:get_declaring_type():get_full_name() ~= owner then return end
+            or (not inherited and candidate:get_declaring_type():get_full_name() ~= owner) then return end
         if parameter and candidate:get_param_types()[1]:get_full_name() ~= parameter then return end
         if result and candidate:get_return_type():get_full_name() ~= result then return end
         return candidate
@@ -249,7 +249,8 @@ end
 function API.find_quest_gui(manager, menu_id)
     local method = API.quest_gui_method
     if method == nil then
-        method = API.registration_method("app.GUIManager", "getGUI(app.GUIID.ID)", nil, "app.GUIID.ID")
+        -- 任务菜单接口可由 GUIManager 的基类声明。仍逐帧查询当前窗口，不保留窗口句柄。
+        method = API.registration_method("app.GUIManager", "getGUI(app.GUIID.ID)", nil, "app.GUIID.ID", true)
         API.quest_gui_method = method
     end
     if method then return method:call(manager, menu_id) end
