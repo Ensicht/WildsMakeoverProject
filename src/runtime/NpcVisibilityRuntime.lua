@@ -645,7 +645,8 @@ function Runtime:backend_ready(token)
     end
     if record.head_adaptation and not record.head_backend_ready then
         record.head_backend_ready, record.pending, record.retry_due = true, true, nil
-        self:_defer(record, "bone_ready")
+        -- 挂骨完成后仍由现有的部件就绪事件核对原生配件，保留原来的所有权检查。
+        self:_defer(record, "ready")
     end
     return true
 end

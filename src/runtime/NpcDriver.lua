@@ -394,7 +394,11 @@ function Driver:prepare(event, owner, incoming, accessor, publication)
         info.source_gender = origin.info.source_gender or info.source_gender
     end
     if live and assembly and assembly.mode == "static" then
-        local retained = not origin and not previous and assembly:retained_original(info.npc_id,info.source_uri)
+        -- 读档补齐清单后，原生重建可能再次送回同一份原版输入。
+        -- 旧回执不代表它是 WMP 的派生表。现役克隆仍由 origin 还原。
+        local retained = not origin and (not previous or previous.source_held
+            and not previous.static_input and self.native:same(previous.source, source))
+            and assembly:retained_original(info.npc_id,info.source_uri)
         if origin and origin.source_held and not origin.static_input then
             -- Previous live inputs already retain their original source.
             info.source_uri = origin.info.source_uri

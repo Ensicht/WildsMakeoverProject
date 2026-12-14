@@ -21,8 +21,10 @@ local HAIR,BROWS,FACE=1341135168,3610039982,935285574
 local types,fields,parents={},{},{
     ["via.Transform"]="via.Component",["via.render.Mesh"]="via.Component",[ROOT]="via.Component",
     [REGION]="via.Component",["app.MeshSetting"]="ace.MeshSettingCore",
+    ["app.NpcAccessoryBase"]="via.Component",["ace.MeshSettingCore"]="via.Component",
     [P..".cFaceCreator"]=P..".cBaseCreator",[P..".cBaseCreator"]=V,[V]=C,
-    [H..".cArmorCreator"]=C,
+    [H..".cArmorCreator"]=C,[P..".cUniqueCreator"]=V,
+    ["app.NpcAcc100_200"]="app.NpcAccessoryBase",[B..".cUniqueModelInfo"]=B..".cModelInfoBase",
     [B..".cFaceModelInfo"]=B..".cModelInfoBase",
     ["via.render.MeshResourceHolder"]="via.ResourceHolder",["via.render.MeshMaterialResourceHolder"]="via.ResourceHolder",
 }
@@ -95,7 +97,8 @@ local function definition(name)
             get_return_type=function() return definition(result) end}
         function bound:call(object,...)
             local argument=...
-            if method=="get_Components" then return object.components end
+            if method=="get_Access" then return object.access end
+        if method=="get_Components" then return object.components end
             if method=="getComponent" then
                 for _,value in ipairs(object.components.items) do if value.td:is_a(argument) then return value end end
                 return nil
@@ -157,7 +160,7 @@ sdk.to_managed_object=function(pointer) return type(pointer)=="table" and pointe
 local shared={identity=function(value) return value and string.format("%x",value.id) end,
     retain=function(value) value.refs=(value.refs or 0)+1;return true end,
     release=function(value) value.refs=value.refs-1;assert(value.refs>=0);return true end}
-local function fixture(detached, head)
+local function fixture(detached, head, glasses)
     local body,face=go(),go()
     local root=component(body,ROOT);root.parts={}
     local function part(hash,parent,linked_root)
@@ -182,6 +185,21 @@ local function fixture(detached, head)
     creator.fields._HairObject.valid=false
     local owner=object(P,{_VisualSetting=input,_Access=object("app.NpcAccessor"),_IsActualDestroy=false,_FaceCreator=creator,
         _HunterEquipCreator=object(H,{_ArmorCreator=array(H..".cArmorCreator[]",{},6),_WeaponCreator=array(H..".cWeaponCreator[]",{})})})
+    local eyewear
+    if glasses then
+        local target=go()
+        eyewear=component(target,"via.render.Mesh")
+        eyewear.enabled,eyewear.ready={true},true
+        eyewear.geometry=object("via.render.MeshResourceHolder");eyewear.geometry.path="unique.mesh"
+        eyewear.material=object("via.render.MeshMaterialResourceHolder");eyewear.material.path="unique.mdf2"
+        local setting=component(target,"app.MeshSetting");setting.mesh=eyewear
+        local accessory=component(target,"app.NpcAcc100_200",{_MeshSetting=setting})
+        accessory.access=owner.fields._Access
+        local model=object(B..".cUniqueModelInfo",{_Prefab=prefab})
+        input.fields._ModelData.fields._UniqueInfo=model
+        owner.fields._UniqueCreator=object(P..".cUniqueCreator",{_VisualSetting=input,_Object=target,
+            _Mesh=eyewear,_Prefab=prefab,_ModelInfo=model,_ChildObjects=child_list})
+    end
     if head then
         local armors=owner.fields._HunterEquipCreator.fields._ArmorCreator
         for slot=0,4 do
@@ -204,7 +222,7 @@ local function fixture(detached, head)
     for _,row in ipairs(runtime.errors) do details[#details+1]=row.message end
     for _,row in ipairs(record.rejected_details or {}) do details[#details+1]=row.reason end
     assert(face_part.mesh.enabled[1]==(head~=nil),"native Face visibility changed: "..table.concat(details,"; "))
-    return {runtime=runtime,root=root,face=face,entry=entry,creator=creator,part=part,children=child_list,
+    return {runtime=runtime,eyewear=eyewear,root=root,face=face,entry=entry,creator=creator,part=part,children=child_list,
         token={actor=shared.identity(body),owner=entry.key,input=shared.identity(input)}}
 end
 
@@ -336,6 +354,24 @@ do
     assert(calls==count,"retired head adapter was called again")
 end
 print("PASS ordinary helmet adaptation shares late head scheduling and completion without hiding the face")
+
+-- Keep a visible native face while its original eyewear must stay hidden.
+-- Rebuilds can reset the material after the creator callback and before rig handoff.
+for _,detached in ipairs({false,true}) do
+    local head={reference=function() return true end, apply=function() return true end}
+    local env=fixture(detached,head,true)
+    local runtime=env.runtime
+    assert(not env.eyewear.enabled[1], "fixture failed to claim the native accessory")
+    env.eyewear.enabled[1]=true
+    assert(runtime:backend_ready(env.token))
+    assert(runtime:drain(true,1))
+    for _,row in ipairs(runtime.errors) do error(row.stage..": "..row.message) end
+    assert(not env.eyewear.enabled[1] and runtime:reload_status(env.token))
+    assert(runtime:backend_ready(env.token) and not runtime:has_work(), "duplicate rig callback queued more work")
+    assert(runtime:retire(env.entry))
+end
+print("PASS rig completion refreshes the original accessory without repeating idle work")
+
 
 do
     local env=fixture(false)
