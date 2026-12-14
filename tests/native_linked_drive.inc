@@ -206,6 +206,46 @@ assert(update(heels,ankles,r1,{x=0,y=0,z=0,w=1})==nil and status()==0)
 status(2,false,false,false,false,false,true)
 assert(not pcall(update,heels,ankles,r1,r2) and status()==2)
 print("PASS",5000,"heel pairs match both float rotations, including live reference changes and partial failure")
+-- 同一个原生调用中仍按每帧所属角色、动作建构次数和最新两脚参考值检查。
+do
+    status(0)
+    local checked, armed=wmp_heel_drive(heels,owner,ankles,root,motion,3)
+    assert(armed==true and type(checked)=="function")
+    assert(not wmp_heel_drive(heels,owner,ankles,root,motion,-1))
+    for i=1,5000 do
+        status(0,false,false,false,false,false,true)
+        local a,b=set_ankle(1,(i-2500)*.002),set_ankle(2,i*.013)
+        assert(checked(r1,r2))
+        local writes,reads=status()
+        assert(writes==2 and reads==2)
+        compare_heel(15,r1,a)
+        compare_heel(16,r2,b)
+        if i%3==0 then r1,r2=r2,r1 end
+    end
+    local function reject(fn,reason)
+        local ok,side=fn(r1,r2)
+        local w,r=status()
+        assert(ok==false and side==reason and w==0 and r==0)
+    end
+    status(0,false,true)
+    reject(checked,"retired")
+    status(0,false,false,true)
+    reject(checked,"rebind")
+    status(0)
+    reject(assert(wmp_heel_drive(heels,owner,ankles,root,motion,4)),"rebind")
+    status(-2)
+    local ok,missing=checked(r1,r2)
+    assert(ok==false and missing==2 and status()==0)
+    status(0,true)
+    assert(checked(r1,r2)==nil and status()==0)
+    status(0)
+    assert(checked(r1,{x=0,y=0,z=0,w=1})==nil and status()==0)
+    status(2,false,false,false,false,false,true)
+    assert(not pcall(checked,r1,r2)and status()==2)
+    status(0)
+    print("PASS",5000,"owned heel pairs, root, epoch, TDB, stance failure and partial commit")
+end
+
 
 -- Only a matching live receiver may use the fast policy inspection.
 do

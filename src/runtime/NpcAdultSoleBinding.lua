@@ -35,6 +35,13 @@ local function prepare_pair(sdk, owner, left, right, access)
     end
     local drive
     if type(access.drive) == "function" then
+        if access.actor and access.motion and access.sequence then
+            local ok, update, checked = pcall(access.drive, target, transform, source,
+                access.actor, access.motion, access.sequence)
+            if ok and checked == true and type(update) == "function" then
+                return sample, submit, nil, update
+            end
+        end
         local ok, update = pcall(access.drive, target, transform, source)
         if ok and type(update) == "function" then
             drive = function() return update(target, source, left.reference, right.reference) end
@@ -77,7 +84,7 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile, acce
 
     local new_rotation = Quaternion.new
     local left,right = shoes[1],shoes[2]
-    local ready, sample, submit, drive = pcall(prepare_pair, sdk, root_transform, left, right, access)
+    local ready, sample, submit, drive, checked_drive = pcall(prepare_pair, sdk, root_transform, left, right, access)
     if not ready then sample, submit = nil, nil end
     local function missing_pose(shoe)
         local current, reason = owns_joints(true, shoe)
@@ -86,6 +93,15 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile, acce
     end
 
     local function tick()
+        -- 已核对当前归属的批次直接返回。接口缺失才回到原逐项路径，提交中断不重试。
+        if checked_drive then
+            local applied, detail = checked_drive(left.reference, right.reference)
+            if applied == true then return "applied" end
+            if applied == false then
+                if detail == "retired" or detail == "rebind" then return detail end
+                return missing_pose(detail == 1 and left or right)
+            end
+        end
         local owned, reason = owns_joints(false)
         if not owned then return reason or "rebind" end
         -- 两侧都就绪才写入。中间值只保留在本次调用的局部变量中。

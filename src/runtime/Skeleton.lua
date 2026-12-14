@@ -5658,7 +5658,7 @@ local nonhuman_forefoot = (function()
         end
         local sequence = math.tointeger(epoch)
         if not sequence or not obj or not animation then return end
-        return function() return inspect(obj, animation, sequence, owner) end
+        return function() return inspect(obj, animation, sequence, owner) end, obj, animation, sequence
     end
     local function linked_runtime()
         if linked then return linked end
@@ -5675,7 +5675,7 @@ local nonhuman_forefoot = (function()
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local adult = options.adult_sole
-            local prepared, probe = pcall(prepare_owner, root, motion, transform, epoch, adult)
+            local prepared, probe, actor, animation, count = pcall(prepare_owner, root, motion, transform, epoch, adult)
             if not prepared then probe = nil end
             local function owns_joints(restoring, shoe)
                 if adult and probe and not restoring and not shoe then
@@ -5703,6 +5703,7 @@ local nonhuman_forefoot = (function()
                         read = API.native("wmp_joint_read_batch"),
                         rotate_bind = API.native("wmp_joint_rotation_bind"),
                         drive = API.native("wmp_heel_drive"),
+                        actor = actor, motion = animation, sequence = count,
                     })
                 if tick and tick() == "applied" then return tick,reset end
                 return

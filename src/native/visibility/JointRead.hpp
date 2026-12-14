@@ -78,16 +78,18 @@ inline bool invoke(const Api* a, Method getter, Object object, Result& result) {
             ==REFRAMEWORK_ERROR_NONE && !result.exception_thrown;
 }
 
-struct Batch {
-    std::array<Object,capacity> joints{};
-    std::array<unsigned,capacity> slots{};
-    std::array<std::array<float,4>,capacity> values{};
+template<unsigned N>
+struct ReadBatch {
+    std::array<Object,N> joints{};
+    std::array<unsigned,N> slots{};
+    std::array<std::array<float,4>,N> values{};
     unsigned count{};
     Database db{};
     Object owner{};
     unsigned at{};
     const char* reason{"tdb"};
     bool run(const Api* a, bool bind) {
+        if (count>N) return false;
         // 线程内只保留类型与方法元数据。同一 TDB 才能继续使用之前的计划。
         static thread_local Methods metadata;
         const auto database=a->functions->get_tdb();
@@ -129,6 +131,8 @@ struct Batch {
         return a->functions->get_tdb()==database;
     }
 };
+
+using Batch=ReadBatch<capacity>;
 
 inline bool plain(lua_State* l,int i) {
     if (lua_type(l,i)!=LUA_TTABLE) return false;

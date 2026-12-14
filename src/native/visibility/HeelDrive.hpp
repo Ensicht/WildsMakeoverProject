@@ -1,10 +1,12 @@
 #pragma once
 // 保持 NpcAdultSolePose 的乘加顺序。只给本次样本有效、两只鞋都能提交的绑定使用。
 #include "JointRotation.hpp"
+#include "PoseOwner.hpp"
 #include "LowerBodyMath.hpp"
 namespace wmp::heel_drive {
 using namespace joint_batch;
 using Q=leg_math::Quat;
+using Shoes=ReadBatch<2>;
 struct Axis { double x{},z{}; };
 inline bool heading(Q q,Axis& out) {
     double x=1.-2.*(q.y*q.y+q.z*q.z);
@@ -38,7 +40,7 @@ inline bool calculate(const std::array<float,4>& values,Q ref,body_rotation::Qua
     out={{static_cast<float>(v.x),static_cast<float>(v.y),static_cast<float>(v.z),static_cast<float>(v.w)}};
     return true;
 }
-inline bool ankles(lua_State* l,int index,Batch& b) {
+inline bool ankles(lua_State* l,int index,Shoes& b) {
     if (!plain(l,index)||lua_rawlen(l,index)!=2) return false;
     b.count=2;
     for (int i=0;i<2;++i) {
@@ -50,7 +52,18 @@ inline bool ankles(lua_State* l,int index,Batch& b) {
     }
     return true;
 }
-enum Field { Db=1,Joint,Setter,X,Y,Z,W };
+enum Field { Db=1,Joint,Setter,X,Y,Z,W,Root,Motion,Epoch, LFoot,RFoot,LHeel,RHeel };
+// 绑定时只保留 SDK 确认过的四个槽位。Lua 原有闭包持有角色、动作和关节。
+// 每次提交仍检查当前根和骨架代次，两只脚的参考值和姿态均读取本帧数据。
+inline bool read_owner(lua_State* l,int root,int motion,int epoch,pose_owner::Sample& actor) {
+    if (!lua_isinteger(l,epoch)) return false;
+    const auto n=lua_tointeger(l,epoch);
+    if (n<0 || static_cast<unsigned long long>(n)>UINT32_MAX) return false;
+    actor.root=static_cast<Object>(pointer(l,root));
+    actor.motion=static_cast<Object>(pointer(l,motion));
+    actor.expected=static_cast<std::uint32_t>(n);
+    return actor.root && actor.motion;
+}
 inline bool reference(lua_State* l,int index,Q& q) {
     if (!plain(l,index)) return false;
     double* fields[]{&q.x,&q.y,&q.z,&q.w};
@@ -63,13 +76,26 @@ inline bool reference(lua_State* l,int index,Q& q) {
     }
     return leg_math::finite(q);
 }
+template<bool owned>
 inline int run(lua_State* l) {
     const auto a=sdk;
     Q refs[2]{};
-    Batch b{};
+    Shoes b{};
     body_rotation::Frame f{};
-    if (lua_gettop(l)!=4 || !available(a) || !reference(l,3,refs[0]) || !reference(l,4,refs[1])
-        || !ankles(l,2,b) || !body_rotation::collect_joints(l,f) || f.count!=2) return 0;
+    pose_owner::Sample actor{};
+    using pose_owner::Outcome;
+    Outcome state{Outcome::Ready};
+    if (lua_gettop(l)!=(owned?2:4) || !available(a)
+        || !reference(l,owned?1:3,refs[0]) || !reference(l,owned?2:4,refs[1])) return 0;
+    if constexpr (owned) {
+        if (!read_owner(l,lua_upvalueindex(Root),lua_upvalueindex(Motion),lua_upvalueindex(Epoch),actor)) return 0;
+        b.count=f.count=2;
+        for (int i=0;i<2;++i) {
+            b.joints[i]=static_cast<Object>(pointer(l,lua_upvalueindex(LFoot+i)));
+            b.slots[i]=1;
+            f.joints[i]=static_cast<Object>(pointer(l,lua_upvalueindex(LHeel+i)));
+        }
+    } else if (!ankles(l,2,b) || !body_rotation::collect_joints(l,f) || f.count!=2) return 0;
     b.db=static_cast<Database>(pointer(l,lua_upvalueindex(Db)));
     const body_rotation::Metadata m{b.db,static_cast<Type>(pointer(l,lua_upvalueindex(Joint))),
         static_cast<Method>(pointer(l,lua_upvalueindex(Setter)))};
@@ -77,6 +103,10 @@ inline int run(lua_State* l) {
     bool ready{};
     try {
         const auto check=[&]{
+            if constexpr (owned) {
+                state=actor.check(a);
+                if (state!=Outcome::Ready) return false;
+            }
             if (!b.run(a,false)) {
                 if (b.reason && (std::string_view(b.reason)=="invoke" || std::string_view(b.reason)=="nonfinite")) missing=b.at;
                 return false;
@@ -89,6 +119,12 @@ inline int run(lua_State* l) {
         if (!visibility::memory_guard(check,&ready)) return 0;
     } catch (...) {return 0;}
     if (!ready) {
+        if (state==Outcome::Retired || state==Outcome::Rebuild) {
+            lua_pushboolean(l,0);
+            if (state==Outcome::Retired) lua_pushliteral(l,"retired");
+            else lua_pushliteral(l,"rebind");
+            return 2;
+        }
         if (!missing) return 0;
         lua_pushboolean(l,0);lua_pushinteger(l,missing);return 2;
     }
@@ -105,9 +141,12 @@ inline int run(lua_State* l) {
 }
 inline int bind(lua_State* l) {
     const auto a=sdk;
-    Batch b{};
+    Shoes b{};
     body_rotation::Frame targets{};
-    if (lua_gettop(l)!=3 || !available(a) || !body_rotation::collect_joints(l,targets)
+    const bool owned=lua_gettop(l)==6;
+    pose_owner::Sample actor{};
+    if (owned && !read_owner(l,4,5,6,actor)) return 0;
+    if ((!owned && lua_gettop(l)!=3) || !available(a) || !body_rotation::collect_joints(l,targets)
         || targets.count!=2 || !ankles(l,3,b)) return 0;
     b.owner=static_cast<Object>(pointer(l,2));
     if (!b.owner) return 0;
@@ -121,7 +160,15 @@ inline int bind(lua_State* l) {
     } catch (...) {return 0;}
     lua_pushlightuserdata(l,m.db);lua_pushlightuserdata(l,m.joint);lua_pushlightuserdata(l,m.rotation);
     lua_pushliteral(l,"x");lua_pushliteral(l,"y");lua_pushliteral(l,"z");lua_pushliteral(l,"w");
-    lua_pushcclosure(l,run,W);
+    if (owned) {
+        for (int i=4;i<=6;++i) lua_pushvalue(l,i);
+        for (auto ankle:b.joints) lua_pushlightuserdata(l,ankle);
+        for (unsigned i=0;i<2;++i) lua_pushlightuserdata(l,targets.joints[i]);
+        lua_pushcclosure(l,run<true>,RHeel);
+        lua_pushboolean(l,1);
+        return 2;
+    }
+    lua_pushcclosure(l,run<false>,W);
     return 1;
 }
 }
