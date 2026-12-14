@@ -7055,6 +7055,15 @@ function API.begin_npc_lifetimes()
         entry.update_pointer = k
         API.npc_update_entries[k] = entry
     end
+    -- 后端开关改变时，已在场的角色不会再次触发创建事件。复用同一待办表，
+    -- 保留期间真正新建的实例，销毁仍走 finish_actor，重查前按原条件验证。
+    function lifecycle.resume(entry)
+        local key = entry.update_pointer
+        if key and not entry.lifetime_ended and entry.scene_generation == scene_generation
+            and API.npc_update_entries[key] == entry and not pending[key] then
+            pending[key] = {actor=entry.character, generation=scene_generation, source=entry.source}
+        end
+    end
     local function accept(actor, source)
         if not actor or not is_valid_managed_object(actor) then return end
         local ok, alive = pcall(managed.call, actor, "get_Valid")
@@ -7089,7 +7098,7 @@ function API.begin_npc_lifetimes()
         pending = {}
         for pointer, request in pairs(batch) do
             if request.generation == current and scene_generation == current and not scene_transition.active then
-                local status = accept(request.actor, "app.NpcCharacter.doStartBegin")
+                local status = accept(request.actor, request.source or "app.NpcCharacter.doStartBegin")
                 if status == "waiting" then
                     -- 开始事件可能比根对象就绪早。同一个请求沿用原本的登记寿命。
                     request.first = request.first or now
@@ -8026,7 +8035,7 @@ end
         end
     end
 
-    -- 只在后端明确切换 NPC 接管时撤销旧登记。下一次原生更新会带回仍在场的对象。
+    -- 切换接管时只重建仍在场的普通角色。旧宿主由下一次原生更新重新登记。
     -- 关闭期间仍允许换装、应用差分。联机猎人和播片有各自的入口。
     local function sync_npc_policy()
         local paused = not API.npc_bones_enabled()
@@ -8035,6 +8044,7 @@ end
         for key, entry in pairs(registered) do
             if not entry.ignored_runtime_type and not entry.player_character_rejected then
                 if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
+                if API.npc_lifetimes then API.npc_lifetimes.resume(entry) end
                 API.retire_registered_entry(entry, true)
                 registered[key] = nil
             end
@@ -8043,8 +8053,8 @@ end
 
     function API.update_npc_reloads(update)
         API.retire_npc_reload_generation()
-        if API.npc_lifetimes then API.npc_lifetimes.drain(normal_runtime_clock()) end
         if API.npc_bones_enabled then sync_npc_policy() end
+        if API.npc_lifetimes then API.npc_lifetimes.drain(normal_runtime_clock()) end
         if not next(pending) then return update() end
         local now = normal_runtime_clock()
         for task in pairs(pending) do

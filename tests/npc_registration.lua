@@ -242,6 +242,40 @@ if not source then
     print("PASS NPC lifetime events, pending start, removal, pointer reuse, menu, scene, cleanup, fallback")
 end
 
+if not source then
+    -- 重新开启 UBS 的 NPC 接管时，已在场的角色不会再触发创建事件。
+    -- 没进管理器的同样要恢复，已销毁、同址替换和真实切场分开处理。
+    local f = fixture(4, true, true)
+    local enabled = true
+    f.backend.npc_bones_enabled = function() return enabled end
+    local entries = f.backend.npc_update_entries
+    f.present = {[2]=true}
+    f.start(1)
+    f.start(3)
+    f.tick(0, true)
+    local first, second, late = assert(entries[1]), assert(entries[2]), assert(entries[3])
+    local lookups, wraps = f.lookups, f.wraps
+    f.destroy(3)
+    enabled = false
+    f.tick(0.05, true)
+    assert(f.backend.npc_bones_paused and first.registration_retiring and second.registration_retiring)
+    assert(entries[1] and entries[2] and not entries[3], "lost live actors on disable")
+    local paused1, paused2 = entries[1], entries[2]
+    f.tick(2, true)
+    assert(paused1 == entries[1] and paused2 == entries[2] and not entries[3])
+    f.start(4)
+    f.destroy(2)
+    local other = f.replace(2)
+    f.start(2)
+    enabled = true
+    f.tick(2.1, true)
+    assert(not f.backend.npc_bones_paused and paused1.registration_retiring and paused2.registration_retiring)
+    assert(entries[1] and entries[1] ~= paused1 and entries[2].character == other and entries[4])
+    assert(not entries[3] and f.lookups == lookups and f.wraps == wraps+2)
+    assert(entries[1].last_inspect==2.1)
+    print("PASS policy toggle re-admits current NPCs without an update hook or manager rescan")
+end
+
 -- Normal and event actors use separate registries. Never reuse a previous
 -- owner across character loss, root change, event input swap or retirement.
 if not source then
