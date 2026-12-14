@@ -54,12 +54,13 @@ print("PASS idle no batch, all 32 retired Mesh stand-ins collect")
 -- Both builds read the same synthetic ordered Transform hierarchy. The ordinary
 -- adapter and all callbacks outside the matched signature keep their own source.
 local adapter = "ShapeKeySystem_Games.Wilds.Adapter"
-local function signature(source, counters, owners)
+local function signature(source, counters, owners, fixture_sdk)
     source = source:gsub("\r\n", "\n")
     local tree = assert(source:match("local function visit_parts%(.-\nend\n"))
     local body = assert(source:match("(local sig_cache = {}.-)\nfunction A.eye_joints"))
     local context = setmetatable({
         A = {is_part=function(name) return name:find("^ch03") ~= nil end},
+        sdk=fixture_sdk,
         npc_roots=owners, go_name=function(node) return node.name end,
         npc_face_name=function(name) return name == "npc_face" end,
         mesh_of=function(node)
@@ -73,7 +74,11 @@ end
 
 local function fixture(source)
     local counts, owners = {mesh=0, walk=0, address=0}, setmetatable({}, {__mode="k"})
-    local read = signature(source, counts, owners)
+    local mesh_type = {}
+    local read = signature(source, counts, owners, {
+        typeof=function(name) assert(name == "via.render.Mesh"); return mesh_type end,
+        find_type_definition=function() return nil end,
+    })
     local function address(self)
         counts.address = counts.address + 1
         if self.trip then
@@ -87,7 +92,14 @@ local function fixture(source)
         end
         return self.addr
     end
-    local function call(self, method)
+    local function call(self, method, arg)
+        -- The full NPC path in test23 inlines mesh_of. Keep one logical mesh lookup.
+        if method == "get_GameObject" then return self end
+        if method == "getComponent(System.Type)" then
+            assert(arg == mesh_type)
+            counts.mesh = counts.mesh + 1
+            return self.mesh
+        end
         counts.walk = counts.walk + 1
         if method == "get_Child" then return self.child end
         if method == "get_Next" then return self.next end
