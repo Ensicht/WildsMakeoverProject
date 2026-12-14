@@ -172,6 +172,7 @@ local function fixture(count, methods, events)
         if not absent then run.observe() end
         run.motion()
     end
+    run.sdk = env.sdk
     run.service, run.backend, run.replace = env.WMPSkeleton, backend, actor
     run.scene, run.scene_end = hooks["evSceneLoadBefore()"], hooks["evSceneLoadEnd()"]
     return run
@@ -451,6 +452,79 @@ do
     assert(entry.last_inspect == 0 and f.checks == 2)
 end
 print("PASS late linked rebind runs on the next UpdateMotion without moving inspection")
+
+-- 本次脚本内复用的只有类型。运行中的角色、组件和加载失败必须按当前查询处理。
+if not source then
+    local function obtain(fn, name, seen)
+        seen = seen or {}
+        if seen[fn] then return end
+        seen[fn] = true
+        for i=1,100 do
+            local key, item = debug.getupvalue(fn, i)
+            if not key then return end
+            if key==name then return item end
+            if type(item)=="function" then
+                local hit=obtain(item,name,seen)
+                if hit then return hit end
+            end
+        end
+    end
+    local function check()
+        local f=fixture(1,true,true)
+        local get=assert(obtain(f.motion,"get_component"))
+        local id, late, fallback= {},{},{}
+        local visible, resolves, calls, direct, byname=nil,0,0,0,0
+        local original=f.sdk.find_type_definition
+        local lookup=f.sdk.typeof
+        f.sdk.find_type_definition=function(name)
+            if name=="test.Managed" then
+                return {get_runtime_type=function()
+                    resolves=resolves+1
+                    if resolves==1 then error("not published") end
+                    return id
+                end}
+            end
+            return original(name)
+        end
+        f.sdk.typeof=function(name)
+            if name=="test.Managed" then return nil end
+            if name=="test.Late" then
+                byname=byname+1
+                if byname<2 then return nil end
+                return late
+            end
+            return lookup(name)
+        end
+        local actor={
+            call=function(self,name,rt)
+                calls=calls+1
+                assert(name=="getComponent(System.Type)" and (rt==id or rt==late))
+                if visible=="error" then error("unavailable") end
+                return visible
+            end,
+            getComponent=function(self,rt)
+                direct=direct+1
+                return rt==late and fallback or nil
+            end,
+        }
+        assert(get(actor,"test.Managed")==nil and resolves==1 and calls==0)
+        for i=1,12 do
+            visible={epoch=i}
+            assert(get(actor,"test.Managed")==visible)
+        end
+        visible=nil
+        assert(not get(actor,"test.Managed") and calls==13 and resolves==2 and direct==1)
+        assert(not get(actor,"test.Late") and byname==1)
+        assert(get(actor,"test.Late")==fallback and byname==2)
+        visible="error"
+        assert(get(actor,"test.Late")==fallback and byname==2 and calls==15 and direct==3)
+        visible={current=true}
+        assert(get(actor,"test.Late")==visible and calls==16 and byname==2)
+        return id
+    end
+    assert(check()~=check())
+    print("PASS runtime type recovery, isolated states and live component replacement")
+end
 
 if arg[1] ~= "--measure" then return end
 local function measure(phase, callback, iterations)

@@ -1198,24 +1198,31 @@ local function install_scene_transition_hook()
     return true
 end
 
-local function get_runtime_type(type_name)
-    local td = safe_sdk_type(type_name)
-    if td then
-        local ok_rt, rt = pcall(function()
-            return td:get_runtime_type()
-        end)
-        if ok_rt and rt then
-            return rt
+-- 只复用当前脚本状态中已经取得的组件类型。空值仍可重试，角色实例和实际挂载每次重查。
+local get_runtime_type = (function()
+    local types = {}
+    local function runtime_of(td) return td:get_runtime_type() end
+    return function(type_name)
+        local known = types[type_name]
+        if known then return known end
+        local td = safe_sdk_type(type_name)
+        if td then
+            local ok, value = pcall(runtime_of, td)
+            if ok and value then
+                types[type_name] = value
+                return value
+            end
         end
-    end
-    if sdk and sdk.typeof then
-        local ok_typeof, rt = pcall(sdk.typeof, type_name)
-        if ok_typeof and rt then
-            return rt
+        if sdk and sdk.typeof then
+            local ok, value = pcall(sdk.typeof, type_name)
+            if ok and value then
+                types[type_name] = value
+                return value
+            end
         end
+        return nil
     end
-    return nil
-end
+end)()
 
 local function is_valid_managed_object(obj)
     if not obj then
@@ -2632,23 +2639,20 @@ end
 -- =============================================================================
 -- 只对未就绪候选重试；构建完成后在同帧应用，并在写入前重新核对身份。
 
-local function get_component(game_obj, type_name)
-    local rt = get_runtime_type(type_name)
-    if not rt then
+local managed = assert(loadfile("reframework/autorun/WildsMakeoverProject/ManagedAccess.lua", "t", _ENV))()
+local get_component = (function()
+    local function fallback(obj, rt) return obj:getComponent(rt) end
+    return function(game_obj, type_name)
+        local rt = get_runtime_type(type_name)
+        if not rt or not game_obj then return nil end
+        local ok, component = pcall(managed.call, game_obj, "getComponent(System.Type)", rt)
+        if ok and component then return component end
+        if not ok then stats.last_error = tostring(component) end
+        ok, component = pcall(fallback, game_obj, rt)
+        if ok then return component end
         return nil
     end
-    local ok, component = safe_call(game_obj, "getComponent(System.Type)", rt)
-    if ok and component then
-        return component
-    end
-    ok, component = pcall(function()
-        return game_obj:getComponent(rt)
-    end)
-    if ok and component then
-        return component
-    end
-    return nil
-end
+end)()
 
 local function inspect_candidate(game_obj, label, current_state)
     local motion, custom
@@ -4037,7 +4041,6 @@ end
 -- 骨架提交、表情归属与角色专属修正
 -- =============================================================================
 
-local managed = assert(loadfile("reframework/autorun/WildsMakeoverProject/ManagedAccess.lua", "t", _ENV))()
 API.expression_sequence = 0
 function API.expression_scope(entry, root)
     if not entry or not entry.character then return end
@@ -4804,7 +4807,7 @@ local nonhuman_ik = (function()
     -- tostring(obj) 是 Lua 包装身份，跨帧可变；不可把它当作原生指针的回退值。
     local function native_address(object)
         if not object then return nil end
-        local ok, value = pcall(function() return object:get_address() end)
+        local ok, value = pcall(managed.address, object)
         if ok and type(value) == "number" and value > 0 and value % 1 == 0 then return value end
         return nil
     end
