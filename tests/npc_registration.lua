@@ -192,9 +192,16 @@ if not source then
     assert(entries[3])
     local before = f.lookups
     local a, b = entries[1], entries[2]
-    for i=2,360 do f.tick(i/60, true) end
+    local timer = f.backend.npc_lifetimes
+    f.tick(2/60, true)
+    assert(timer.due and timer.due > 0.9)
+    local at = timer.at
+    f.tick(3/60, true)
+    assert(timer.at == at)
+    for i=4,360 do f.tick(i/60, true) end
     assert(entries[1]==a and entries[2]==b and entries[3] and f.wraps==2 and f.lookups==before)
     f.destroy(1)
+    assert(not timer.due)
     f.start(4)
     f.destroy(4)
     f.tick(6.1, true)
@@ -215,14 +222,16 @@ if not source then
     f.open=false
     for i=1,10 do f.tick(7.6+i*.25,true) end
     assert(entries[4])
+    local old_scene = timer.at
     f.scene()
+    assert(timer.due == nil)
     f.tick(11,true)
     f.start(1)
     f.scene_end()
     for i=1,8 do f.tick(11+i/64,true) end
     entries=f.backend.npc_update_entries
     assert(entries[1] and entries[2] and not entries[3] and not entries[4])
-    assert(f.lookups==before*2)
+    assert(timer.at > old_scene and f.lookups==before*2)
     f.start(4)
     f.service.stop_for_uninstall()
     f.tick(12,true)

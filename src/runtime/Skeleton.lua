@@ -5791,6 +5791,7 @@ local nonhuman_forefoot = (function()
     function helper.finish(plan, bone_ok, entry)
         if not plan or not bone_ok then return end
         -- 姿态更新阶段也会提交待处理任务，下次注册循环须立刻处理。
+        if API.npc_lifetimes then API.npc_lifetimes.due = nil end
         entry.registration_idle = nil
         entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
@@ -6892,6 +6893,7 @@ local function register_character(character, source, replace_entry, restore_curr
     if normal_player_rejections[key] then
         return
     end
+    if API.npc_lifetimes then API.npc_lifetimes.due = nil end
     local entry = registered[key]
     if entry and entry.ignored_runtime_type and entry.character ~= character then entry = nil end
     local now = normal_runtime_clock()
@@ -6999,6 +7001,7 @@ if API.outfit_profile then
         if previous and current and previous.FbxPath == current.FbxPath and previous.Enable == current.Enable then
             API.retire_expression_scope(entry)
             clear_entry_readiness(entry, "UBS outfit settings changed", true)
+            if API.npc_lifetimes then API.npc_lifetimes.due = nil end
             entry.applied, entry.last_inspect = false, -9999
             entry.session_unmatched_key, entry.session_unmatched_generation = nil, nil
             return
@@ -7035,7 +7038,7 @@ function API.begin_npc_lifetimes()
         if not k then return end
         pending[k] = nil
         local e = API.npc_update_entries[k]
-        if e then e.lifetime_ended = true end
+        if e then e.lifetime_ended, lifecycle.due = true, nil end
     end
     local function forget(e)
         local key = e.registration_key
@@ -7095,7 +7098,7 @@ function API.begin_npc_lifetimes()
         end
     end
     function lifecycle.transition()
-        pending, bootstrap_at = {}, 0
+        pending, bootstrap_at, lifecycle.due = {}, 0, nil
     end
     function lifecycle.alive(entry)
         local ok, valid = pcall(managed.call, entry.character, "get_Valid")
@@ -7254,6 +7257,21 @@ local function update_registered()
     local variant_batch
     local inspect_interval = tonumber(config.inspect_interval) or 1.0
     local entry_ttl = tonumber(config.registered_entry_ttl) or 3.0
+    -- 没有新实例和待办理事项时，直接等原有的下一次复查。姿态解算仍由
+    -- LateUpdateBehavior 逐帧执行，手动改装、脚部重绑和销毁均会立刻唤醒登记。
+    local life = API.npc_lifetimes
+    if life then
+        local periodic = config.auto_sync_armor_variant ~= false and (tonumber(config.armor_variant_reapply_interval) or 0.7) > 0
+        if not periodic and life.due and life.at <= now and now < life.due
+            and life.interval == inspect_interval and life.dictionary == dictionary_generation
+            and life.enabled == config.enabled and life.apply == config.auto_apply_bone then
+            write_report(false)
+            return
+        end
+        life.at, life.due = now, now + inspect_interval
+        life.interval, life.dictionary = inspect_interval, dictionary_generation
+        life.enabled, life.apply = config.enabled, config.auto_apply_bone
+    end
     for key, entry in pairs(registered) do
         if entry.scene_generation ~= scene_generation then
             record_event("stale_scene_generation", tostring(key))
@@ -7366,6 +7384,16 @@ local function update_registered()
             end
         end
         ::next_registration::
+        if life and life.due and registered[key] == entry then
+            if not entry.registration_idle or not entry.next_lifetime_check then
+                life.due = nil
+            else
+                life.due = math.min(life.due, entry.next_lifetime_check)
+                if entry.wmp_admitted ~= false and not entry.ignored_runtime_type and config.enabled then
+                    life.due = math.min(life.due, entry.last_inspect + inspect_interval)
+                end
+            end
+        end
     end
     apply_registered_armor_variants(now)
     write_report(false)
