@@ -2,6 +2,34 @@
 -- 只复用构造函数。每个关节每次写入都新建自己的向量和四元数。
 local new_vector = Vector3f and Vector3f.new or function(...) return Vector3f.new(...) end
 local new_rotation = Quaternion and Quaternion.new or function(...) return Quaternion.new(...) end
+-- 当前挂接的静止参数只打包一次。使用数值副本，不给计算端保存任何关节引用。
+local function prepare_walk(bind, sides, ankle)
+    local data = {}
+    local function point(p)
+        data[#data+1] = p.x
+        data[#data+1] = p.y
+        data[#data+1] = p.z
+    end
+    local function orientation(q)
+        point(q)
+        data[#data+1] = q.w
+    end
+    for _,side in ipairs(sides) do
+        local rig = side.rig
+        point(side.socket)
+        orientation(side.heel_basis)
+        for _,joint in ipairs(rig.bind) do point(joint.p) orientation(joint.q) end
+        for i=1,3 do point(rig.lateral[i]) end
+        for i=1,3 do point(rig.bind_axes[i]) end
+        point(rig.lower)
+        point(rig.distal)
+        orientation(rig.rest_foot or side.heel_basis)
+        data[#data+1] = rig.heel_height or 0
+        for i=1,3 do data[#data+1] = rig.lengths[i] end
+    end
+    return bind(data,ankle==true)
+end
+
 local function prepare_proxy_writer(sdk_api, options, owner, sides)
     if type(sdk_api.to_ptr) ~= "function" then return end
     local bind = options.joint_write_bind
@@ -53,11 +81,11 @@ local function joint_batches(sdk_api,options,owner,call)
                 return ok and complete == true
             end
         end
-        return add,finish
+        return add,finish,out
     end
 
     local function drive(sides, hip, local_hip)
-        local add,finish = plan()
+        local add,finish,values = plan()
         local poses = {}
         local function world(joint)
             local pair = {p=add(joint,"P"),q=add(joint,"R")}
@@ -73,7 +101,7 @@ local function joint_batches(sdk_api,options,owner,call)
         if not invoke then return end
         local function get(joint) return poses[joint] end
         return function()
-            if invoke() then return get,h,current end
+            if invoke() then return get,h,current,values end
         end
     end
 
@@ -1357,6 +1385,11 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             for i=1,6 do leg[i]={p={},q={}} end
         end
     end
+    local solve_walk
+    if walk_batch and submit_proxies and type(options.linked_walk) == "function" then
+        local ok,method = pcall(prepare_walk,options.linked_walk,sides,use_ankle)
+        if ok and type(method) == "function" then solve_walk = method end
+    end
     local function write_plain_proxies()
         if submit_proxies and submit_proxies(local_poses) then return end
         for i,side in ipairs(sides) do
@@ -1479,13 +1512,22 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             restore_sit()
         end
         -- 恢复坐姿可能写入 Hip，必须先恢复后读取。
-        local sample_world,h,current
-        if walk_batch then sample_world,h,current = walk_batch() end
+        local sample_world,h,current,values
+        if walk_batch then sample_world,h,current,values = walk_batch() end
         if not sample_world then
             sample_world,h = world,world(hip)
             current = walking_hip_parent and local_position(hip)
         end
         local offset = current and still_raised(current) and owned_lift or 0
+        -- 复用同一帧的完整批读。解算器没有副作用，拒绝时用同一份输入走原路径。
+        if values and solve_walk then
+            local lift = solve_walk(values,scale.x,offset,local_poses)
+            if lift then
+                if current then write_lift(current,scale.x,lift) end
+                write_plain_proxies()
+                return "applied"
+            end
+        end
         local world_poses,lift = walking_frame(h,scale.x,offset,sample_world,current)
         if not world_poses then return "unreachable" end
         local correction, inverse_scale = lift-offset, 1/scale.x
