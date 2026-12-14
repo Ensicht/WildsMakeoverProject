@@ -36,4 +36,5 @@ local function object_address(object)
     return object:get_address()
 end
 return {call=managed_read, object_type=object_type, address=object_address,
+    read_byte=managed_method("read_byte"), write_byte=managed_method("write_byte"),
     identity=identity, has_address=address ~= nil}

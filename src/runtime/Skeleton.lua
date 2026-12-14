@@ -4221,7 +4221,7 @@ local nonhuman_family = (function()
             if config.enabled and config.auto_apply_bone ~= false and not scene_transition.active then
                 return scene_generation
             end
-        end)
+        end, managed)
     local select_heel, retain_heel = heel.new(files, resource, false, nil, true)
     local load_prefix = "reframework/autorun/WildsMakeoverProject/"
     helper.adult_sole_reference = assert(loadfile(load_prefix.."NpcAdultSoleReference.lua"))().idle

@@ -1,6 +1,6 @@
 local Module = {}
 
-function Module.new(sdk, thread, metrics, live_generation)
+function Module.new(sdk, thread, metrics, live_generation, managed)
     local scopes = {}
     local definition, failure
     local binding = false
@@ -28,18 +28,30 @@ function Module.new(sdk, thread, metrics, live_generation)
         local storage_for_call = assert(thread.get_hook_storage)
         local address_of = sdk.to_int64
 
+        -- 控制器每次更新都读写同一对字段。复用 REF 的类方法，
+        -- 每次传入本次登记的对象，脚本代理和缺少类方法的环境沿用原调用。
+        local reader, writer = managed and managed.read_byte, managed and managed.write_byte
+        local function read_byte(object, index)
+            if reader and type(object) == "userdata" then return reader(object, index) end
+            return object:read_byte(index)
+        end
+        local function write_byte(object, index, value)
+            if writer and type(object) == "userdata" then return writer(object, index, value) end
+            return object:write_byte(index, value)
+        end
+
         -- Use the native one-call motion override; leave the shared parameter and solved joints alone.
         sdk.hook(method, function(args)
             if metrics.active == 0 then return end
             local scope = scopes[address_of(args[2])]
             if not scope or scope.generation ~= live_generation() then return end
             local object = scope.object
-            if object:read_byte(flag_at) ~= 0 then return end
+            if read_byte(object, flag_at) ~= 0 then return end
             local storage = storage_for_call()
-            storage[item_key], storage[byte_key] = object, object:read_byte(value_at)
+            storage[item_key], storage[byte_key] = object, read_byte(object, value_at)
             inflight = inflight + 1
-            object:write_byte(value_at, chest)
-            object:write_byte(flag_at, 1)
+            write_byte(object, value_at, chest)
+            write_byte(object, flag_at, 1)
             metrics.submitted = metrics.submitted + 1
         end, function(retval)
             if inflight == 0 then return retval end
@@ -48,12 +60,12 @@ function Module.new(sdk, thread, metrics, live_generation)
             if not object then return retval end
             storage[item_key], storage[byte_key] = nil, nil
             inflight = inflight - 1
-            if object:read_byte(flag_at) == 0 then
+            if read_byte(object, flag_at) == 0 then
                 metrics.consumed = metrics.consumed + 1
-            elseif object:read_byte(flag_at) == 1 and object:read_byte(value_at) == chest then
+            elseif read_byte(object, flag_at) == 1 and read_byte(object, value_at) == chest then
                 -- An early return did not consume our input. Clear it before the next call.
-                object:write_byte(flag_at, 0)
-                object:write_byte(value_at, previous)
+                write_byte(object, flag_at, 0)
+                write_byte(object, value_at, previous)
             end
             return retval
         end)
