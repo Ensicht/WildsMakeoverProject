@@ -133,7 +133,28 @@ function Native.new(sdk, read_config, receiver_selector, origin_reader, allow_hu
                 edit_root=edit,receiver=receiver,
                 face=face,part=part,bind_hash=bind_hash,position=point}
         end
-        return {resolve=resolve,resolve_parts=resolve_parts,life=context.life,subscribe_retirement=context.subscribe_retirement,
+        -- 复查只需确认这一代的原接收方是否仍在。换装、首次绑定、后备复制和
+        -- 无法确认的读数均沿用逐项解析，不能把上次的根或关节当作本次输入。
+        local review
+        if type(context.receiver_current)=="function" and type(sdk.to_ptr)=="function" then
+            local inspect, pointer = context.receiver_current, sdk.to_ptr
+            review = function(life, receiver, source, mesh)
+                if life~=context.life or receiver~=expected_receiver or sdk.to_ptr~=pointer then return end
+                local resolve_now=context.resolve
+                local current,id=resolve_now(false)
+                if not current or type(current)~="userdata" or resolve_now~=context.checked_resolver
+                    or id~=expected_root then return end
+                local ok
+                if source and mesh then
+                    ok=inspect(pointer(current),hash,receiver,source,mesh)
+                elseif source==nil and mesh==nil then
+                    ok=inspect(pointer(current),hash,receiver)
+                end
+                if ok==true then return current,id end
+            end
+        end
+        return {resolve=resolve,resolve_parts=resolve_parts,review=review,receiver_id=expected_receiver,bind_hash=hash,
+            life=context.life,subscribe_retirement=context.subscribe_retirement,
             allow_fallback=allow_fallback}
     end
     -- The original BoneSystem route owns HunterCharacter receivers. A stock

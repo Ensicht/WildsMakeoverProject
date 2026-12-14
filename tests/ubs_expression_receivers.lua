@@ -105,11 +105,27 @@ do
     assert(not current.resolve_parts(false))
 end
 
+local reviewed = 0
 local function adapter(directory, legacy)
     local impl = assert(loadfile(directory.."NpcExpressionNative.lua"))()
     package.loaded[prefix.."NpcExpressionNative"] = {new=function(...)
         local native = impl.new(...)
-        if legacy then
+        if legacy=="checked" then
+            local create = native.create_scope
+            native.create_scope = function(...)
+                local s = create(...)
+                if not s then return end
+                function s.review(life, receiver, source, mesh)
+                    local f, p, _, _, driver, epoch, root = s.resolve_parts(false)
+                    if not f or life ~= epoch or driver.id ~= receiver then return end
+                    local current_source, current_mesh = native.face_identity_parts(f,p)
+                    if source ~= current_source or mesh ~= current_mesh then return end
+                    reviewed = reviewed+1
+                    return root
+                end
+                return s
+            end
+        elseif legacy then
             -- An older or partially updated adapter must get its own snapshot back.
             local create, identity = native.create_scope, native.face_identity
             if legacy~="scope" then native.face_identity_parts = nil end
@@ -324,6 +340,7 @@ do
 end
 local reference, events = replay(legacy)
 assert(replay(candidate)==reference)
+assert(replay(adapter(path,"checked"))==reference and reviewed>0)
 assert(replay(adapter(path,"scope"))==reference)
 assert(replay(adapter(path,"identity"))==reference)
 local old, new = bytes(legacy), bytes(candidate)

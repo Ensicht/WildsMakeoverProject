@@ -4075,6 +4075,7 @@ function API.expression_scope(entry, root)
         end
     end
     return { life = life, event = event_key ~= nil, resolve = resolve,
+        receiver_current = API.native("wmp_npc_receiver_current"),
         checked_resolver = resolve, subscribe_retirement = function(callback)
         local current = current_entry()
         if type(callback) ~= 'function' or scene_transition.active or generation ~= scene_generation

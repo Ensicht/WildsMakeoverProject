@@ -351,14 +351,23 @@ function Module.new(private, options)
         local check_priority = check_fallback_priority(record)
         if allowed and (recital or sample_distance or quest or check_priority) then
             local read_position = sample_distance and not expression_policy
-            local value = current(token, record, read_position)
-            if not value then retire(token); return end
-            if check_priority and expression_policy:is_priority_npc(value.subject) then
+            local value, subject, root
+            if expression_policy and options.review then
+                subject, root = options.review(token, record.life, record.receiver)
+            end
+            if subject then
+                stats.resolves = stats.resolves + 1
+            else
+                value = current(token, record, read_position)
+                if not value then retire(token); return end
+                subject, root = value.subject, value.npc_root
+            end
+            if check_priority and expression_policy:is_priority_npc(subject) then
                 allowed = false
-            elseif recital and value.npc_root then
-                allowed = value.npc_root == recital
+            elseif recital and root then
+                allowed = root == recital
             elseif expression_policy then
-                allowed = expression_policy:allow_expression(value.subject) ~= false
+                allowed = expression_policy:allow_expression(subject) ~= false
             elseif options.allow_expression and sample_distance then
                 allowed = options.allow_expression(value.subject or value) ~= false
             elseif sample_distance then

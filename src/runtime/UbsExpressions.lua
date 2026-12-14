@@ -174,6 +174,18 @@ function Module.new(env, provider, on_scan)
 
         local actor = hunter.npc_actor(id or address(root))
         if not actor then return clear_native(record) end
+        local scope, previous = record.scope, record.recipe
+        if record.bound and previous and previous.actor == actor and scope and scope.review
+            and scope.bind_hash == previous.hash
+            and scope.review(record.context.life, scope.receiver_id, previous.source, previous.mesh) then
+            -- 即使外观没换，SKS 也可能刚取得同一部件的写入权。
+            if query and query(previous.source, previous.mesh) == true then
+                clear_native(record)
+                return false
+            end
+            if hunter.owns_npc(record.bound, record.context.life) then return false end
+            record.bound, record.attempted = nil, nil
+        end
         local face, part, hash, snapshot = current(record, root, now)
         if not face then return clear_native(record) end
         local source, mesh = identity(face, part, snapshot)

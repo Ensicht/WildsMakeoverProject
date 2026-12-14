@@ -155,3 +155,35 @@ assert(update(heels,ankles,r1,{x=0,y=0,z=0,w=1})==nil and status()==0)
 status(2,false,false,false,false,false,true)
 assert(not pcall(update,heels,ankles,r1,r2) and status()==2)
 print("PASS",5000,"heel pairs match both float rotations, including live reference changes and partial failure")
+
+-- Only a matching live receiver may use the fast policy inspection.
+do
+    local hash=3471977595
+    status(0)
+    local q=wmp_npc_receiver_current
+    local root,driver,source,mesh,secondary=face_check(0)
+    assert(q(root,hash,driver) and q(root,hash,driver,source,mesh))
+    assert(not q(root,hash,driver+1) and not q(root,hash+1,driver))
+    assert(not q(root,hash,driver,source+1,mesh) and not q(root,hash,driver,source,mesh+1))
+    assert(not q(root,hash,driver,source) and not q(root,hash,0))
+    for i=1,8 do
+        face_check(i)
+        assert(not q(root,hash,driver,source,mesh))
+        if i==5 then assert(q(root,hash,secondary,source,mesh)) end
+        if i==6 then assert(q(root,hash,driver)) end
+    end
+    for i=1,7 do
+        face_check(0,i)
+        assert(not q(root,hash,driver,source,mesh))
+    end
+    face_check(0)
+    status(0,true,true);assert(not q(root,hash,driver))
+    status(0,true)
+    for i=1,3000 do
+        assert(q(root,hash,driver))
+        assert(q(root,hash,driver,source,mesh))
+    end
+    face_check(0)
+    status(0)
+    print("PASS live face, unchanged slots, owner switch, missing component, failure, balanced references")
+end

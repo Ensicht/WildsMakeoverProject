@@ -30,6 +30,9 @@ function Expressions.new(options)
     end, function(token)
         local scope = self.scopes[token]
         return scope and scope.subscribed == true
+    end, function(token, life, receiver)
+        local scope = self.scopes[token]
+        if scope and scope.review then return scope.review(life, receiver) end
     end)
     local ok, capability = pcall(self.native.snapshot, self.native)
     self.fallback_supported = ok and type(capability) == 'table' and capability.available ~= false
