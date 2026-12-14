@@ -208,6 +208,7 @@ function Main:install(entry_us)
         if timing then timing:advance("hunter_modules_and_metadata") end
         local hunter_env = m.Hunters.build_environment(env, self.store, self.pool)
         hunter_env.write_report = write_report
+        hunter_env.wmp_version = Main.VERSION
         if timing then hunter_env.startup_timing = timing end
         if startup_paths then hunter_env.startup_avm_paths = startup_paths.avm end
         hunter_env.handles_lbs = self.skeleton.handles_lbs == true

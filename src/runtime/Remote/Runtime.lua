@@ -1,6 +1,5 @@
 local Runtime = {}
 Runtime.__index = Runtime
-Runtime.VERSION = "1.3.2"
 local REPORT = "WildsMakeoverProject/HuntersReport.json"
 local CATALOG_WARMUP_WINDOW = 5
 local CATALOG_WARMUP_RETRY = 0.25
@@ -21,6 +20,7 @@ end
 
 function Runtime.new(env, modules, native_override)
     local self = setmetatable({ env = env, modules = modules, now = env.now or os.clock,
+        VERSION = env.wmp_version,
         ready = false, event_loading = false, wait_fade = false, catalog_dirty = true,
         natural_events_only = true,
         errors = {},
