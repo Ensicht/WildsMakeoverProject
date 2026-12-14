@@ -56,9 +56,9 @@ python -B tools/build_release.py --out dist --native native-build --compatibilit
 python -B tools/build_release.py --out dist --native native-build --compatibility rebuilt-patches --check
 ```
 
-WMP 的合并交付目录和独立兼容补丁集中在 `NPCStaticReplacement_Work/build`。同目录的 AVM test23 用于合并参考。
+AVM 独立分发。WMP 安装包只带上述兼容模块，普通重建无需额外安装 AVM。
 
-后续版本更新 source_manifest.json、Main.lua、Remote/Runtime.lua 和 modinfo.ini 的版本，并刷新清单中被改文件的 SHA-256。构建会校对两处版本，原版安装包可继续按相应源码重建。
+更新版本时，同步修改 `source_manifest.json`、`src/runtime/Main.lua` 和 `assets/runtime/modinfo.ini` 中的版本，并刷新清单中已改文件的 SHA-256。联机猎人模块从 `Main.VERSION` 取得版本，菜单、启动报告和猎人报告共用这一处值。
 
 ## SKS 兼容补丁复编
 
