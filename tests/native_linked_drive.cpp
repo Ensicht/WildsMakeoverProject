@@ -22,13 +22,13 @@ struct Row { int type{}; unsigned refs=2; Data world{}, rotation{0,0,0,1}, local
 constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.Void","via.Transform",
     "via.GameObject","via.motion.Motion","System.Boolean","System.UInt32",
     "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh",
-    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig"};
+    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig","app.NpcCharacter"};
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
-    "getComponent","getPartsObject","get_Position"};
-constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1};
-REFrameworkTypeDefinitionHandle__ types[17]{};
-REFrameworkMethodHandle__ methods[15]{};
+    "getComponent","getPartsObject","get_Position","get_Valid","get_GameObject"};
+constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5};
+REFrameworkTypeDefinitionHandle__ types[18]{};
+REFrameworkMethodHandle__ methods[17]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
 REFrameworkTDBTypeDefinition td{};
@@ -42,10 +42,12 @@ unsigned db{},epoch=3;
 int reject=-1,writes{},nReads{};
 bool constructed=true,valid=true,rotate_owner=false,heels=false,lifting=false;
 // Dedicated receiver graph, disjoint from the joint fixtures.
-Row faceGraph[6]{},rigGraph[6]{};
+Row faceGraph[6]{},rigGraph[6]{},actor{};
+int actorState{};
 int rigChanged{},rigMissing{};
 int drop{}, attempt{}, failAt{}, leases{};
 Row* row(void* p) {
+    if (p==&actor) return &actor;
     for (auto& x:rigGraph) if (p==&x) return &x;
     for (auto& x:faceGraph) if (p==&x) return &x;
     for (auto& x:items) if (p==&x) return &x;
@@ -53,7 +55,7 @@ Row* row(void* p) {
 }
 int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned len) {
     auto r=row(receiver);
-    if (!r || !ret || len!=129 || r->type!=owners[m->unused]) std::abort();
+    if (!r || !ret || len!=129 || (r->type!=owners[m->unused] && !(r==&actor && owners[m->unused]==10))) std::abort();
     const auto k=m->unused;
     if (failAt && ++attempt==failAt) return REFRAMEWORK_ERROR_EXCEPTION;
     if (k==12 || k==13) {
@@ -100,7 +102,8 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
         case 2:copy(r->rotation);break;
         case 3:copy(r->local);break;
         case 4:copy(r->local_rot);break;
-        case 7:copy(valid);break;
+        case 7:case 15:copy(valid);break;
+        case 16:copy(actorState==1 ? faceGraph+1 : actorState==2 ? nullptr : &items[1]);break;
         case 8:copy(&items[rotate_owner?3:0]);break;
         case 9:copy(constructed);break;
         case 10:copy(epoch);break;
@@ -110,8 +113,9 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     return 0;
 }
 void prepare() {
-    for (int i=0;i<17;++i) types[i].unused=i;
-    for (int i=0;i<15;++i) methods[i].unused=i;
+    for (int i=0;i<18;++i) types[i].unused=i;
+    for (int i=0;i<17;++i) methods[i].unused=i;
+    actor.type=17;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
     for (int i=0;i<6;++i) rigGraph[i].type=14+i%3;
     faceGraph[0].type=9;
@@ -123,14 +127,14 @@ void prepare() {
     functions.get_tdb=[]()->Db{return dbs+db;};
     functions.typeof_=[](const char*)->Object{return nullptr;};
     database.find_type=[](Db,const char* n)->Type{
-        for (int i=0;i<17;++i) if (!std::strcmp(n,classes[i])) return types+i;
+        for (int i=0;i<18;++i) if (!std::strcmp(n,classes[i])) return types+i;
         return nullptr;
     };
-    database.get_type=[](Db,unsigned i)->Type{return i<17?types+i:nullptr;};
+    database.get_type=[](Db,unsigned i)->Type{return i<18?types+i:nullptr;};
     database.find_type_by_fqn=database.get_type;
     td.get_index=[](Type t)->unsigned{return static_cast<unsigned>(t->unused);};
     td.get_fqn=td.get_index;
-    td.is_derived_from=[](Type t,Type u){return t==u;};
+    td.is_derived_from=[](Type t,Type u){return t==u || (t==types+17 && u==types+10);};
     td.get_full_name=[](Type t,char* dest,unsigned cap,unsigned* out) {
         const auto n=classes[t->unused];
         *out=static_cast<unsigned>(std::strlen(n));
@@ -141,8 +145,8 @@ void prepare() {
     td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8;};
     td.get_valuetype_size=[](Type t)->unsigned{return t==types+1?12u:16u;};
     td.find_method=[](Type t,const char* name)->Method{
-        for (int i=0;i<15;++i) {
-            if (t!=types+owners[i]) continue;
+        for (int i=0;i<17;++i) {
+            if (t!=types+owners[i] && !(t==types+17 && owners[i]==10)) continue;
             const char* full=i==5?"set_LocalPosition(via.vec3)":i==6?"set_LocalRotation(via.Quaternion)":
                 i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":names[i];
             if (!std::strcmp(full,name)) return methods+i;
@@ -180,6 +184,18 @@ int sample(lua_State* l) {
     for (int i=0;i<3;++i) lua_pushnumber(l,r.local[i]);
     for (const auto x:r.local_rot) lua_pushnumber(l,x);
     return 8;
+}
+int actor_check(lua_State* l) {
+    if (leases!=0) return luaL_error(l,"unreleased owner");
+    actorState=static_cast<int>(luaL_optinteger(l,1,0));
+    failAt=static_cast<int>(luaL_optinteger(l,2,0));
+    attempt=0;
+    items[1].refs=actorState==3?0u:2u;
+    actor.refs=actorState==4?0u:2u;
+    lua_pushlightuserdata(l,&actor);
+    lua_pushlightuserdata(l,&items[1]);
+    lua_pushinteger(l,reinterpret_cast<lua_Integer>(&items[1]));
+    return 3;
 }
 int rig_check(lua_State* l) {
     if (leases!=0 || items[2].refs!=2) return luaL_error(l,"unreleased motion");
@@ -235,9 +251,10 @@ int main(int argc,char** args) {
     if (!symbol<REFPluginInitializeFn>(lib,"reframework_plugin_initialize")(&start)) return 4;
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
+    lua_register(l,"actor_check",actor_check);
     lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

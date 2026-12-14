@@ -4060,12 +4060,25 @@ function API.expression_scope(entry, root)
     local life = API.expression_sequence
     entry.expression_life = life
     entry.expression_retirement = { sequence = 0, callbacks = {} }
+    -- 已经登记的根只作弱引用。仍在每一次调用中检查角色和当前根，
+    -- 旧包装释放或控制器变化时，按原顺序解析。播片演员继续核对控制器与输入。
+    local inspect = not event_key and API.native("wmp_actor_root_current")
+    local pointer = inspect and sdk.to_ptr
+    local weak_root
+    if type(pointer) == "function" and type(root) == "userdata" and managed.has_address then
+        weak_root = setmetatable({root}, {__mode="v"})
+    end
     local function resolve(validating)
         local current = current_entry()
         if scene_transition.active or generation ~= scene_generation or not current
-            or current.expression_life ~= life or not current.character
-            or not is_valid_managed_object(current.character) then return end
+            or current.expression_life ~= life or not current.character then return end
         if not validating and not current.applied then return end
+        local known = weak_root and weak_root[1]
+        if known and sdk.to_ptr == pointer and type(current.character) == "userdata"
+            and inspect(pointer(current.character), pointer(known), expected_root) then
+            return known, expected_root
+        end
+        if not is_valid_managed_object(current.character) then return end
         if managed.call(current.character, "get_Valid") ~= true then return end
         if event_key then
             if not config.enabled or config.auto_apply_bone == false then return end
@@ -4078,7 +4091,10 @@ function API.expression_scope(entry, root)
         local actual_root = current_root and managed.address(current_root)
         if actual_root == expected_root then
             -- 只在这次调用内传回刚核对过的根地址。脚本代理仍逐次取值。
-            if managed.has_address and type(current_root) == "userdata" then return current_root, actual_root end
+            if managed.has_address and type(current_root) == "userdata" then
+                if weak_root then weak_root[1] = current_root end
+                return current_root, actual_root
+            end
             return current_root
         end
     end

@@ -37,6 +37,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 #include "PoseOwner.hpp"
 #include "FaceReview.hpp"
 #include "RigReview.hpp"
+#include "ActorRoot.hpp"
 #include "ExpressionPoint.hpp"
 
 #include "JointWrite.hpp"

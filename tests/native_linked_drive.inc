@@ -352,3 +352,32 @@ do
     rig_check()
     print("PASS 2000 current rig checks, epoch, replacements, empty slots, failed reads and balanced leases")
 end
+
+-- 弱引用只提供本次核对所需的包装。场景、角色根和生成代次不能靠缓存推断。
+do
+    local test=wmp_actor_root_current
+    local actor,r,expected=actor_check()
+    for n=1,2100 do
+        status(0,n%2==0)
+        assert(test(actor,r,expected))
+        assert(not test(actor,r,expected+1))
+    end
+    for n=1,2 do
+        actor_check(0,n)
+        assert(not test(actor,r,expected))
+    end
+    for n=1,4 do
+        actor_check(n,0)
+        assert(not test(actor,r,expected))
+    end
+    actor_check()
+    status(0,false,true)
+    assert(not test(actor,r,expected))
+    status(0)
+    assert(not test(r,actor,expected))
+    assert(not test(actor,r,nil))
+    assert(not test(owner,r,expected))
+    assert(test(actor,r,expected))
+    actor_check()
+    print("PASS 2100 actor root reviews, zero refs, rebind, failed getter, TDB change and ownership")
+end
