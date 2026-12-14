@@ -2643,6 +2643,14 @@ end
 -- 只对未就绪候选重试；构建完成后在同帧应用，并在写入前重新核对身份。
 
 local managed = assert(loadfile("reframework/autorun/WildsMakeoverProject/ManagedAccess.lua", "t", _ENV))()
+-- 只在已确定是托管实例的读取点复用 REF 类方法。值类型、尾部空参数等仍走 safe_call。
+function managed.read(object, method, ...)
+    if not object then return nil end
+    local ok, value = pcall(managed.call, object, method, ...)
+    if ok then return value end
+    stats.last_error = tostring(value)
+    return nil
+end
 local get_component = (function()
     local function fallback(obj, rt) return obj:getComponent(rt) end
     return function(game_obj, type_name)
@@ -5082,7 +5090,7 @@ local nonhuman_ik = (function()
             or now - entry.last_seen > (tonumber(config.readiness_recent_seen_window) or 0.5) then
             return false
         end
-        local root = read(entry.character, "get_GameObject")
+        local root = managed.read(entry.character, "get_GameObject")
         local id = is_valid_managed_object(root) and native_address(root)
         if not id then return false end
         if id ~= expected_root then return true end
@@ -5164,7 +5172,7 @@ local nonhuman_ik = (function()
             if measured and plan.measured_lift == nil then return "sole_geometry_unavailable" end
             -- 直接把鞋形投影交给本人的落脚控制器，左右前移与整体抬升一起提交和撤销。
             local shifts = nonhuman_family.adult_forward_offsets(plan.desired)
-            local ok, status, lift, timing, placement = pcall(apply_adult_support, root, root_transform, component, read,
+            local ok, status, lift, timing, placement = pcall(apply_adult_support, root, root_transform, component, managed.read,
                 measured and plan.measured_lift or nil, shifts, entry.adult_support)
             if not ok then return "call_failed" end
             if placement and placement ~= entry.adult_support then
@@ -5626,15 +5634,7 @@ local nonhuman_forefoot = (function()
         R = {x=-.11299999803304672, y=-.11999999731779099, z=0},
     }
 
-    -- 这一条路径只读当前的动作组件、根、变换和关节。与通用 safe_call 分开，
-    -- 后者还要支持非托管对象、值类型和带尾部空参数的调用。
-    local function read_linked(object, method, ...)
-        if not object then return nil end
-        local ok, value = pcall(managed.call, object, method, ...)
-        if ok then return value end
-        stats.last_error = tostring(value)
-        return nil
-    end
+    local read_linked = managed.read
 
     -- 只认当前状态中同一项 sol2 公开类型登记。脚本代理或缺少类型资料时沿用原调用。
     local function exact_value(class)

@@ -5,9 +5,12 @@ local human_leg_profiles = {
     [1] = { "female", "art/model/character/ch04/2/01/90/ch04_201_9000.fbxskel" },
 }
 
-local function path_of(rig, read, getter)
-    local path = read(read(rig, getter), "get_ResourcePath")
+local function normalized(path)
     if type(path) == "string" then return path:gsub("\\", "/"):lower():gsub("^@", ""):gsub("%.%d+$", "") end
+end
+
+local function path_of(rig, read, getter)
+    return normalized(read(read(rig, getter), "get_ResourcePath"))
 end
 
 local function existing_profile(rig, sex, read)
@@ -95,10 +98,16 @@ local measured_support = "wmpskeleton/constraints/wmpadultsupport"
 local before_late, after_late, last = 0, 1, 2 -- via.motion.ConstraintsUpdate
 local support_readback_failed = 20 -- WMPAdultSupport native ABI
 
-local function support_layer(constraints, read, index, asset, measured)
+local function support_layer(constraints, read, index, asset, measured, verified)
     local layer = read(constraints, "getLayer(System.Int32)", index)
-    if path_of(layer, read, "get_JointConstraintsAsset") == (measured and measured_support or fixed_support) .. asset
-        and read(layer, "get_EnabledOverrideUpdateTiming") == true
+    local path = read(read(layer, "get_JointConstraintsAsset"), "get_ResourcePath")
+    -- 每次仍读两层实际资源及控制状态。仅在原路径逐字相同时沿用上次的路径解析。
+    if type(path) ~= "string" then return end
+    if not verified or verified[index] ~= path then
+        if normalized(path) ~= (measured and measured_support or fixed_support) .. asset then return end
+        if verified then verified[index] = path end
+    end
+    if read(layer, "get_EnabledOverrideUpdateTiming") == true
         and read(layer, "get_Pause") == false and read(layer, "get_BlendRate") == 1 then
         return layer
     end
@@ -109,11 +118,11 @@ local function placement_metres(value)
     return value / 1000
 end
 
-local function owned_placement(constraints, first, mm, read)
-    local reset = support_layer(constraints, read, first, "reset.jcns")
+local function owned_placement(constraints, first, mm, read, verified)
+    local reset = support_layer(constraints, read, first, "reset.jcns", false, verified)
     if not reset or read(reset, "get_OverrideUpdateTiming") ~= before_late then return end
     local suffix = type(mm) == "table" and mm.suffix or ("place%02d.jcns"):format(mm)
-    return support_layer(constraints, read, first + 1, suffix, type(mm) == "table")
+    return support_layer(constraints, read, first + 1, suffix, type(mm) == "table", verified)
 end
 
 local function matches_offset(value, y)
@@ -199,10 +208,11 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
     local set_timing = "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)"
     local current_targets, apply_targets, restore_targets, toggle, resize = controls_for(env, ik, read, lift, height, shifts)
 
+    local verified = {}
     local function owned_layer(current_root)
         if env.address(current_root) ~= root_id
             or env.address(env.component(current_root, "via.motion.JointConstraints")) ~= constraints_id then return end
-        local current = owned_placement(constraints, first, mm, read)
+        local current = owned_placement(constraints, first, mm, read, verified)
         if env.address(current) == layer_id then return current end
     end
 

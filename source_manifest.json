@@ -11,11 +11,11 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "6e7bbaf4a97c30ba7b5b17f01db983cca060e653175e8e9fd104a14b31d40ca5",
+      "sha256": "3ce8b5369c3f5835656bbf492d5ecbacb172779f852b7d0eff817fa20337420a",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
-      "sha256": "32fa048d3f932a73b4b43a36eb42e4ea85eb449aa4b8b31bb7a467b27909b172",
+      "sha256": "42275130ef4d46e24f4932fe959765480437d318880f7533ea98def200108b2c",
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "a44e781d32024c5ce1d12feb0bb96be54327443180f95d8653452b80e741e6e9",
+      "sha256": "3972ecd3a89a985dc76c2c0a95a536b24ee20e902613de9c7121406e72790591",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "4852eabdfdd2e2278e4e1d2e96370a655b2ae13b9ec230adadbc3b2f7c11a415",
+      "sha256": "a540ddac46a0f103d791daeb34b53e0b55b4d9455c4ee69dfb44958309d92707",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -667,7 +667,7 @@
       "source": "src/runtime/NpcVisibilityRuntime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcWyverianLegs.lua": {
-      "sha256": "2c89322b29bea4061e3635d5cbcb73b629b10b9d08ca5fb8a0a7f16a22b75a80",
+      "sha256": "7a83c93aa058daf86976f3f2dfbc36beab9accb5ccd55c30eb3529c971abff6a",
       "source": "src/runtime/NpcWyverianLegs.lua"
     },
     "reframework/autorun/WildsMakeoverProject/OptionalSkeleton.lua": {
@@ -795,7 +795,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "0a522d472adb89e6870ab33a22e15f87f8d76a0d5c5ad7ab7532193532d800dc",
+      "sha256": "3c798fecc1757f95ab4c028ff81ff071c634c7705c021ef922db4da2a29618bb",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.4-test28"
+  "version": "1.3.4-test29"
 }
