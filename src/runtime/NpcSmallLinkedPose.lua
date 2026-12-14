@@ -301,8 +301,10 @@ local function prepare_rotation_writer(sdk_api,options,owner,rows)
         end
         -- 仅登记已经确认成功的行，失败行和后续行保留旧归属。不可把本帧临时表当作历史值。
         for i=1,count do
-            local row=rows[i]
-            row.written=keep_rotation(row.last_rotation,rotations[i])
+            local row, q = rows[i], rotations[i]
+            local out = row.last_rotation
+            out.x,out.y,out.z,out.w = q.x,q.y,q.z,q.w
+            row.written = out
         end
         if not complete then error("Invoke threw an exception",0) end
         return true
@@ -905,8 +907,9 @@ function M.ground_pose(sides, sample, track, actor, hip_q, scale, standing)
     return ground_pose(sides,sample,track,actor,hip_q,scale,standing,ground_heading(actor))
 end
 
+local rotation_dot_limit = .9999995
 local function rotation_close(a,b)
-    return a and b and abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w) > .9999995
+    return a and b and abs(a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w) > rotation_dot_limit
 end
 
 -- 从原生腕点向本套装的膝盖偏移。保留正反两次旋转的舍入顺序。
@@ -1111,6 +1114,7 @@ local function sit_body(transform, call, names)
         end
     end
     rows.world, rows.targets = {}, {}
+    rows.hip = named.Hip
     local arms = seated_arms(named)
     -- 在绑定上按实际祖先关系标出两手可能用到的世界旋转。遗漏关节不能改变其他槽号。
     local mask = named.Hip and 1 << (named.Hip.slot-1) or 0
@@ -1133,19 +1137,23 @@ local function body_targets(rows, sample, track, heading, call, weight, local_ro
     if sampled and weight==0 and sample.kind=="loop" and rows.sample_loop then
         local directions, values = rows.sample_loop(sample,heading)
         if directions then
-            -- 手臂求解稍后会替换其中六项。写入列表独立于批算暂存和原版输出，
-            -- 避免回退或下一帧求解时覆盖已经复用的临时向量。
+            -- 每行保留上次实际写出的旋转。检测到外部写入了新姿态，退出地坐时才恢复到新姿态。
             for i=1,#rows do
                 local row = rows[i]
-                local current = row.sampled
-                if not rotation_close(current,row.written) then
-                    row.original = keep_rotation(row.saved_original,current)
+                local current, prior = row.sampled, row.written
+                local x,y,z,w = current.x,current.y,current.z,current.w
+                local dot = prior and (x*prior.x + y*prior.y + z*prior.z + w*prior.w)
+                if not (dot and (dot > rotation_dot_limit or dot < -rotation_dot_limit)) then
+                    local original = row.saved_original
+                    original.x,original.y,original.z,original.w = x,y,z,w
+                    row.original = original
                 end
                 targets[i] = values[i]
-                if row.name=="Hip" then
-                    hip = directions[i]
-                    if not row.ancestor and row.parent==hip_parent then sampled_parent=row.sampled_parent end
-                end
+            end
+            local pelvis = rows.hip
+            if pelvis then
+                hip = directions[pelvis.slot]
+                if not pelvis.ancestor and pelvis.parent==hip_parent then sampled_parent=pelvis.sampled_parent end
             end
             return targets,hip,directions,sampled_parent
         end
@@ -1527,6 +1535,21 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             end
         end
     end
+    -- 方向只由当前角色的根旋转决定，缓存独立于每帧循环复用的临时向量。
+    local last_root, last_heading, last_side
+    local function seated_heading(actor)
+        if expose then return ground_heading(actor) end
+        local q = actor.q
+        if last_root and last_root.x==q.x and last_root.y==q.y and last_root.z==q.z and last_root.w==q.w then
+            return last_heading, last_side
+        end
+        local direction, side = ground_heading(actor)
+        if not direction then return end
+        last_heading = keep_rotation(last_heading or {},direction)
+        last_side = keep_point(last_side or {},side)
+        last_root = keep_rotation(last_root or {},q)
+        return last_heading, last_side
+    end
     local function play_sit(sample, scale)
         -- 同一次求解只读一次髋部和腿部。批读不完整时丢弃整组结果。
         local sample_world,h,current,values
@@ -1547,7 +1570,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
         end
         h = h or world(hip)
-        local heading,side_axis = ground_heading(actor)
+        local heading,side_axis = seated_heading(actor)
         if not heading then return "pending" end
         if not body then
             body,arms = sit_body(root_transform,call,sample.bones)

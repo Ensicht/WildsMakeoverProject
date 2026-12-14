@@ -420,6 +420,23 @@ for _,mode in ipairs({"ankle","toe"}) do
 end
 print("PASS changing hip and parent rotations, both foot modes, failed batch recovery")
 
+-- 两个绑定各自保存根朝向。重复、原位旋转、反向和还原都须与逐帧重算逐项相同。
+for _,mode in ipairs({"ankle","toe"}) do
+    local test = actor(mode,.29,false,{writer={},rotation={count=41}},full_body)
+    local control = actor(mode,.29,true,nil,full_body)
+    local input, ref = quat(1,0,0,0), quat(1,0,0,0)
+    test.tr.Rotation, control.tr.Rotation = input, ref
+    for n=1,60 do
+        local a = ({0,.25,.6,math.pi/2,-.45,0})[(n-1)//10+1]
+        if n==29 then a=a+1e-8 end
+        for _,q in ipairs({input,ref}) do q.w,q.y=math.cos(a),math.sin(a) end
+        local phase = n==1 and "enter" or n==60 and "exit" or "loop"
+        assert(test.step(phase,n*.015)==control.step(phase,n*.015),n)
+    end
+    assert(test.step("reset")==control.step("reset"))
+end
+print("PASS stationary, in-place turn, subpixel rotation and return")
+
 -- 同帧双腕与逐项读取比较所有有序写入，包括转场和归还。只让腕链失败，其余批读保持可用。
 do
     local batch = {writer={},rotation={count=41}}
