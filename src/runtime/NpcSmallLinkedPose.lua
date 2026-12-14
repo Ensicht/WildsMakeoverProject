@@ -1285,6 +1285,14 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local hip_parent = (use_ankle or ground_sample) and call(hip,"get_Parent")
     local walking_hip_parent = use_ankle and hip_parent
     if not hip_parent then ground_sample = nil end
+    local origin, origin_transform
+    if ground_sample and ownership and options.frame_owner and type(options.seated_origin) == "function"
+        and type(sdk_api.to_ptr) == "function" then
+        local ok, ptr = pcall(sdk_api.to_ptr, root_transform)
+        if ok and type(ptr) == "userdata" then
+            origin, origin_transform = options.seated_origin, ptr
+        end
+    end
     local owned_lift, owned_input, owned_output, raise_hip
     local saved_input = {}
     local last_lift, last_sit = {}, {original={}, output={}}
@@ -1519,7 +1527,14 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         if not current then return "pending" end
         local original = still_raised(current) and owned_input or current
         if sit_hip and length(sub(current,sit_hip.output))<1e-5 then original=sit_hip.original end
-        local actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
+        local actor
+        if origin then
+            local x,y,z,qx,qy,qz,qw = origin(origin_transform)
+            if qw then actor = transform(vec(x,y,z),vec(qx,qy,qz,qw)) end
+        end
+        if not actor then
+            actor = transform(assert(call(root_transform,"get_Position")),assert(call(root_transform,"get_Rotation")))
+        end
         h = h or world(hip)
         local heading,side_axis = ground_heading(actor)
         if not heading then return "pending" end

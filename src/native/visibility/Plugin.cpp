@@ -40,6 +40,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 #include "AnimationFrame.hpp"
 #include "ActorRoot.hpp"
 #include "ExpressionPoint.hpp"
+#include "SeatedOrigin.hpp"
 
 #include "JointWrite.hpp"
 #include "JointRotation.hpp"

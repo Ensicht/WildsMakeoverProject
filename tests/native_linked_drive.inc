@@ -416,3 +416,27 @@ do
     motion_case(0,1,0)
     print("PASS 2400 ground clocks, different layers, released layers, missing motion, getter failures and balanced leases")
 end
+
+do
+    local read=assert(wmp_seated_origin)
+    local function empty(...) assert(select("#",read(...))==0) end
+    local function f(x)return (string.unpack("f",string.pack("f",x)))end
+    for i=1,2000 do
+        local id=i%2==1 and 0 or 3
+        local t=i/31
+        local tr=joint(id,t,0.25,-t,0,math.sin(t),0,math.cos(t),0,0,0)
+        status(0,i%7==0)
+        local x,y,z,a,b,c,d=read(tr)
+        assert(x==f(t) and y==.25 and z==f(-t))
+        assert(a==0 and b==f(math.sin(t)) and c==0 and d==f(math.cos(t)))
+        assert(status()==0)
+    end
+    for i=1,2 do motion_case(0,0,0,i);empty(owner) end
+    motion_case(0,0,0,0)
+    empty(root);empty(motion);empty();empty(owner,owner)
+    joint(0,math.huge,2,3,0,0,0,1,0,0,0);empty(owner)
+    joint(0,1,2,3,0,0,0,0/0,0,0,0);empty(owner)
+    joint(0,1,2,3,0,0,0,1,0,0,0)
+    assert(select("#",read(owner))==7)
+    print("PASS 2000 seated root pairs, owner and type changes, both getter failures, no writes")
+end

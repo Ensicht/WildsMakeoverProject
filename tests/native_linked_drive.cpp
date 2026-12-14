@@ -26,10 +26,10 @@ constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
     "getComponent","getPartsObject","get_Position","get_Valid","get_GameObject",
-    "getLayer","get_MotionBankID","get_MotionID","get_Frame"};
-constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10,6,18,18,18}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5,18,8,8,19};
+    "getLayer","get_MotionBankID","get_MotionID","get_Frame","get_Rotation"};
+constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10,6,18,18,18,4}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5,18,8,8,19,2};
 REFrameworkTypeDefinitionHandle__ types[20]{};
-REFrameworkMethodHandle__ methods[21]{};
+REFrameworkMethodHandle__ methods[22]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
 REFrameworkTDBTypeDefinition td{};
@@ -64,7 +64,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     if (!r || !ret || len!=129 || (r->type!=owners[m->unused] && !(r==&actor && owners[m->unused]==10))) std::abort();
     const auto k=m->unused;
     if (failAt && ++attempt==failAt) return REFRAMEWORK_ERROR_EXCEPTION;
-    if (k>=17) {
+    if (k>=17 && k<=20) {
         ++layer_invocations;
         if (k==17) {
             if (!args || bytes!=sizeof(void*) || args[0]) std::abort();
@@ -119,7 +119,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     switch(k) {
         case 0:copy(&items[0]);break;
         case 14:case 1:copy(r->world);break;
-        case 2:copy(r->rotation);break;
+        case 21:case 2:copy(r->rotation);break;
         case 3:copy(r->local);break;
         case 4:copy(r->local_rot);break;
         case 7:case 15:copy(valid);break;
@@ -134,7 +134,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
 }
 void prepare() {
     for (int i=0;i<20;++i) types[i].unused=i;
-    for (int i=0;i<21;++i) methods[i].unused=i;
+    for (int i=0;i<22;++i) methods[i].unused=i;
     actor.type=17;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
     for (int i=0;i<6;++i) rigGraph[i].type=14+i%3;
@@ -165,7 +165,7 @@ void prepare() {
     td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8;};
     td.get_valuetype_size=[](Type t)->unsigned{return t==types+1?12u:16u;};
     td.find_method=[](Type t,const char* name)->Method{
-        for (int i=0;i<21;++i) {
+        for (int i=0;i<22;++i) {
             if (t!=types+owners[i] && !(t==types+17 && owners[i]==10)) continue;
             const char* full=i==5?"set_LocalPosition(via.vec3)":i==6?"set_LocalRotation(via.Quaternion)":
                 i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":
@@ -291,7 +291,7 @@ int main(int argc,char** args) {
     lua_register(l,"motion_case",motion_case);
     lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

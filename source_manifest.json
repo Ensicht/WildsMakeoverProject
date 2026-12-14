@@ -11,11 +11,11 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "d6b4d896d4dde1b25596b9b2ee8e33d217612b0b96e43c5d14f68bd8cd1a273c",
+      "sha256": "9e6aaca49df21e51cdc878cc4406d380d7ab9a35044f6f13c7a5023b43942e88",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
-      "sha256": "0655143d8a972e2b85e00f5f6311b7e73d21d462fde3ba7a1a1e2d94981e9ec1",
+      "sha256": "9e0c8ce118c0422f5dd71359030273208563a0a5822f615c145be0daeb976ec4",
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "75e569197b359f69f292307203f0afd0beddf2f08c33766d43e9a0fd698570e2",
+      "sha256": "a040f379e0be184b008b2629fbcc2ea002da4fa6724f71aa276f19706af123e0",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "24bffad40037fd67623ddf85c8a4bdb614f36cb0498bdc278268bb1858428ca7",
+      "sha256": "0bc6f774ea83aa284602aed379b8f8c5452d840a799da6132917e09f47d1a200",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -635,7 +635,7 @@
       "source": "src/runtime/NpcSmallHeelResource.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedPose.lua": {
-      "sha256": "42aa6d126c1490d6e3da7b2f9a5de08733c735956bbf7845562248cee4783ac6",
+      "sha256": "1340f867daf315f7d75dace8d21a0d856666183bfc7e0a126fd13f7485161bc6",
       "source": "src/runtime/NpcSmallLinkedPose.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcSmallLinkedRuntime.lua": {
@@ -795,7 +795,7 @@
       "source": "src/runtime/SharedPool.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Skeleton.lua": {
-      "sha256": "1d12e9c713244080cb5a51c63df9395a2a32618c9ad570499222d7b7a36bb62d",
+      "sha256": "0a522d472adb89e6870ab33a22e15f87f8d76a0d5c5ad7ab7532193532d800dc",
       "source": "src/runtime/Skeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SkeletonBackend.lua": {
@@ -911,7 +911,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "8bbfd550a63caa129d10e112d6a9c0ccef89b1d9bd8680d22a2f61831f8134c2",
+      "sha256": "ecbb3e6c0bd55d1f11d83489efda1ec437b957541834e24689ece758195ef4ec",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
@@ -923,7 +923,7 @@
       "source": "artifacts/native/WMPUninstall.exe"
     },
     "reframework/plugins/WMPVisibility.dll": {
-      "sha256": "f6c9e21e6262845eb03c3ba9448c55c2b4694dde9b8c6b596d26b2a6f87a67a8",
+      "sha256": "8f6476edf25d59784e1920e199a96c1cc8e16c1c3c264163b2ea58ea777b99f4",
       "source": "assets/runtime/reframework/plugins/WMPVisibility.dll"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.4-test24"
+  "version": "1.3.4-test25"
 }
