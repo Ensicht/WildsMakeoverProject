@@ -390,9 +390,11 @@ function Main:install(entry_us)
         self.driver.wake = function() self.hunters:wake() end
         self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
             variant_outfits=function(id) return self:variant_outfits(id) end,
-            ready=function() return not (self.outfit_sources and self.outfit_sources.job)
-                and not runtime.event_loading and not runtime.wait_fade
-                and not runtime.driver.faulted and not native:loading() end,
+            ready=function()
+                if runtime.driver.faulted then return false, "driver_faulted" end
+                return not (self.outfit_sources and self.outfit_sources.job)
+                    and not runtime.event_loading and not runtime.wait_fade and not native:loading()
+            end,
             complete=function(id,token,revision,submitted)
                 return self:complete_npc_reload(id,token,revision,submitted)
             end,

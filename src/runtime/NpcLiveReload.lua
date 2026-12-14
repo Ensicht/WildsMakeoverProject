@@ -49,7 +49,7 @@ function Reload:queue_variant(id, outfits, loading)
     for body in pairs(previous and previous.outfits or {}) do bodies[body] = true end
     for body in pairs(outfits) do bodies[body] = true end
     self.variant_revision = self.variant_revision + 1
-    self.variant_jobs[id] = {outfits=bodies, revision=self.variant_revision, due=0, deadline=self.now()+15,
+    self.variant_jobs[id] = {outfits=bodies, revision=self.variant_revision, due=0,
         loading=loading or previous and previous.loading}
     self.variant_rows[id] = {status="queued", revision=self.variant_revision}
     cancel_backend(self, id, previous)
@@ -95,7 +95,7 @@ function Reload:observe(entry)
     self.observed[id] = token
     self.revision = self.revision + 1
     local previous = self.jobs[id]
-    self.jobs[id] = {token=token, observed=true, revision=self.revision, due=0, deadline=self.now()+15}
+    self.jobs[id] = {token=token, observed=true, revision=self.revision, due=0}
     self.rows[id] = {status="accepted", revision=self.revision}
     cancel_backend(self, id, previous)
     if self.wake then self.wake() end
@@ -105,11 +105,11 @@ end
 function Reload:queue_publication(ids)
     if self.publication_queued or not ids or not next(ids) then return end
     self.publication_queued = true
-    local revision, deadline = self.revision + 1, self.now() + 15
+    local revision = self.revision + 1
     local queued = false
     for id in pairs(ids) do
         if not self:owns(id) and not self.jobs[id] then
-            self.jobs[id] = {prepared={late_publication=true}, revision=revision, due=0, deadline=deadline}
+            self.jobs[id] = {prepared={late_publication=true}, revision=revision, due=0}
             self.rows[id] = {status="queued", reason="static_publication_revisit", revision=revision}
             queued = true
         end
@@ -126,7 +126,7 @@ function Reload:queue_prepared(info, input, live, reason)
     self.revision = self.revision + 1
     local rule = live and self.overrides[Identity.rule_id(id)]
     self.jobs[id] = {prepared={owner=info.key, actor=info.actor_key, input=input, live=live}, face=rule and rule.face,
-        revision=self.revision, due=0, deadline=self.now()+15}
+        revision=self.revision, due=0}
     self.rows[id] = {status="queued", reason=reason or "static_userdata_pending", revision=self.revision}
     if self.wake then self.wake() end
 end
@@ -177,7 +177,7 @@ function Reload:configure(change)
             state.face = state.face or face
             if outfit then targets[canonical] = true end
             local previous = self.jobs[id]
-            self.jobs[id] = {revision=self.revision, due=0, deadline=self.now()+15,
+            self.jobs[id] = {revision=self.revision, due=0,
                 face=face or previous and previous.face}
             self.rows[id] = {status="queued", revision=self.revision}
             cancel_backend(self, id, previous)
@@ -204,13 +204,27 @@ function Reload:scene()
     for id, job in pairs(variant_jobs) do cancel_backend(self, id, job) end
 end
 
+-- 等待场景和前一名角色装配的时间不占用本次重试预算。
+-- 第一次能查询游戏时才开始计时，之后的忙碌、缺少部件和等待后端都共用同一期限。
+local function begin_attempt(self, queue, id, job, now, timeout)
+    if job.deadline and now >= job.deadline then return false, "deferred", job.reason or timeout end
+    local ready, reason = self.ready()
+    -- 查询就绪状态本身也可能触发新配置或离场。
+    if queue[id] ~= job then return false end
+    if not ready then
+        if reason == "driver_faulted" then return false, "deferred", reason end
+        job.reason, job.due = "scene_loading", now + 0.1
+        return false
+    end
+    job.deadline = job.deadline or now + 15
+    return true
+end
+
 local function step(self, id, job)
     local now = self.now()
     if now < job.due then return end
-    if now >= job.deadline then return "deferred", job.reason or "reload_timed_out" end
-    local ready = self.ready()
-    if self.jobs[id] ~= job then return end
-    if not ready then job.reason,job.due="scene_loading",now+0.1; return end
+    local run, outcome, message = begin_attempt(self, self.jobs, id, job, now, "reload_timed_out")
+    if not run then return outcome, message end
     local ok, token, reason
     if job.token then
         ok, reason = self.driver.native:reload_status(id,job.token)
@@ -259,8 +273,8 @@ end
 
 local function step_variant(self, id, job)
     local now = self.now()
-    if now >= job.deadline then return "deferred", job.reason or "avm_refresh_timed_out" end
-    if not self.ready() or self.variant_jobs[id] ~= job then return end
+    local run, outcome, message = begin_attempt(self, self.variant_jobs, id, job, now, "avm_refresh_timed_out")
+    if not run then return outcome, message end
     if not job.token then
         local ok, token, reason = self.driver.native:variant_target(id,job.outfits)
         if not ok then
@@ -320,7 +334,6 @@ function Reload:work()
     for id, job in pairs(self.jobs) do
         if now >= job.due and (not rebuilding or rebuilding.job ~= job)
             and (job.token or not self.rebuilding) then
-            if job.due == 0 and not job.token then job.deadline = math.max(job.deadline, now + 15) end
             local current, status = advance(self, id, job)
             checked = checked + 1
             -- Skip unloaded targets without waiting another frame. Wait for

@@ -443,7 +443,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "26fbf93418924749debaa398bab012b131c9f6f03cc77b7aec0504ebdbe72a4f",
+      "sha256": "e42e6ada361d978955acd50855c2283610dda553e5e170ca30229dcd27a2a895",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -551,7 +551,7 @@
       "source": "src/runtime/NpcIdentity.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcLiveReload.lua": {
-      "sha256": "1e6d5132312e3fb1835105b02b6816d459829ffe9d2f3ff3c3be32e47f844496",
+      "sha256": "7abbb6227cb49413f1ac881711d56d150a1c04ff5c471b1846b70270dcfc14d5",
       "source": "src/runtime/NpcLiveReload.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcNative.lua": {
