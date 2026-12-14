@@ -27,6 +27,7 @@ TEST22_VERSION = "1.1.1-test22"
 TEST23_VERSION = "1.1.1-test23"
 TEST24_VERSION = "1.1.1-test24"
 TEST25_VERSION = "1.1.1-test25"
+TEST26_VERSION = "1.1.1-test26"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1033,7 +1034,19 @@ end
     results["1.26.0"]["frame_replay"] = proof
 
 
-def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False) -> bytes:
+def vector_inputs(legacy, code: bytes) -> bytes:
+    """Preserve the three channel reads and the independent native reference check."""
+    route = "local function pack_pose(count, pos, rot, scale)"
+    patch = route + """
+    -- Current setters can build the exact same rows without transient strings.
+    if native.from_vectors then return native.from_vectors(count, pos, rot, scale) end"""
+    source = legacy.edit_helper(code.decode("ascii"), "SksAnimatedPoseBatch", route, patch)
+    result = source.encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False, vectors=False) -> bytes:
     """Build the production setter against the same REFramework SDK as the companion."""
     destination.mkdir(parents=True, exist_ok=True)
     compiler, sdk, library, env = legacy.build_sks.toolchain()
@@ -1051,6 +1064,10 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
         args.append("/DWMP_SKS_FIXED_CHANNELS")
     if ordered:
         args.append("/DWMP_SKS_ORDERED")
+    if vectors:
+        if not fixed_channels:
+            raise ValueError("pose vectors require fixed channel validation")
+        args.append("/DWMP_SKS_VECTOR_PACK")
     args += [str(source), str(library), f"/Fo:{destination / 'Setter.obj'}", f"/Fe:{dll}",
              "/link", "/INCREMENTAL:NO", "/Brepro"]
     subprocess.run(args, cwd=destination, env=env, check=True)
@@ -1059,7 +1076,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION) else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1075,7 +1092,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", ordered=version in (TEST24_VERSION, TEST25_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
+        members[SETTER] = build_pose_setter(legacy, out / "native", vectors=version == TEST26_VERSION, ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1211,18 +1228,24 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version in (TEST24_VERSION, TEST25_VERSION):
+        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
-        if version == TEST25_VERSION:
+        if version in (TEST25_VERSION, TEST26_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
 
 ### {TEST24_VERSION}""")
+        if version == TEST26_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 初次绑定表情时直接从关节分量生成校验数据，减少临时字符串。保留原来的关节读取与独立校验。
+
+### {TEST25_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1254,6 +1277,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test26", action="store_true", help="pack verified face vectors directly into native rows")
     controls.add_argument("--test25", action="store_true", help="retire a redundant FaceHold snapshot after native adoption")
     controls.add_argument("--test24", action="store_true", help="read ordered current parts via the shared SDK")
     controls.add_argument("--test23", action="store_true", help="dispatch NPC signature reads via the managed interface")
@@ -1276,6 +1300,8 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test26:
+        args.test25 = True
     if args.test25:
         args.test24 = True
     if not args.match and args.out is None:
@@ -1374,6 +1400,8 @@ def main():
         code = add_feature(legacy, code, "TrimPose.lua")
         if digest(code) != "65551e6e285e392aed092d7589a75aaa3b46e79a7bc830f173e6fbdf8e709c01":
             raise ValueError("unexpected snapshot source")
+    if args.test26:
+        code = vector_inputs(legacy, code)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1483,8 +1511,9 @@ def main():
     if args.test25:
         from replay_trim import verify_trim
         results["1.26.0"]["retire_pose_snapshot"] = verify_trim(
-            legacy, frame_candidate, code, upstream, official_sources(upstream), write_transformed)
-        version = TEST25_VERSION
+            legacy, vector_inputs(legacy, frame_candidate) if args.test26 else frame_candidate,
+            code, upstream, official_sources(upstream), write_transformed)
+        version = TEST26_VERSION if args.test26 else TEST25_VERSION
     if args.match:
         report = results
     else:

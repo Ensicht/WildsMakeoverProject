@@ -170,6 +170,47 @@ Outcome write_value(const Binding& binding, void* joint, std::size_t field, cons
 }
 #endif
 
+#ifdef WMP_SKS_VECTOR_PACK
+// 和 string.pack("<ffffffffff") 的通道次序相同。只读公开的向量分量，
+// 不推断 REF 用户数据的内存排列。任何读数异常都交还原有的单次初始化处理。
+int from_vectors(lua_State* state) {
+    if (lua_gettop(state) != 4 || !lua_isinteger(state, 1)) return 0;
+    const auto count = lua_tointeger(state, 1);
+    if (count < 1 || count > static_cast<lua_Integer>(max_joints)) return 0;
+    for (int table = 2; table <= 4; ++table)
+        if (lua_type(state, table) != LUA_TTABLE) return 0;
+
+    auto buffer = push_buffer(state, static_cast<std::size_t>(count));
+    const int axes = lua_gettop(state) + 1;
+    lua_pushliteral(state, "x"); lua_pushliteral(state, "y");
+    lua_pushliteral(state, "z"); lua_pushliteral(state, "w");
+    for (std::size_t i = 0; i < buffer.length; ++i) {
+        const int vectors = lua_gettop(state) + 1;
+        for (int table = 2; table <= 4; ++table) {
+            const int kind = lua_geti(state, table, static_cast<lua_Integer>(i + 1));
+            if (kind != LUA_TTABLE && kind != LUA_TUSERDATA) return 0;
+        }
+        auto& row = buffer.rows[i];
+        for (std::size_t field = 0; field < sizes.size(); ++field) {
+            for (std::size_t k = 0; k < sizes[field]; ++k) {
+                lua_pushvalue(state, axes + static_cast<int>(k));
+                lua_gettable(state, vectors + static_cast<int>(field));
+                int ok{};
+                const auto number = lua_tonumberx(state, -1, &ok);
+                lua_pop(state, 1);
+                if (!ok || !std::isfinite(number)) return 0;
+                const auto value = static_cast<float>(number);
+                if (!finite_component(value)) return 0;
+                row[offsets[field] + k] = value;
+            }
+        }
+        lua_pop(state, 3);
+    }
+    lua_settop(state, axes - 1);
+    return 1;
+}
+#endif
+
 int from_bytes(lua_State* state) {
     std::size_t length{};
     const auto* data = lua_type(state, 1) == LUA_TSTRING ? lua_tolstring(state, 1, &length) : nullptr;
@@ -373,6 +414,10 @@ int bind(lua_State* state) {
         lua_pushcclosure(state, entry.second, 1);
         lua_setfield(state, -2, entry.first);
     }
+#ifdef WMP_SKS_VECTOR_PACK
+    lua_pushcfunction(state, from_vectors);
+    lua_setfield(state, -2, "from_vectors");
+#endif
     lua_pushcfunction(state, from_bytes);
     lua_setfield(state, -2, "from_bytes");
     lua_pushcfunction(state, at);
