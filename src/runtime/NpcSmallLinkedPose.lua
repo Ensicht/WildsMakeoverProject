@@ -126,7 +126,15 @@ local function joint_batches(sdk_api,options,owner,call)
         end
         local function finish()
             local spec = table.concat(fields)
-            if check(joints,spec,out,sdk_api.to_ptr(owner)) ~= true then return end
+            local valid, prepared = check(joints,spec,out,sdk_api.to_ptr(owner))
+            if valid ~= true then return end
+            -- 预绑定只保存本角色的表和字段布局，实际骨点仍在这一帧重新读取。
+            if type(prepared) == "function" then
+                return function()
+                    local ok,complete = pcall(prepared)
+                    return ok and complete == true
+                end
+            end
             return function()
                 local ok,complete = pcall(read,joints,spec,out)
                 return ok and complete == true

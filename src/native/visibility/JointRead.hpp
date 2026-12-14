@@ -143,37 +143,69 @@ inline bool plain(lua_State* l,int i) {
 inline void* pointer(lua_State* l,int i) {
     return lua_type(l,i)==LUA_TLIGHTUSERDATA ? lua_touserdata(l,i) : nullptr;
 }
+// 只把调用方的关节表、读取顺序、坐标键和私有输出表附在 Lua 闭包上。
+// 关节地址和实际数值仍按本次请求读取。原入口保留给没有预绑定的脚本。
+enum ReadSlot : int { InputRows=1, Layout, AxisX, AxisY, AxisZ, AxisW, Output };
+static_assert(capacity + Output - 1 < 255);
+inline int prepared(lua_State* l);
+inline int offer(lua_State* l,const Batch& b) {
+    lua_pushboolean(l,1);
+    lua_pushliteral(l,"hold");
+    lua_rawget(l,1);
+    const bool private_rows=plain(l,-1) && lua_rawlen(l,-1)==b.count;
+    lua_pop(l,1);
+    const int size=static_cast<int>(b.count)+Output-1;
+    if (!private_rows || !lua_checkstack(l,size)) return 1;
+    lua_pushvalue(l,1);
+    char slots[capacity];
+    for (unsigned i=0;i<b.count;++i) slots[i]=static_cast<char>(b.slots[i]);
+    lua_pushlstring(l,slots,b.count);
+    lua_pushliteral(l,"x"); lua_pushliteral(l,"y"); lua_pushliteral(l,"z"); lua_pushliteral(l,"w");
+    for (unsigned i=0;i<b.count;++i) lua_rawgeti(l,3,i+1);
+    lua_pushcclosure(l,prepared,size);
+    return 2;
+}
+template<bool Bound>
 inline bool read_input(lua_State* l,Batch& b,bool bind) {
-    if (lua_gettop(l)!=(bind?4:3) || !plain(l,1) || lua_type(l,2)!=LUA_TSTRING || !plain(l,3)) return false;
+    const int layout=Bound ? lua_upvalueindex(Layout) : 2;
+    const int source=Bound ? lua_upvalueindex(InputRows) : 1;
+    if (lua_gettop(l)!=(Bound ? 0 : (bind ? 4 : 3)) || !plain(l,source) ||
+        lua_type(l,layout)!=LUA_TSTRING || (!Bound && !plain(l,3))) return false;
     size_t n{};
-    const char* spec=lua_tolstring(l,2,&n);
-    if (!spec || n==0 || n>capacity || lua_rawlen(l,1)!=n || lua_rawlen(l,3)!=n) return false;
+    const char* spec=lua_tolstring(l,layout,&n);
+    if (!spec || n==0 || n>capacity || lua_rawlen(l,source)!=n || (!Bound && lua_rawlen(l,3)!=n)) return false;
     b.count=static_cast<unsigned>(n);
     if (bind) {
         b.owner=static_cast<Object>(pointer(l,4));
         if (!b.owner) return false;
     } else {
-        lua_rawgeti(l,1,0);
+        lua_rawgeti(l,source,0);
         b.db=static_cast<Database>(pointer(l,-1));
         lua_pop(l,1);
         if (!b.db) return false;
     }
     for (unsigned i=0;i<b.count;++i) {
-        switch (spec[i]) {
+        if constexpr (Bound) {
+            const auto field=static_cast<unsigned char>(spec[i]);
+            if (field>=4 || !plain(l,lua_upvalueindex(Output+static_cast<int>(i)))) return false;
+            b.slots[i]=field;
+        } else switch (spec[i]) {
             case 'P': b.slots[i]=0; break;
             case 'R': b.slots[i]=1; break;
             case 'p': b.slots[i]=2; break;
             case 'r': b.slots[i]=3; break;
             default: return false;
         }
-        lua_rawgeti(l,1,i+1);
+        lua_rawgeti(l,source,i+1);
         b.joints[i]=static_cast<Object>(pointer(l,-1));
         lua_pop(l,1);
         if (!b.joints[i]) return false;
-        lua_rawgeti(l,3,i+1);
-        const bool valid=plain(l,-1);
-        lua_pop(l,1);
-        if (!valid) return false;
+        if constexpr (!Bound) {
+            lua_rawgeti(l,3,i+1);
+            const bool valid=plain(l,-1);
+            lua_pop(l,1);
+            if (!valid) return false;
+        }
     }
     return true;
 }
@@ -185,10 +217,11 @@ inline void put(lua_State* l,const char* key,float value) {
 inline int refused(lua_State* l,const char* reason,unsigned at=0) {
     lua_pushboolean(l,0); lua_pushstring(l,reason); lua_pushinteger(l,at); return 3;
 }
+template<bool Bound=false>
 inline int execute(lua_State* l,const Api* a,bool bind) {
     if (!available(a)) return refused(l,"sdk_unavailable");
     Batch b{};
-    if (!read_input(l,b,bind)) return refused(l,"arguments");
+    if (!read_input<Bound>(l,b,bind)) return refused(l,"arguments");
     bool complete{};
     try {
         const auto operation=[&]() { return b.run(a,bind); };
@@ -199,8 +232,20 @@ inline int execute(lua_State* l,const Api* a,bool bind) {
         // 0 号槽仅标识当前 TDB。关节表和包装由现役 Lua 绑定持有。
         lua_pushlightuserdata(l,b.db);
         lua_rawseti(l,1,0);
+        return offer(l,b);
+    }
+    // 完整读取后再修改输出。两种入口都不调用 Lua 元方法。
+    if constexpr (Bound) {
+        for (unsigned i=0;i<b.count;++i) {
+            const int dest=lua_upvalueindex(Output+static_cast<int>(i));
+            const int width=b.slots[i]%2 ? 4 : 3;
+            for (int k=0;k<width;++k) {
+                lua_pushvalue(l,lua_upvalueindex(AxisX+k));
+                lua_pushnumber(l,static_cast<lua_Number>(b.values[i][k]));
+                lua_rawset(l,dest);
+            }
+        }
     } else {
-        // 成功读完整批才更新输出；不经元方法，不调用任意 Lua 回调。
         for (unsigned i=0;i<b.count;++i) {
             lua_rawgeti(l,3,i+1);
             const auto& v=b.values[i];
@@ -212,6 +257,7 @@ inline int execute(lua_State* l,const Api* a,bool bind) {
     lua_pushboolean(l,1);
     return 1;
 }
+inline int prepared(lua_State* l) {return execute<true>(l,sdk,false);}
 }
 extern "C" __declspec(dllexport) int wmp_joint_read_bind(lua_State* l) {
     return wmp::joint_batch::execute(l,sdk,true);

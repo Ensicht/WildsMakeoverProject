@@ -550,4 +550,69 @@ do
     assert(not wmp_joint_read_batch(q,s,v))
     assert(v[1].x==999 and v[128].x==999)
     print('PASS joint batch fields',count,'mixed outputs and 127 interrupted rounds')
+    -- 私有批次只保存上下文，改动作后必须重读。无包装持有表的旧调用返回原结果。
+    local function prepared(q,s,rows)
+        q.hold={table.unpack(q)}
+        local ok,method=wmp_joint_read_bind(q,s,rows,owner)
+        assert(ok and type(method)=="function")
+        return method
+    end
+    local total=0
+    for n=1,128 do
+        local q,s,expected=make(n)
+        local _,_,values=make(n)
+        status(0)
+        assert(select("#",wmp_joint_read_bind(q,s,expected,owner))==1)
+        local method=prepared(q,s,values)
+        for round=1,2 do
+            if round==2 then
+                for i=4,13 do joint(i,-i,i,0,.125,.5,-.25,.75,i+10,i+11,i+12) end
+            end
+            status(0)
+            assert(method())
+            assert(wmp_joint_read_batch(q,s,expected))
+            local writes,reads=status()
+            assert(writes==0 and reads==2*n)
+            for i=1,n do
+                for _,k in ipairs({"x","y","z","w","extra"})do
+                    assert(expected[i][k]==values[i][k])
+                end
+                total=total+1
+            end
+        end
+    end
+    local weak=setmetatable({}, {__mode="v"})
+    local function standby()
+        local q,s,values=make(128)
+        status(0)
+        local reader=prepared(q,s,values)
+        weak[1],weak[2],weak[3]=q,q.hold,values[128]
+        for i=2,#q do
+            status(-i)
+            assert(not reader())
+            for _,v in ipairs(values) do assert(v.x==999 and v.w==999) end
+        end
+        status(0,true)
+        assert(not reader())
+        status(0)
+        assert(not reader(true))
+        local object=q[128];q[128]=nil
+        assert(not reader())
+        q[128]=object
+        setmetatable(values[1],{})
+        assert(not reader())
+        setmetatable(values[1],nil)
+        joint(5,math.huge,0,1,0,0,0,1,0,0,0)
+        assert(not reader() and values[1].x==999 and values[128].x==999)
+        joint(5,1,0,1,0,0,0,1,0,0,0)
+        assert(reader())
+        return reader
+    end
+    local reader=standby()
+    collectgarbage("collect")
+    assert(weak[1] and weak[2] and weak[3] and reader())
+    reader=nil
+    collectgarbage("collect")
+    assert(not weak[1] and not weak[2] and not weak[3])
+    print("PASS prepared joint reads",total,"fresh values, interrupted reads and binding release")
 end
