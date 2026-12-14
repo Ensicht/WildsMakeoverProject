@@ -3,7 +3,7 @@
 local new_vector = Vector3f and Vector3f.new or function(...) return Vector3f.new(...) end
 local new_rotation = Quaternion and Quaternion.new or function(...) return Quaternion.new(...) end
 -- 当前挂接的静止参数只打包一次。使用数值副本，不给计算端保存任何关节引用。
-local function prepare_walk(bind, sides, ankle)
+local function prepare_legs(bind, sides, ankle, seated)
     local data = {}
     local function point(p)
         data[#data+1] = p.x
@@ -27,7 +27,32 @@ local function prepare_walk(bind, sides, ankle)
         data[#data+1] = rig.heel_height or 0
         for i=1,3 do data[#data+1] = rig.lengths[i] end
     end
-    return bind(data,ankle==true)
+    if not seated then return bind(data,ankle==true) end
+    local supports = {}
+    for _,side in ipairs(sides) do
+        local rest = side.rig.sit
+        point(rest.socket)
+        orientation(rest.thigh)
+        orientation(rest.knee)
+        orientation(rest.instep)
+        orientation(rest.toe)
+        for _,n in ipairs({1,2,3,4,6}) do data[#data+1] = side.sit_under_hip[n] and 1 or 0 end
+        for _,name in ipairs({"Foot","Instep","Toe"}) do
+            local bounds = {}
+            for _,part in ipairs(rest.supports or {}) do
+                local box = part[name]
+                if box then
+                    for _,edge in ipairs({box.lo,box.hi}) do
+                        bounds[#bounds+1] = edge.x
+                        bounds[#bounds+1] = edge.y
+                        bounds[#bounds+1] = edge.z
+                    end
+                end
+            end
+            supports[#supports+1] = bounds
+        end
+    end
+    return bind(data,supports)
 end
 
 local function prepare_proxy_writer(sdk_api, options, owner, sides)
@@ -1385,10 +1410,18 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             for i=1,6 do leg[i]={p={},q={}} end
         end
     end
-    local solve_walk
+    local solve_walk,solve_sit,sit_points,arm_targets
     if walk_batch and submit_proxies and type(options.linked_walk) == "function" then
-        local ok,method = pcall(prepare_walk,options.linked_walk,sides,use_ankle)
+        local ok,method = pcall(prepare_legs,options.linked_walk,sides,use_ankle,false)
         if ok and type(method) == "function" then solve_walk = method end
+    end
+    if sit_batch and submit_proxies and type(options.linked_sit) == "function"
+        and type(ground_track.loop_rows) == "function" then
+        local ok,method = pcall(prepare_legs,options.linked_sit,sides,use_ankle,true)
+        if ok and type(method) == "function" then
+            solve_sit,sit_points = method,{{},{},{}}
+            arm_targets = { {[2]={p=sit_points[2]}}, {[2]={p=sit_points[3]}} }
+        end
     end
     local function write_plain_proxies()
         if submit_proxies and submit_proxies(local_poses) then return end
@@ -1403,8 +1436,8 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     end
     local function play_sit(sample, scale)
         -- 同一次求解只读一次髋部和腿部。批读不完整时丢弃整组结果。
-        local sample_world,h,current
-        if sit_batch then sample_world,h,current = sit_batch() end
+        local sample_world,h,current,values
+        if sit_batch then sample_world,h,current,values = sit_batch() end
         if not sample_world then
             sample_world = world
             current = local_position(hip)
@@ -1457,22 +1490,34 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local rotations,hip_q,body_world,sampled_parent = body_targets(body,sample,ground_track,heading,
             call,standing and weight or 0,local_rotation,hip_parent)
         if not rotations or not hip_q then return "pending" end
-        local poses,target_hip = ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing,heading,side_axis)
+        local poses,target_hip
+        if values and solve_sit and not standing then
+            local a,b,rotations_data,count,first,mix,length = ground_track.loop_rows(sample)
+            if a and solve_sit(values,scale,actor.p.x,actor.p.y,actor.p.z,hip_q,heading,side_axis,
+                a,b,rotations_data,count,first,mix,length,local_poses,sit_points) then
+                poses,target_hip = arm_targets,sit_points[1]
+            end
+        end
+        if not poses then
+            poses,target_hip = ground_pose(sides,sample,ground_track,actor,hip_q,scale,standing,heading,side_axis)
+        end
         if not poses then return "unreachable" end
         if sample.kind == "loop" or sample.source and sample.source.kind == "loop" then
             align_seated_hands(arms, sample, ground_track, heading, target_hip, poses, rotations, body_world, call)
         end
 
-        local hip_turn, inverse_scale = compose(hip_q,inverse(h.q)), 1/scale
-        for i,side in ipairs(sides) do
-            local output = local_poses[i]
-            for n = 1,6 do
-                local dest = poses[i][n]
-                local parent = n == 5 and poses[i][4] or cached_drivers and cached_drivers[i][n]
-                    or sample_world(side.driven[n])
-                local turn = n ~= 5 and side.sit_under_hip[n] and hip_turn
-                output[n] = local_pose(dest,parent.p,parent.q,0,inverse_scale,false,
-                    submit_proxies and output[n],turn,h.p,target_hip)
+        if poses ~= arm_targets then
+            local hip_turn, inverse_scale = compose(hip_q,inverse(h.q)), 1/scale
+            for i,side in ipairs(sides) do
+                local output = local_poses[i]
+                for n = 1,6 do
+                    local dest = poses[i][n]
+                    local parent = n == 5 and poses[i][4] or cached_drivers and cached_drivers[i][n]
+                        or sample_world(side.driven[n])
+                    local turn = n ~= 5 and side.sit_under_hip[n] and hip_turn
+                    output[n] = local_pose(dest,parent.p,parent.q,0,inverse_scale,false,
+                        submit_proxies and output[n],turn,h.p,target_hip)
+                end
             end
         end
         local parent_q = hip_parent_rotation or sampled_parent or world_rotation(hip_parent)

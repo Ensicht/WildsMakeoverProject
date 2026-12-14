@@ -177,7 +177,21 @@ end
 
 -- 只绑定项目自带的坐定轨道。布局固化本次绑定的骨序、父子关系和静止方向，
 -- 采样每次仍用当前动画帧、朝向及父骨读数。暂存不保存任何游戏对象或地址。
-local original_components = M.rotation_components
+local original_components, original_point = M.rotation_components, M.point
+-- 原生批算与标量版本消费同一行数据。混合时两份时钟不同，交给原路径。
+function M.loop_rows(frame)
+    local loop = data and data.clips.loop
+    if not loop or frame.source or frame.kind ~= "loop" or frame.clip ~= loop
+        or M.point ~= original_point or M.rotation_components ~= original_components then return end
+    local n = frame.first + 1
+    local a = loop.frames[n]
+    local b = frame.mix == 0 and a or loop.frames[n+1]
+    if not a or not b then return end
+    local lengths = frame.lengths
+    return a,b,loop.rotations,loop.rotation_count,frame.first,frame.mix,
+        lengths.L[1]+lengths.L[2]+lengths.R[1]+lengths.R[2]
+end
+
 function M.prepare_seated_rows(rows, options)
     local track = options.ground_track or M
     local compute = options.seated_sample

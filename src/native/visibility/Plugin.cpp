@@ -39,3 +39,4 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 #include "JointRotation.hpp"
 #include "SeatedSample.hpp"
 #include "LinkedNumeric.hpp"
+#include "LinkedSit.hpp"
