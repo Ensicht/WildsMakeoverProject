@@ -5719,7 +5719,8 @@ local nonhuman_forefoot = (function()
             options.linked_drive = API.native("wmp_linked_drive")
             options.linked_sit = API.native("wmp_linked_sit")
             options.ground_track = ground
-            options.ground_sample = ground.bind(motion, read, stats, true, read_linked, motion_value)
+            options.ground_sample = ground.bind(motion, read, stats, true, read_linked, motion_value,
+                API.native("wmp_ground_animation"), sdk.to_ptr)
             return pose.bind(sdk, read_linked, root, transform, carrier, sockets, nil, owns_joints, options)
         end, function(entry)
             return entry.scene_generation == scene_generation

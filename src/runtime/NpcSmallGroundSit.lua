@@ -16,21 +16,37 @@ local function track_data(metrics)
     return data
 end
 
-function M.bind(motion, read, metrics, private_sample, managed_read, managed_type)
+local ground_bank = 1020
+function M.bind(motion, read, metrics, private_sample, managed_read, managed_type, sample, pointer)
     -- 动作组件仅限当前绑定。每次向组件重取动作层并确认本次对象，不缓存上一帧。
     local get_layer = managed_type and type(motion)=="userdata" and managed_type(motion) and managed_read or read
+    local active
+    if type(sample) == "function" and type(pointer) == "function" then
+        local ok, handle = pcall(pointer, motion)
+        if ok and handle then active = handle end
+    end
     local last, bridge, output, seated
     return function()
-        local layer = get_layer(motion, "getLayer(System.UInt32)", 0)
-        local read = managed_type and type(layer)=="userdata" and managed_type(layer) and managed_read or read
-        local bank = layer and math.tointeger(read(layer, "get_MotionBankID"))
+        local layer, fetch, bank, id, frame
+        if active then
+            local ok, group, motion_id, clock = pcall(sample, active, ground_bank)
+            if ok and math.type(group) == "integer"
+                and (group ~= ground_bank or (math.type(motion_id) == "integer" and type(clock) == "number")) then
+                bank, id, frame = group, motion_id, clock
+            end
+        end
+        if not bank then
+            layer = get_layer(motion, "getLayer(System.UInt32)", 0)
+            fetch = managed_type and type(layer)=="userdata" and managed_type(layer) and managed_read or read
+            bank = layer and math.tointeger(fetch(layer, "get_MotionBankID"))
+        end
         -- Temporary read failures are not a native action change.
         if not bank then return output, seated end
-        if bank ~= 1020 then
+        if bank ~= ground_bank then
             last, bridge, output, seated = nil, nil, nil, nil
             return
         end
-        local id = math.tointeger(read(layer, "get_MotionID"))
+        if not id then id = math.tointeger(fetch(layer, "get_MotionID")) end
         if not id then return output, seated end
         local tracks = track_data(metrics)
         local route = tracks and tracks.primary[tostring(id)]
@@ -39,7 +55,7 @@ function M.bind(motion, read, metrics, private_sample, managed_read, managed_typ
             return
         end
         seated = true
-        local frame = read(layer, "get_Frame")
+        if frame == nil then frame = fetch(layer, "get_Frame") end
         if type(frame) ~= "number" or frame ~= frame or math.abs(frame) == math.huge then
             return output, true
         end

@@ -381,3 +381,38 @@ do
     actor_check()
     print("PASS 2100 actor root reviews, zero refs, rebind, failed getter, TDB change and ownership")
 end
+do
+    local sample=wmp_ground_animation
+    local function empty(f,...)
+        assert(select("#",f(...))==0)
+    end
+    for turn=1,2400 do
+        local seated=turn%3~=1
+        local bank=seated and 1020 or turn
+        if bank==1020 then seated=true end
+        motion_case(bank,turn,turn*.125,0,turn%2)
+        local key,id,clock=sample(motion,1020)
+        assert(key==bank)
+        if seated then assert(id==turn and clock==turn*.125)
+        else assert(id==nil and clock==nil) end
+        local n=motion_case(1020,1,0)
+        assert(n==(seated and 4 or 2))
+    end
+    for fault=1,4 do
+        motion_case(1020,1,10,fault)
+        empty(sample,motion,1020)
+    end
+    motion_case(1020,1,10,0,2)
+    empty(sample,motion,1020)
+    motion_case(1020,1,10,0,3)
+    empty(sample,motion,1020)
+    motion_case(1020,1,10)
+    empty(sample,motion)
+    empty(sample,owner,1020)
+    empty(sample,motion,-3)
+    empty(sample,motion,0x1ffffffff)
+    empty(sample,motion,"1020")
+    assert(select(3,sample(motion,1020))==10)
+    motion_case(0,1,0)
+    print("PASS 2400 ground clocks, different layers, released layers, missing motion, getter failures and balanced leases")
+end

@@ -22,13 +22,14 @@ struct Row { int type{}; unsigned refs=2; Data world{}, rotation{0,0,0,1}, local
 constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.Void","via.Transform",
     "via.GameObject","via.motion.Motion","System.Boolean","System.UInt32",
     "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh",
-    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig","app.NpcCharacter"};
+    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig","app.NpcCharacter","via.motion.TreeLayer","System.Single"};
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
-    "getComponent","getPartsObject","get_Position","get_Valid","get_GameObject"};
-constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5};
-REFrameworkTypeDefinitionHandle__ types[18]{};
-REFrameworkMethodHandle__ methods[17]{};
+    "getComponent","getPartsObject","get_Position","get_Valid","get_GameObject",
+    "getLayer","get_MotionBankID","get_MotionID","get_Frame"};
+constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10,6,18,18,18}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5,18,8,8,19};
+REFrameworkTypeDefinitionHandle__ types[20]{};
+REFrameworkMethodHandle__ methods[21]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
 REFrameworkTDBTypeDefinition td{};
@@ -46,7 +47,12 @@ Row faceGraph[6]{},rigGraph[6]{},actor{};
 int actorState{};
 int rigChanged{},rigMissing{};
 int drop{}, attempt{}, failAt{}, leases{};
+Row motion_layers[2]{};
+int layer_index{},layer_invocations{};
+unsigned bank_id{},motion_id{};
+float motion_time{};
 Row* row(void* p) {
+    for (auto& item:motion_layers) if (p==&item) return &item;
     if (p==&actor) return &actor;
     for (auto& x:rigGraph) if (p==&x) return &x;
     for (auto& x:faceGraph) if (p==&x) return &x;
@@ -58,6 +64,20 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     if (!r || !ret || len!=129 || (r->type!=owners[m->unused] && !(r==&actor && owners[m->unused]==10))) std::abort();
     const auto k=m->unused;
     if (failAt && ++attempt==failAt) return REFRAMEWORK_ERROR_EXCEPTION;
+    if (k>=17) {
+        ++layer_invocations;
+        if (k==17) {
+            if (!args || bytes!=sizeof(void*) || args[0]) std::abort();
+            auto layer=layer_index==2 ? nullptr : motion_layers+(layer_index==0 ? 0:1);
+            std::memcpy(ret,&layer,sizeof(layer));
+        } else {
+            if (args || bytes || leases!=1) std::abort();
+            if (k==18) std::memcpy(ret,&bank_id,sizeof(bank_id));
+            if (k==19) std::memcpy(ret,&motion_id,sizeof(motion_id));
+            if (k==20) std::memcpy(ret,&motion_time,sizeof(motion_time));
+        }
+        return REFRAMEWORK_ERROR_NONE;
+    }
     if (k==12 || k==13) {
         if (!args || bytes!=sizeof(void*)) std::abort();
         auto value=args[0];
@@ -113,8 +133,8 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     return 0;
 }
 void prepare() {
-    for (int i=0;i<18;++i) types[i].unused=i;
-    for (int i=0;i<17;++i) methods[i].unused=i;
+    for (int i=0;i<20;++i) types[i].unused=i;
+    for (int i=0;i<21;++i) methods[i].unused=i;
     actor.type=17;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
     for (int i=0;i<6;++i) rigGraph[i].type=14+i%3;
@@ -127,10 +147,10 @@ void prepare() {
     functions.get_tdb=[]()->Db{return dbs+db;};
     functions.typeof_=[](const char*)->Object{return nullptr;};
     database.find_type=[](Db,const char* n)->Type{
-        for (int i=0;i<18;++i) if (!std::strcmp(n,classes[i])) return types+i;
+        for (int i=0;i<20;++i) if (!std::strcmp(n,classes[i])) return types+i;
         return nullptr;
     };
-    database.get_type=[](Db,unsigned i)->Type{return i<18?types+i:nullptr;};
+    database.get_type=[](Db,unsigned i)->Type{return i<20?types+i:nullptr;};
     database.find_type_by_fqn=database.get_type;
     td.get_index=[](Type t)->unsigned{return static_cast<unsigned>(t->unused);};
     td.get_fqn=td.get_index;
@@ -145,10 +165,11 @@ void prepare() {
     td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8;};
     td.get_valuetype_size=[](Type t)->unsigned{return t==types+1?12u:16u;};
     td.find_method=[](Type t,const char* name)->Method{
-        for (int i=0;i<17;++i) {
+        for (int i=0;i<21;++i) {
             if (t!=types+owners[i] && !(t==types+17 && owners[i]==10)) continue;
             const char* full=i==5?"set_LocalPosition(via.vec3)":i==6?"set_LocalRotation(via.Quaternion)":
-                i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":names[i];
+                i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":
+                i==17?"getLayer(System.UInt32)":names[i];
             if (!std::strcmp(full,name)) return methods+i;
         }
         return nullptr;
@@ -157,7 +178,7 @@ void prepare() {
     fn.is_static=[](Method){return false;};
     fn.get_declaring_type=[](Method m)->Type{return types+owners[m->unused];};
     fn.get_return_type=[](Method m)->Type{return types+results[m->unused];};
-    fn.get_num_params=[](Method m)->unsigned{return m==methods+5||m==methods+6||(m->unused==12||m->unused==13)?1u:0u;};
+    fn.get_num_params=[](Method m)->unsigned{return m==methods+5||m==methods+6||(m->unused==12||m->unused==13||m->unused==17)?1u:0u;};
     fn.get_params=[](Method m,REFrameworkMethodParameter* param,unsigned len,unsigned* n) {
         if (!fn.get_num_params(m) || len<sizeof(*param)) return 1;
         param->t=types+(m==methods+5?1:m==methods+6?2:m==methods+12?11:8);
@@ -184,6 +205,21 @@ int sample(lua_State* l) {
     for (int i=0;i<3;++i) lua_pushnumber(l,r.local[i]);
     for (const auto x:r.local_rot) lua_pushnumber(l,x);
     return 8;
+}
+int motion_case(lua_State* l) {
+    if (leases || motion_layers[0].refs!=2 || motion_layers[1].refs!=2)
+        return luaL_error(l,"unreleased layer");
+    bank_id=static_cast<unsigned>(luaL_checkinteger(l,1));
+    motion_id=static_cast<unsigned>(luaL_checkinteger(l,2));
+    motion_time=static_cast<float>(luaL_checknumber(l,3));
+    failAt=static_cast<int>(luaL_optinteger(l,4,0));
+    layer_index=static_cast<int>(luaL_optinteger(l,5,0));
+    motion_layers[0].type=18;
+    motion_layers[1].type=layer_index==3 ? 4:18;
+    attempt=0;
+    lua_pushinteger(l,layer_invocations);
+    layer_invocations=0;
+    return 1;
 }
 int actor_check(lua_State* l) {
     if (leases!=0) return luaL_error(l,"unreleased owner");
@@ -252,9 +288,10 @@ int main(int argc,char** args) {
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
     lua_register(l,"actor_check",actor_check);
+    lua_register(l,"motion_case",motion_case);
     lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);
