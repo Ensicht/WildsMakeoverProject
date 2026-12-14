@@ -663,7 +663,7 @@
       "source": "src/runtime/NpcVisibilityNative.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcVisibilityRuntime.lua": {
-      "sha256": "e2b279fb334d58bd1ff7425a5198fa359c0ca3afe2e878ea3939d945b7942d0f",
+      "sha256": "67708507165d3aeb95f77aef7c05fe87a12c03d0486eb20ecb039542d1519fde",
       "source": "src/runtime/NpcVisibilityRuntime.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcWyverianLegs.lua": {
