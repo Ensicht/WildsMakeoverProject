@@ -231,8 +231,14 @@ function M.prepare_seated_rows(rows, options)
     return function(sample,heading)
         if sample.clip~=clip or sample.source or track.rotation_components~=original_components then return end
         inputs[0] = heading
-        local ok,done = pcall(compute,spec,clip.rotations,clip.rotation_count,sample.first,
-            sample.mix,inputs,directions,rotations)
+        local ok,done
+        if rows.world_slots then
+            ok,done = pcall(compute,spec,clip.rotations,clip.rotation_count,sample.first,
+                sample.mix,inputs,directions,rotations,rows.world_slots)
+        else
+            ok,done = pcall(compute,spec,clip.rotations,clip.rotation_count,sample.first,
+                sample.mix,inputs,directions,rotations)
+        end
         inputs[0] = nil
         if ok and done==true then return directions,rotations end
     end

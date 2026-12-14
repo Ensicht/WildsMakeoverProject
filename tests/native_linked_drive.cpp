@@ -295,6 +295,8 @@ int main(int argc,char** args) {
     for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin","wmp_joint_read_bind","wmp_joint_read_batch"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
+    lua_pushcfunction(l,symbol<lua_CFunction>(lib,"wmp_seated_sample"));
+    lua_setglobal(l,"measure_sample");
     const int rc=luaL_dofile(l,args[2]);
     if (rc) std::fprintf(stderr,"%s\n",lua_tostring(l,-1));
     lua_close(l);

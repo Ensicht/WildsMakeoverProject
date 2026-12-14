@@ -1111,7 +1111,18 @@ local function sit_body(transform, call, names)
         end
     end
     rows.world, rows.targets = {}, {}
-    return rows, seated_arms(named)
+    local arms = seated_arms(named)
+    -- 在绑定上按实际祖先关系标出两手可能用到的世界旋转。遗漏关节不能改变其他槽号。
+    local mask = named.Hip and 1 << (named.Hip.slot-1) or 0
+    for _,arm in ipairs(arms) do
+        local row = arm.hand
+        while row do
+            mask = mask | (1 << (row.slot-1))
+            row = row.ancestor
+        end
+    end
+    if mask > 0 then rows.world_slots = mask end
+    return rows, arms
 end
 
 local function body_targets(rows, sample, track, heading, call, weight, local_rotation, hip_parent)

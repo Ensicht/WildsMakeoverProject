@@ -77,6 +77,14 @@ inline bool output(lua_State* l,int dest,int index,const Q& q) {
     return true;
 }
 inline int sample(lua_State* l) {
+    // 只有髋位和到手腕的祖先链需要把世界旋转交还给脚本。关节本地旋转仍逐项输出。
+    static_assert(capacity<64);
+    auto export_world=std::numeric_limits<std::uint64_t>::max();
+    if (lua_gettop(l)==9) {
+        if (!lua_isinteger(l,9) || lua_tointeger(l,9)<=0) return 0;
+        export_world=static_cast<std::uint64_t>(lua_tointeger(l,9));
+        lua_pop(l,1);
+    }
     if (lua_gettop(l)!=8 || lua_type(l,1)!=LUA_TSTRING || lua_type(l,2)!=LUA_TSTRING ||
         !lua_isinteger(l,3) || !lua_isinteger(l,4) || lua_type(l,5)!=LUA_TNUMBER ||
         lua_type(l,6)!=LUA_TTABLE || lua_type(l,7)!=LUA_TTABLE || lua_type(l,8)!=LUA_TTABLE) return 0;
@@ -119,7 +127,7 @@ inline int sample(lua_State* l) {
     }
     // 输入或输出不全时，Lua 只丢弃私有暂存，原路径完全不依赖这些数组。
     for (unsigned i=0;i<count;++i)
-        if (!output(l,7,static_cast<int>(i)+1,world[i]) ||
+        if ((((export_world>>i)&1u) && !output(l,7,static_cast<int>(i)+1,world[i])) ||
             !output(l,8,static_cast<int>(i)+1,rotations[i])) return 0;
     lua_pushboolean(l,1);
     return 1;

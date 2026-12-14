@@ -1,4 +1,5 @@
--- 在项目根用 Lua 5.4 运行。传入本机编译的 WMPVisibility.dll 时另测原生旋转。
+-- 在项目根用 Lua 5.4 运行基础项。联测 DLL 用 tests/native_linked_drive.cpp 配套的 Lua 宿主，
+-- 第二个参数传本文件。不同 Lua 5.4 发行版的内部状态布局也可能不同。
 local runtime=(rawget(_G,"project") and project.."/" or "").."src/runtime/"
 local data=assert(loadfile(runtime.."NpcSmallGroundSitData.lua"))()
 local sit=assert(loadfile(runtime.."NpcSmallGroundSit.lua","t",setmetatable({
@@ -105,10 +106,16 @@ local function check_values()
         world[i],target[i]={},{}
     end
     local layout=table.concat(scope)
+    local pinned,subset,mask={},{},0
+    for i=1,41 do
+        if i%3==0 or i==1 or i==41 then mask=mask | (1 << (i-1)) end
+        pinned[i],subset[i]={},{}
+    end
     for f=0,#clip.frames-1 do
         for _,mix in ipairs({0,.001,.5,.999999}) do
             if f==#clip.frames-1 and mix~=0 then break end
             assert(compute(layout,clip.rotations,clip.rotation_count,f,mix,parents,world,target))
+            assert(compute(layout,clip.rotations,clip.rotation_count,f,mix,parents,pinned,subset,mask))
             local sample={clip=clip,first=f,mix=mix}
             local prev
             for i=1,41 do
@@ -118,6 +125,12 @@ local function check_values()
                 if i%3==0 then p=mul(prev,localq(parents[2*i],parents[2*i-1])) end
                 assert(pack(wanted)==pack(world[i]),'world')
                 assert(pack(localq(p,wanted))==pack(target[i]),'local')
+                if mask & (1 << (i-1)) ~= 0 then
+                    assert(pack(pinned[i])==pack(world[i]),'selected world')
+                else
+                    assert(next(pinned[i])==nil,'unrequested world')
+                end
+                assert(pack(subset[i])==pack(target[i]),'local rotation missing')
                 prev=wanted
                 direct=direct+1
             end
@@ -145,6 +158,9 @@ local function check_values()
     rejects(layout,r,c,0,.5)
     world[41]={}
     assert(compute(layout,r,c,0,.5,parents,world,target))
+    for _,bad in ipairs({false,1.5,0,-1,"flag"}) do
+        assert(compute(layout,r,c,0,.5,parents,world,target,bad)==nil)
+    end
 end
 check_values()
 
