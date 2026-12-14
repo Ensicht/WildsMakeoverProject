@@ -22,14 +22,16 @@ struct Row { int type{}; unsigned refs=2; Data world{}, rotation{0,0,0,1}, local
 constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.Void","via.Transform",
     "via.GameObject","via.motion.Motion","System.Boolean","System.UInt32",
     "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh",
-    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig","app.NpcCharacter","via.motion.TreeLayer","System.Single"};
+    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig","app.NpcCharacter","via.motion.TreeLayer","System.Single",
+    "via.motion.JointConstraintsLayer","via.motion.IkLeg2.EffectorCtrl"};
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
     "getComponent","getPartsObject","get_Position","get_Valid","get_GameObject",
-    "getLayer","get_MotionBankID","get_MotionID","get_Frame","get_Rotation"};
-constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10,6,18,18,18,4}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5,18,8,8,19,2};
-REFrameworkTypeDefinitionHandle__ types[20]{};
-REFrameworkMethodHandle__ methods[22]{};
+    "getLayer","get_MotionBankID","get_MotionID","get_Frame","get_Rotation",
+    "get_EnabledOverrideUpdateTiming","get_Pause","get_BlendRate","get_FootPositionCtrl","get_LeftFootPos","get_RightFootPos"};
+constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4,10,10,6,18,18,18,4,20,20,20,15,15,15}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1,7,5,18,8,8,19,2,7,7,19,21,1,1};
+REFrameworkTypeDefinitionHandle__ types[22]{};
+REFrameworkMethodHandle__ methods[28]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
 REFrameworkTDBTypeDefinition td{};
@@ -38,7 +40,7 @@ REFrameworkTDBMethod fn{};
 REFrameworkManagedObject mo{};
 REFrameworkSDKData sdk{};
 REFrameworkPluginFunctions api{};
-std::array<Row,32> items{};
+std::array<Row,80> items{};
 unsigned db{},epoch=3;
 int reject=-1,writes{},nReads{};
 bool constructed=true,valid=true,rotate_owner=false,heels=false,lifting=false;
@@ -52,7 +54,36 @@ int layer_index{},layer_invocations{};
 unsigned bank_id{},motion_id{};
 // REF 调用包装器会把返回的 System.Single 提升为 double。
 double motion_time{};
+Row groundLayer{},groundIk{};
+unsigned groundCount{};
+std::uint8_t overrideLayer{},paused{},currentMode{};
+double blend{};
+int ground_data(lua_State* l) {
+    if (leases!=0) return luaL_error(l,"unreleased object");
+    const auto mask=static_cast<unsigned>(luaL_checkinteger(l,1));
+    overrideLayer=mask&1;
+    paused=(mask>>1)&1;
+    blend=luaL_checknumber(l,2);
+    currentMode=static_cast<std::uint8_t>(luaL_checkinteger(l,3));
+    groundLayer.type=(mask&4)?4:20;
+    groundIk.type=(mask&8)?4:15;
+    groundLayer.refs=(mask&16)?0:2;
+    groundIk.refs=(mask&32)?0:2;
+    for (int j=0;j<3;++j) {
+        groundIk.local[j]=static_cast<float>(luaL_checknumber(l,4+j));
+        groundIk.world[j]=static_cast<float>(luaL_checknumber(l,7+j));
+    }
+    attempt=0;
+    failAt=static_cast<int>(luaL_optinteger(l,10,0));
+    db=(mask>>6)&1u;
+    lua_pushlightuserdata(l,&groundLayer);lua_pushlightuserdata(l,&groundIk);
+    lua_pushinteger(l,groundCount);
+    groundCount=0;
+    return 3;
+}
 Row* row(void* p) {
+    if (p==&groundLayer) return &groundLayer;
+    if (p==&groundIk) return &groundIk;
     for (auto& item:motion_layers) if (p==&item) return &item;
     if (p==&actor) return &actor;
     for (auto& x:rigGraph) if (p==&x) return &x;
@@ -117,7 +148,14 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     if (args||bytes) std::abort();
     if (k>=1 && k<=4 && ++nReads== -reject && reject< -1) return REFRAMEWORK_ERROR_EXCEPTION;
     const auto copy=[=](const auto& data){std::memcpy(ret,&data,sizeof(data));};
+    if (k>=22) ++groundCount;
     switch(k) {
+        case 22:copy(overrideLayer);break;
+        case 23:copy(paused);break;
+        case 24:copy(blend);break;
+        case 25:copy(currentMode);break;
+        case 26:copy(groundIk.local);break;
+        case 27:copy(groundIk.world);break;
         case 0:copy(&items[0]);break;
         case 14:case 1:copy(r->world);break;
         case 21:case 2:copy(r->rotation);break;
@@ -134,8 +172,8 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     return 0;
 }
 void prepare() {
-    for (int i=0;i<20;++i) types[i].unused=i;
-    for (int i=0;i<22;++i) methods[i].unused=i;
+    for (int i=0;i<22;++i) types[i].unused=i;
+    for (int i=0;i<28;++i) methods[i].unused=i;
     actor.type=17;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
     for (int i=0;i<6;++i) rigGraph[i].type=14+i%3;
@@ -148,10 +186,10 @@ void prepare() {
     functions.get_tdb=[]()->Db{return dbs+db;};
     functions.typeof_=[](const char*)->Object{return nullptr;};
     database.find_type=[](Db,const char* n)->Type{
-        for (int i=0;i<20;++i) if (!std::strcmp(n,classes[i])) return types+i;
+        for (int i=0;i<22;++i) if (!std::strcmp(n,classes[i])) return types+i;
         return nullptr;
     };
-    database.get_type=[](Db,unsigned i)->Type{return i<20?types+i:nullptr;};
+    database.get_type=[](Db,unsigned i)->Type{return i<22?types+i:nullptr;};
     database.find_type_by_fqn=database.get_type;
     td.get_index=[](Type t)->unsigned{return static_cast<unsigned>(t->unused);};
     td.get_fqn=td.get_index;
@@ -163,10 +201,10 @@ void prepare() {
         std::memcpy(dest,n,*out+1);
         return 0;
     };
-    td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8;};
-    td.get_valuetype_size=[](Type t)->unsigned{return t==types+1?12u:16u;};
+    td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8||t==types+21;};
+    td.get_valuetype_size=[](Type t)->unsigned{return t==types+21?1u:(t==types+1?12u:16u);};
     td.find_method=[](Type t,const char* name)->Method{
-        for (int i=0;i<22;++i) {
+        for (int i=0;i<28;++i) {
             if (t!=types+owners[i] && !(t==types+17 && owners[i]==10)) continue;
             const char* full=i==5?"set_LocalPosition(via.vec3)":i==6?"set_LocalRotation(via.Quaternion)":
                 i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":
@@ -292,7 +330,22 @@ int main(int argc,char** args) {
     lua_register(l,"motion_case",motion_case);
     lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin","wmp_joint_read_bind","wmp_joint_read_batch"}) {
+    lua_register(l,"ground_data",ground_data);
+    lua_register(l,"restore_input",([](lua_State* state_ptr){
+        const auto count=lua_rawlen(state_ptr,1); if(count>41) return luaL_error(state_ptr,"number of channels");
+        for (std::size_t j=0;j<count;++j) {
+            lua_rawgeti(state_ptr,1,j+1);
+            unsigned k=0;
+            for(auto key:{"x","y","z","w"}) {
+                lua_getfield(state_ptr,-1,key);
+                items[15+j].local_rot[k++]=static_cast<float>(luaL_checknumber(state_ptr,-1));
+                lua_pop(state_ptr,1);
+            }
+            lua_pop(state_ptr,1);
+        }
+        return 0;
+    }));
+    for (auto k:{"wmp_seated_loop_bind","wmp_joint_rotation_bind","wmp_ground_current","wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current","wmp_actor_root_current","wmp_ground_animation","wmp_seated_origin","wmp_joint_read_bind","wmp_joint_read_batch"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     lua_pushcfunction(l,symbol<lua_CFunction>(lib,"wmp_seated_sample"));

@@ -84,24 +84,19 @@ inline bool collect_rotations(lua_State* l,Frame& frame) {
     return true;
 }
 
-inline int submit(lua_State* l) {
-    const auto a=sdk;
-    Frame frame{};
-    if (lua_gettop(l)!=2 || !available(a) || !collect_joints(l,frame)
-        || lua_tointeger(l,lua_upvalueindex(Count))!=static_cast<lua_Integer>(frame.count)
-        || !collect_rotations(l,frame)) return proxy_write::untouched(l);
-    const Metadata m{
-        static_cast<Database>(pointer(l,lua_upvalueindex(Db))),
-        static_cast<Type>(pointer(l,lua_upvalueindex(JointType))),
-        static_cast<Method>(pointer(l,lua_upvalueindex(Setter)))};
+// 首次提交前失败可以用旧入口。一旦调用 setter，只记录写完的前缀，
+// 不让调用者再提交同一帧。普通坐姿和循环坐稳共用这段逻辑。
+struct Submission {
+    bool started{}, complete{};
+    unsigned count{};
+};
+inline Submission commit(const Api* a, Frame& frame, const Metadata& m) {
     bool checked{};
     try {
         const auto check=[&]() {return current(a,frame,m);};
-        if (!visibility::memory_guard(check,&checked) || !checked) return proxy_write::untouched(l);
-    } catch (...) {return proxy_write::untouched(l);}
+        if (!visibility::memory_guard(check,&checked) || !checked) return {};
+    } catch (...) {return {};}
 
-    // 与原逐行逻辑一致，只有正常返回的 setter 才更新归还记录。
-    // 首笔已进入也不能重试。显式保存每次确认的进度，故障边界退出后仍能取回前缀。
     volatile unsigned completed=0;
     bool success{};
     try {
@@ -114,10 +109,25 @@ inline int submit(lua_State* l) {
         };
         if (!visibility::memory_guard(write,&success)) success=false;
     } catch (...) {success=false;}
-    if (!success) {
+    return {true,success,completed};
+}
+
+inline int submit(lua_State* l) {
+    const auto a=sdk;
+    Frame frame{};
+    if (lua_gettop(l)!=2 || !available(a) || !collect_joints(l,frame)
+        || lua_tointeger(l,lua_upvalueindex(Count))!=static_cast<lua_Integer>(frame.count)
+        || !collect_rotations(l,frame)) return proxy_write::untouched(l);
+    const Metadata m{
+        static_cast<Database>(pointer(l,lua_upvalueindex(Db))),
+        static_cast<Type>(pointer(l,lua_upvalueindex(JointType))),
+        static_cast<Method>(pointer(l,lua_upvalueindex(Setter)))};
+    const auto result=commit(a,frame,m);
+    if (!result.started) return proxy_write::untouched(l);
+    if (!result.complete) {
         lua_pushboolean(l,0);
         lua_pushvalue(l,lua_upvalueindex(Partial));
-        lua_pushinteger(l,static_cast<lua_Integer>(completed));
+        lua_pushinteger(l,static_cast<lua_Integer>(result.count));
         return 3;
     }
     lua_pushboolean(l,1);

@@ -208,6 +208,56 @@ function M.loop_rows(frame)
         lengths.L[1]+lengths.L[2]+lengths.R[1]+lengths.R[2]
 end
 
+-- 循环坐姿只对外提供躯干和手臂会用到的中间值。切回 Lua、起身或离场时，
+-- 先交还每行的原始值和已写入的值。交还时不操作游戏关节。
+local function bind_loop(rows,options,clip,track,spec,dirs,temps,owner,limit)
+    if not (owner and rows.handles and rows.world_slots and rows.hip == rows[1] and rows.hip.sampled_parent) then return end
+    local evaluate,commit,restore = options.seated_loop(rows.handles,spec,clip.rotations,
+        clip.rotation_count,rows.world_slots,owner,limit)
+    if not (evaluate and commit and restore) then return end
+    local targets,slots,parent = {},{},{}
+    for i=1,#rows do
+        targets[i] = temps[i]
+        if rows.world_slots & (1 << (i-1)) ~= 0 then slots[#slots+1]=i end
+    end
+    local own=false
+    local function leave(failed)
+        if not own then return end
+        for i=1,#rows do
+            local a,b,c,d,e,f,g,h,x,y,z,w=restore(i)
+            local row=rows[i]
+            local orig,last=row.saved_original,row.last_rotation
+            orig.x,orig.y,orig.z,orig.w=a,b,c,d
+            last.x,last.y,last.z,last.w=e,f,g,h
+            row.original,row.written=a and orig,e and last
+            if failed and rows.world_slots & (1 << (i-1)) == 0 then
+                local q=targets[i]
+                q.x,q.y,q.z,q.w=x,y,z,w
+            end
+        end
+        own=false
+    end
+    local function step(sample,heading)
+        if sample.clip~=clip or sample.source or track.rotation_components~=original_components then return end
+        local entering
+        if not own then entering=rows end
+        local success=evaluate(sample.first,sample.mix,heading,dirs,temps,parent,entering)
+        if not success then return success end
+        own=true
+        for _,i in ipairs(slots) do targets[i]=temps[i] end
+        return targets,dirs[1],dirs,parent
+    end
+    local function write(rotations)
+        if not own or rotations~=targets then return false end
+        local done=commit(rotations)
+        if done then return true end
+        leave(true)
+        if done==false then error("Invoke threw an exception",0) end
+        return false
+    end
+    return {step=step,commit=write,leave=leave}
+end
+
 function M.prepare_seated_rows(rows, options)
     local track = options.ground_track or M
     local compute = options.seated_sample
@@ -228,6 +278,11 @@ function M.prepare_seated_rows(rows, options)
         rotations[i] = {x=0,y=0,z=0,w=0}
     end
     local spec = table.concat(layout)
+    if rows.handles and type(options.seated_loop)=="function" then
+        rows.bind_loop=function(owner,limit)
+            return bind_loop(rows,options,clip,track,spec,directions,rotations,owner,limit)
+        end
+    end
     return function(sample,heading)
         if sample.clip~=clip or sample.source or track.rotation_components~=original_components then return end
         inputs[0] = heading

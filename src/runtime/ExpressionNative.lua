@@ -317,15 +317,22 @@ function Native.new(sdk, origin_reader, context)
         end
         return value
     end
+    -- 只复用两个常见类型的分类，不保留角色或位置。组件每次仍查当前根。
+    local simple, component_type
     local function game_object(value)
         value = subject(value)
         if not value then return end
         local definition = object_type(value)
+        if simple and simple == definition then return value end
+        if component_type and component_type == definition then return managed_read(value, "get_GameObject") or value end
         local name = definition:get_full_name()
         local is_component = game_object_methods[name]
         if is_component == nil then
             is_component = definition:get_method("get_GameObject") ~= nil
             game_object_methods[name] = is_component
+        end
+        if type(definition) == "userdata" then
+            if is_component then component_type = definition else simple = definition end
         end
         return is_component and managed_read(value, "get_GameObject") or value
     end

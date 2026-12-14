@@ -4302,13 +4302,17 @@ local nonhuman_family = (function()
     function helper.bind_adult_head(root, entry, pending)
         -- A new native assembly can replace HeadCtrl while keeping the actor.
         local previous_release = entry.retire_adult_head
-        local key = tostring(entry.character)
-        local function owns_actor() return registered[key] == entry end
-        -- Resolve the registered NPC's own typed getter before consulting the
-        -- replaceable LookAtWorker stored on its Core.
-        local release, reason, actual_type = attach_head(function(current)
-            if current() then return native_character_head(entry.character) end
-        end, entry.scene_generation, owns_actor, entry)
+        -- 定期复查只复用本登记的解析函数。每次仍重新取得角色和实际控制器。
+        local owns_actor, direct = entry.head_owner, entry.head_resolver
+        if not owns_actor then
+            local key = tostring(entry.character)
+            owns_actor = function() return registered[key] == entry end
+            direct = function(current)
+                if current() then return native_character_head(entry.character) end
+            end
+            entry.head_owner, entry.head_resolver = owns_actor, direct
+        end
+        local release, reason, actual_type = attach_head(direct, entry.scene_generation, owns_actor, entry)
         local source, direct_reason, direct_type = "native_character", reason, actual_type
         if not release and (reason == "controller_unavailable" or reason == "controller_type_mismatch") then
             source = "core_worker"
@@ -4846,6 +4850,13 @@ local nonhuman_ik = (function()
     local apply_retarget = retarget.new(native_leg_env)
     API.release_npc_retarget = retarget.new_release(native_leg_env)
     native_leg_env.prepare_placement = nonhuman_family.prepare_adult_placement
+    -- 每次复查仍读取当前的两个约束层、控制模式和足部位置。
+    local check = API.native("wmp_ground_current")
+    if check and type(sdk.to_ptr) == "function" then
+        native_leg_env.check = function(object, ...)
+            if type(object) == "userdata" then return check(sdk.to_ptr(object), ...) end
+        end
+    end
     local apply_adult_support = retarget.new_support(native_leg_env)
     if re and re.on_script_reset then
         re.on_script_reset(function()
@@ -5717,6 +5728,7 @@ local nonhuman_forefoot = (function()
             options.joint_rotation_bind = API.native("wmp_joint_rotation_bind")
             options.seated_origin = API.native("wmp_seated_origin")
             options.seated_sample = API.native("wmp_seated_sample")
+            options.seated_loop = API.native("wmp_seated_loop_bind")
             options.seated_hands = API.native("wmp_seated_hands")
             options.linked_walk = API.native("wmp_linked_walk")
             options.linked_drive = API.native("wmp_linked_drive")

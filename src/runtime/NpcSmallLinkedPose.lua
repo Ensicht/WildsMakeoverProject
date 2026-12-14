@@ -140,7 +140,7 @@ local function joint_batches(sdk_api,options,owner,call)
                 return ok and complete == true
             end
         end
-        return add,finish,out
+        return add,finish,out,joints
     end
 
     local function drive(sides, hip, local_hip)
@@ -165,7 +165,7 @@ local function joint_batches(sdk_api,options,owner,call)
     end
 
     local function upper(rows)
-        local add,finish = plan()
+        local add,finish,_,handles = plan()
         for _,row in ipairs(rows) do
             row.sampled = add(row.joint,"r")
             row.saved_original = {}
@@ -174,6 +174,7 @@ local function joint_batches(sdk_api,options,owner,call)
                 if row.ancestor then row.sampled_before = add(row.ancestor.joint,"R") end
             end
         end
+        if options.seated_loop then rows.handles=handles end
         return finish()
     end
 
@@ -1141,7 +1142,16 @@ local function body_targets(rows, sample, track, heading, call, weight, local_ro
     -- rows 在此绑定上不变，每个父级总是早于子级求解，未完成时不提交。
     local world, targets = rows.world, rows.targets
     local hip, sampled_parent
-    local sampled = rows.read_body and rows.read_body()
+    local skip_batch
+    if rows.loop then
+        if weight==0 and sample.kind=="loop" then
+            local poses,root,dirs,parent=rows.loop.step(sample,heading)
+            if poses then return poses,root,dirs,parent end
+            skip_batch=poses==false
+        end
+        rows.loop.leave()
+    end
+    local sampled = not skip_batch and rows.read_body and rows.read_body()
     if sampled and weight==0 and sample.kind=="loop" and rows.sample_loop then
         local directions, values = rows.sample_loop(sample,heading)
         if directions then
@@ -1491,6 +1501,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
 
     local body, sit_hip, arms, submit_rotations
     local function restore_sit()
+        if body and body.loop then body.loop.leave() end
         if not sit_hip then return end
         local current = local_position(hip)
         if current and length(sub(current,sit_hip.output))<1e-5 then
@@ -1591,12 +1602,17 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             if not expose and ownership and options then
                 local ok,writer = pcall(prepare_rotation_writer,sdk_api,options,root_transform,body)
                 if ok then submit_rotations = writer end
+                if submit_rotations and body.bind_loop and body.hip and body.hip.parent==hip_parent then
+                    local ready,loop = pcall(body.bind_loop,origin_transform,rotation_dot_limit)
+                    if ready then body.loop=loop end
+                end
             end
         end
 
         local weight = ground_track.standing_weight(sample,vec)
         local standing, cached_drivers, hip_parent_rotation
         if weight > 0 then
+            if body.loop then body.loop.leave() end
             local parent = world(hip_parent)
             hip_parent_rotation = parent.q
             cached_drivers = {{}, {}}
@@ -1659,7 +1675,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         sit_hip = last_sit
         owned_lift,owned_input,owned_output = nil,nil,nil
         set_position:call(hip,new_vector(position.x,position.y,position.z))
-        if not (submit_rotations and submit_rotations(rotations)) then
+        if not ((body.loop and body.loop.commit(rotations)) or (submit_rotations and submit_rotations(rotations))) then
             for i,row in ipairs(body) do
                 local q = rotations[i]
                 set_rotation:call(row.joint,new_rotation(q.w,q.x,q.y,q.z))

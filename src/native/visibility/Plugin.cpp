@@ -50,3 +50,5 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 #include "SeatedHands.hpp"
 #include "LinkedDrive.hpp"
 #include "HeelDrive.hpp"
+#include "GroundReview.hpp"
+#include "SeatedLoop.hpp"

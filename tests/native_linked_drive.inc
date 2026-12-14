@@ -616,3 +616,6 @@ do
     assert(not weak[1] and not weak[2] and not weak[3])
     print("PASS prepared joint reads",total,"fresh values, interrupted reads and binding release")
 end
+
+dofile("tests/native_ground_review.inc")
+dofile("tests/native_seated_loop.inc")

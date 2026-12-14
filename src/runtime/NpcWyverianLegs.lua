@@ -107,6 +107,7 @@ local function support_layer(constraints, read, index, asset, measured, verified
         if normalized(path) ~= (measured and measured_support or fixed_support) .. asset then return end
         if verified then verified[index] = path end
     end
+    if verified and verified.check and verified.check(layer) then return layer end
     if read(layer, "get_EnabledOverrideUpdateTiming") == true
         and read(layer, "get_Pause") == false and read(layer, "get_BlendRate") == 1 then
         return layer
@@ -151,6 +152,7 @@ local function controls_for(env, ik, read, lift, height, shifts)
         return matches(key, y, z)
     end
     local function current()
+        if env.check and env.check(ik, desired, lift, left_z, right_z) then return true end
         return matches(mode, desired) and matches(left, lift, left_z) and matches(right, lift, right_z)
     end
     local function release()
@@ -208,7 +210,7 @@ local function coherent_placement(env, root, transform, ik, constraints, first, 
     local set_timing = "set_OverrideUpdateTiming(via.motion.ConstraintsUpdate)"
     local current_targets, apply_targets, restore_targets, toggle, resize = controls_for(env, ik, read, lift, height, shifts)
 
-    local verified = {}
+    local verified = {check=env.check}
     local function owned_layer(current_root)
         if env.address(current_root) ~= root_id
             or env.address(env.component(current_root, "via.motion.JointConstraints")) ~= constraints_id then return end
