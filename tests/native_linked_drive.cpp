@@ -37,7 +37,7 @@ REFrameworkPluginFunctions api{};
 std::array<Row,32> items{};
 unsigned db{},epoch=3;
 int reject=-1,writes{},nReads{};
-bool constructed=true,valid=true,rotate_owner=false;
+bool constructed=true,valid=true,rotate_owner=false,heels=false;
 Row* row(void* p) {
     for (auto& x:items) if (p==&x) return &x;
     return nullptr;
@@ -48,7 +48,9 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     const auto k=m->unused;
     if (k==5||k==6) {
         if (!args || bytes!=sizeof(void*) || reinterpret_cast<std::uintptr_t>(args[0])%16) std::abort();
-        if (r!=&items[15+writes/2] || k!=5+writes%2) std::abort();
+        if (heels) {
+            if (r!=&items[15+writes] || k!=6) std::abort();
+        } else if (r!=&items[15+writes/2] || k!=5+writes%2) std::abort();
         ++writes;
         if (writes==reject) return REFRAMEWORK_ERROR_EXCEPTION;
         std::memcpy((k==5?r->local:r->local_rot).data(),args[0],k==5?12:16);
@@ -142,6 +144,7 @@ int status(lua_State* l) {
         db=lua_toboolean(l,2)?1u:0u;
         valid=!lua_toboolean(l,3);constructed=!lua_toboolean(l,4);rotate_owner=lua_toboolean(l,5)!=0;
         items[15].refs=lua_toboolean(l,6)?0u:2u;
+        heels=lua_toboolean(l,7)!=0;
         writes=nReads=0;
     }
     lua_pushinteger(l,writes);lua_pushinteger(l,nReads);
@@ -167,7 +170,7 @@ int main(int argc,char** args) {
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
     lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

@@ -2,7 +2,7 @@
 local Binding = {}
 
 -- 批读和批写只在本次挂接时准备。左右脚的数据表由当前角色独占。
--- 实际四元数与贴地角仍由原来的解算函数计算。
+-- 当前参考值随帧传入。两脚均能读取且求解成功后才允许写入。
 local function prepare_pair(sdk, owner, left, right, access)
     if type(sdk.to_ptr) ~= "function" or not access
         or type(access.read_bind) ~= "function" or type(access.read) ~= "function"
@@ -33,7 +33,14 @@ local function prepare_pair(sdk, owner, left, right, access)
         -- setter 一旦开始，沿用原来的错误处理，不能在同一帧把左脚重复写一遍。
         error("Invoke threw an exception",0)
     end
-    return sample, submit
+    local drive
+    if type(access.drive) == "function" then
+        local ok, update = pcall(access.drive, target, transform, source)
+        if ok and type(update) == "function" then
+            drive = function() return update(target, source, left.reference, right.reference) end
+        end
+    end
+    return sample, submit, drive
 end
 
 function Binding.new(sdk, read, root_transform, owns_joints, sole, profile, access)
@@ -70,7 +77,7 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile, acce
 
     local new_rotation = Quaternion.new
     local left,right = shoes[1],shoes[2]
-    local ready, sample, submit = pcall(prepare_pair, sdk, root_transform, left, right, access)
+    local ready, sample, submit, drive = pcall(prepare_pair, sdk, root_transform, left, right, access)
     if not ready then sample, submit = nil, nil end
     local function missing_pose(shoe)
         local current, reason = owns_joints(true, shoe)
@@ -82,6 +89,11 @@ function Binding.new(sdk, read, root_transform, owns_joints, sole, profile, acce
         local owned, reason = owns_joints(false)
         if not owned then return reason or "rebind" end
         -- 两侧都就绪才写入。中间值只保留在本次调用的局部变量中。
+        if drive then
+            local applied, side = drive()
+            if applied then return "applied" end
+            if applied == false then return missing_pose(side == 1 and left or right) end
+        end
         local a,b,missing
         if sample then
             a,b,missing = sample()

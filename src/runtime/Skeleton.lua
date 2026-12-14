@@ -5670,6 +5670,7 @@ local nonhuman_forefoot = (function()
                         read_bind = API.native("wmp_joint_read_bind"),
                         read = API.native("wmp_joint_read_batch"),
                         rotate_bind = API.native("wmp_joint_rotation_bind"),
+                        drive = API.native("wmp_heel_drive"),
                     })
                 if tick and tick() == "applied" then return tick,reset end
                 return

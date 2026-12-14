@@ -119,3 +119,39 @@ for _,thigh in ipairs({.18,.27,.36}) do
     end
 end
 print("PASS",count,"same double lift, exact float outputs on both sides, 24 ordered writes, reference loss, epoch and partial failures")
+local reference=assert(loadfile("src/runtime/NpcAdultSoleReference.lua"))().idle
+local math_heel=assert(loadfile("src/runtime/NpcAdultSolePose.lua"))()
+local heels={target[1],target[2]}
+local ankles={source[1],source[2]}
+local update=assert(wmp_heel_drive(heels,owner,ankles))
+local function set_ankle(i,angle)
+    local v={x=rounded(.6*math.sin(angle)),y=rounded(.8*math.sin(angle)),z=0.,w=rounded(math.cos(angle))}
+    joint(3+i,0,0,0,v.x,v.y,v.z,v.w,0,0,0)
+    return v
+end
+local r1,r2=reference.L.foot, reference.R.foot
+local function compare_heel(index,ref,driven)
+    local q=math_heel.local_heel(ref,driven)
+    local _,_,_,_,a,b,c,d=joint(index)
+    assert(string.pack("ffff",q.x,q.y,q.z,q.w)==string.pack("ffff",a,b,c,d))
+end
+for i=1,5000 do
+    status(0,false,false,false,false,false,true)
+    local a,b=set_ankle(1,(i-2500)*.002),set_ankle(2,i*.013)
+    assert(update(heels,ankles,r1,r2))
+    local writes,reads=status()
+    assert(writes==2 and reads==2)
+    compare_heel(15,r1,a)
+    compare_heel(16,r2,b)
+    if i%3==0 then r1,r2=r2,r1 end
+end
+status(-2)
+local result,index=update(heels,ankles,r1,r2)
+assert(result==false and index==2 and status()==0)
+status(0,true)
+assert(update(heels,ankles,r1,r2)==nil and status()==0)
+status(0)
+assert(update(heels,ankles,r1,{x=0,y=0,z=0,w=1})==nil and status()==0)
+status(2,false,false,false,false,false,true)
+assert(not pcall(update,heels,ankles,r1,r2) and status()==2)
+print("PASS",5000,"heel pairs match both float rotations, including live reference changes and partial failure")
