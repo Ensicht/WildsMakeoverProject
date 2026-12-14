@@ -6,6 +6,15 @@
 namespace wmp::pose_owner {
 using namespace joint_batch;
 
+inline Method getter(const Api* a,Type type,const char* name,Type result) {
+    const auto method=a->type_definition->find_method(type,name);
+    const auto api=a->method;
+    if (!method || api->is_static(method) || api->get_num_params(method)!=0
+        || api->get_declaring_type(method)!=type || api->get_return_type(method)!=result
+        || !api->get_name(method) || std::string_view(api->get_name(method))!=name) return nullptr;
+    return method;
+}
+
 struct Access {
     Database db{};
     Type root{}, motion{}, transform{};
@@ -19,24 +28,16 @@ struct Access {
         next.motion=exact(a,database,"via.motion.Motion");
         const auto flag=exact(a,database,"System.Boolean"), count=exact(a,database,"System.UInt32");
         if (!next.root || !next.motion || !flag || !count) return false;
-        const auto getter=[&](Type type,const char* name,Type result)->Method {
-            const auto method=a->type_definition->find_method(type,name);
-            const auto api=a->method;
-            if (!method || api->is_static(method) || api->get_num_params(method)!=0
-                || api->get_declaring_type(method)!=type || api->get_return_type(method)!=result
-                || !api->get_name(method) || std::string_view(api->get_name(method))!=name) return nullptr;
-            return method;
-        };
-        next.valid=getter(next.root,"get_Valid",flag);
-        next.built=getter(next.motion,"get_JointsConstructed",flag);
-        next.epoch=getter(next.motion,"get_SkeletonConstructCount",count);
+        next.valid=getter(a,next.root,"get_Valid",flag);
+        next.built=getter(a,next.motion,"get_JointsConstructed",flag);
+        next.epoch=getter(a,next.motion,"get_SkeletonConstructCount",count);
         const auto vec=exact(a,database,"via.vec3");
         next.transform=exact(a,database,"via.Transform");
         if (next.transform && vec && a->type_definition->is_valuetype(vec)) {
             const auto w=a->type_definition->get_valuetype_size(vec);
             if (w==12 || w==16) {
-                next.current=getter(next.root,"get_Transform",next.transform);
-                next.scale=getter(next.transform,"get_Scale",vec);
+                next.current=getter(a,next.root,"get_Transform",next.transform);
+                next.scale=getter(a,next.transform,"get_Scale",vec);
             }
         }
         if (!next.valid || !next.built || !next.epoch || database!=a->functions->get_tdb()) return false;

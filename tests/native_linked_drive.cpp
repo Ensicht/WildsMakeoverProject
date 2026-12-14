@@ -24,10 +24,10 @@ constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.
     "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh"};
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
-    "getComponent","getPartsObject"};
-constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5};
+    "getComponent","getPartsObject","get_Position"};
+constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1};
 REFrameworkTypeDefinitionHandle__ types[14]{};
-REFrameworkMethodHandle__ methods[14]{};
+REFrameworkMethodHandle__ methods[15]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
 REFrameworkTDBTypeDefinition td{};
@@ -53,7 +53,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     if (!r || !ret || len!=129 || r->type!=owners[m->unused]) std::abort();
     const auto k=m->unused;
     if (failAt && ++attempt==failAt) return REFRAMEWORK_ERROR_EXCEPTION;
-    if (k>=12) {
+    if (k==12 || k==13) {
         if (!args || bytes!=sizeof(void*)) std::abort();
         auto value=args[0];
         Row* result{};
@@ -88,7 +88,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     const auto copy=[=](const auto& data){std::memcpy(ret,&data,sizeof(data));};
     switch(k) {
         case 0:copy(&items[0]);break;
-        case 1:copy(r->world);break;
+        case 14:case 1:copy(r->world);break;
         case 2:copy(r->rotation);break;
         case 3:copy(r->local);break;
         case 4:copy(r->local_rot);break;
@@ -103,7 +103,7 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
 }
 void prepare() {
     for (int i=0;i<14;++i) types[i].unused=i;
-    for (int i=0;i<14;++i) methods[i].unused=i;
+    for (int i=0;i<15;++i) methods[i].unused=i;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
     faceGraph[0].type=9;
     faceGraph[1].type=faceGraph[2].type=5;
@@ -132,7 +132,7 @@ void prepare() {
     td.is_valuetype=[](Type t){return t==types+1||t==types+2||t==types+7||t==types+8;};
     td.get_valuetype_size=[](Type t)->unsigned{return t==types+1?12u:16u;};
     td.find_method=[](Type t,const char* name)->Method{
-        for (int i=0;i<14;++i) {
+        for (int i=0;i<15;++i) {
             if (t!=types+owners[i]) continue;
             const char* full=i==5?"set_LocalPosition(via.vec3)":i==6?"set_LocalRotation(via.Quaternion)":
                 i==12?"getComponent(System.Type)":i==13?"getPartsObject(System.UInt32)":names[i];
@@ -144,7 +144,7 @@ void prepare() {
     fn.is_static=[](Method){return false;};
     fn.get_declaring_type=[](Method m)->Type{return types+owners[m->unused];};
     fn.get_return_type=[](Method m)->Type{return types+results[m->unused];};
-    fn.get_num_params=[](Method m)->unsigned{return m==methods+5||m==methods+6||m->unused>=12?1u:0u;};
+    fn.get_num_params=[](Method m)->unsigned{return m==methods+5||m==methods+6||(m->unused==12||m->unused==13)?1u:0u;};
     fn.get_params=[](Method m,REFrameworkMethodParameter* param,unsigned len,unsigned* n) {
         if (!fn.get_num_params(m) || len<sizeof(*param)) return 1;
         param->t=types+(m==methods+5?1:m==methods+6?2:m==methods+12?11:8);
@@ -216,7 +216,7 @@ int main(int argc,char** args) {
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

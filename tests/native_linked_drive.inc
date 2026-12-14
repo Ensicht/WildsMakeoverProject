@@ -300,3 +300,25 @@ do
     end
     print("PASS both arms 2500 active poses, degenerate links, malformed bindings and weights")
 end
+
+-- 每轮使用当前 Transform，原对象换位、切换类型库、异常都不能留下引用。
+do
+    local point = wmp_expression_position
+    for i=1,2000 do
+        local alternate=i%2==0
+        status(0,i%3==0,false,false,alternate)
+        joint(alternate and 3 or 0, i*.375, -i*.125, i%11, 0,0,0,1, 0,0,0)
+        local x,y,z=point(root)
+        assert(x==i*.375 and y==-i*.125 and z==i%11)
+    end
+    status(0,false,true)
+    assert(not point(root))
+    status(0)
+    for i=1,3 do
+        face_check(0,i)
+        assert(not point(root))
+    end
+    face_check(0)
+    assert(not point(motion) and not point(nil) and not point(root,root))
+    print("PASS 2000 expression position samples, replacements, TDB refresh, failed reads and balanced leases")
+end
