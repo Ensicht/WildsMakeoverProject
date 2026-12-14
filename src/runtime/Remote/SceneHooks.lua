@@ -26,8 +26,20 @@ function SceneHooks.install(sdk, handler)
         end)
         assert(result ~= false, "lifecycle Hook registration failed")
     end
+    -- 快速移动会多次准备黑屏，但实际加载前的通知只发生一次。
+    -- 该通知只用于加载期收尾。缺少时仍保留正常装配与通用加载路径。
+    local ok, installed = pcall(function()
+        local td = sdk.find_type_definition("app.PlayerManager")
+        local method = td and td:get_method("evLoadBefore_FastTravel")
+        if not method or method:get_num_params() ~= 0
+            or method:get_return_type():get_full_name() ~= "System.Void" then return false end
+        return sdk.hook(method, function() end, function(retval)
+            if active then handler("travel_load", "app.PlayerManager.evLoadBefore_FastTravel") end
+            return retval
+        end) ~= false
+    end)
     active = true
-    return #methods
+    return #methods + (ok and installed and 1 or 0)
 end
 
 return SceneHooks

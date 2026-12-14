@@ -228,3 +228,19 @@ assert(not transition.update() and not runtime.is_scene_transition_active())
 assert(runtime.performance.scene_transition_resumes == 1)
 assert(runtime.performance.scene_quarantine_releases == 1, "stable resume repeated retirement")
 print("PASS UBS scene quarantine waits for Loading, releases old actors and baselines once, and resumes separately")
+
+-- 游戏允许快速移动不设置通用 Loading。只有该次移动的原生窗口才可释放旧骨架。
+do
+    local registered=upvalue(runtime.has_scene_references,"registered")
+    registered.previous={character={}}
+    assert(transition.mark_start("app.mcFastTravel.setupLoadingEvent",true))
+    assert(not ubs:retire_loading_scene("fast_travel"))
+    assert(transition.update())
+    assert(not ubs:retire_loading_scene())
+    assert(ubs:retire_loading_scene("fast_travel") and runtime.is_scene_transition_active())
+    assert(not transition.mark_end("app.PlayerManager.evSceneLoadEnd_FastTravel()"))
+    assert(not ubs:retire_loading_scene("fast_travel"))
+    assert(transition.mark_end("app.CameraManager.onSceneLoadFadeIn",true))
+    assert(not transition.update() and not runtime.is_scene_transition_active())
+    assert(runtime.performance.scene_loading_quarantine_releases==2)
+end

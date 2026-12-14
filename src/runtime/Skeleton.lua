@@ -752,11 +752,14 @@ function API.has_scene_references()
 end
 
 -- 主 Lua 调度器确认正在加载后才撤销已停用的包装引用。这里不执行骨架操作，也不提前恢复登记。
-function API.retire_loading_scene()
+function API.retire_loading_scene(window)
     if not scene_transition.active then return not API.has_scene_references() end
     local generation = scene_generation
+    -- 仅释放已经隔离的旧登记。快速移动还须处于本套骨架实际观察到的装载段。
+    local travel = window == "fast_travel" and scene_transition.requires_fade_in
+        and not scene_transition.fast_travel_end and not scene_transition.end_seen
     if scene_transition.pending_quarantine or scene_transition.detached_generation ~= generation
-        or scene_transition.read_loading() ~= true
+        or (not travel and scene_transition.read_loading() ~= true)
         or not scene_transition.active or scene_generation ~= generation then return false end
     API.retire_npc_reload_generation()
     if scene_transition.drop_quarantine() > 0 then

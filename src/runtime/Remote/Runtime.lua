@@ -1,6 +1,5 @@
 local Runtime = {}
 Runtime.__index = Runtime
-Runtime.VERSION = "1.3.3-test31"
 local REPORT = "WildsMakeoverProject/HuntersReport.json"
 local CATALOG_WARMUP_WINDOW = 5
 local CATALOG_WARMUP_RETRY = 0.25
@@ -21,6 +20,7 @@ end
 
 function Runtime.new(env, modules, native_override)
     local self = setmetatable({ env = env, modules = modules, now = env.now or os.clock,
+        VERSION = env.wmp_version,
         ready = false, event_loading = false, wait_fade = false, catalog_dirty = true,
         natural_events_only = true,
         errors = {},
@@ -432,8 +432,19 @@ end
 
 function Runtime:scene_event(kind, label)
     if not self.ready then return end
+    if kind == "travel_load" then
+        -- 仅承接本轮已开始的快速移动，重复通知不推进场景代次。
+        if self.wait_fade and self.event_loading and not self.travel_load_ended then
+            self.travel_load_generation = self.selection.generation
+        end
+        return
+    end
+    if kind == "fade_end" or (kind == "end" and label == "app.PlayerManager.evSceneLoadEnd_FastTravel") then
+        self.travel_load_generation, self.travel_load_ended = nil, true
+    end
     if kind == "start" or kind == "black_start" then
         if not self.event_loading then
+            self.travel_load_generation, self.travel_load_ended = nil, false
             self:cancel_catalog_warmup("scene_changed")
             self.state:reset_generation()
             self.live_reload:scene(self.selection.generation)
