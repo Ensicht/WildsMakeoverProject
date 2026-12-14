@@ -302,7 +302,7 @@ local function fixed_id(character)
     if ok and type(id) == "number" then return math.tointeger(id) end
 end
 
-function Native.new(sdk, origin_reader, context, world_position)
+function Native.new(sdk, origin_reader, context)
     context = context or Native.context(sdk)
     local types, game_object_methods = {}, {}
     for _, name in ipairs({ "app.HunterCharacter", "app.NpcCharacter", "app.EventModelSetupper", "app.NpcVisualCreator" }) do
@@ -376,16 +376,15 @@ function Native.new(sdk, origin_reader, context, world_position)
         return npc and "npc" or nil, object_key(npc), identify and fixed_id(character) or nil
     end
     -- 距离策略和采样时机不变。组件、旧接口和未就绪的根仍按原路径读取。
+    local session = _G.WMPStaticSession
+    local world_position = session and session.bindings and session.bindings.wmp_expression_position
     local pointer = type(world_position) == "function" and sdk.to_ptr
     local function position(value)
-        if pointer and pointer == sdk.to_ptr then
-            local current = subject(value)
-            if type(current) == "userdata" then
-                local x, y, z = world_position(pointer(current))
-                if x ~= nil then return x, y, z end
-            end
-        end
         local object = game_object(value)
+        if pointer and pointer == sdk.to_ptr and type(object) == "userdata" then
+            local x, y, z = world_position(pointer(object))
+            if x ~= nil then return x, y, z end
+        end
         if not object or managed_read(object, "get_Valid") ~= true then return end
         local transform = managed_read(object, "get_Transform")
         local point = transform and managed_read(transform, "get_Position")

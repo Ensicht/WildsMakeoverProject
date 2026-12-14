@@ -16,7 +16,7 @@ local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.4-test18"
+Main.VERSION = "1.3.4-test19"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -350,8 +350,7 @@ function Main:install(entry_us)
         -- Resolve metadata once, before activating the creation-input hooks.
         local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes)
         assert(api, failure)
-        local expression = m.ExpressionNative.new(env.sdk, function() return reader:origin() end, nil,
-            native_session and native_session.bindings and native_session.bindings.wmp_expression_position)
+        local expression = m.ExpressionNative.new(env.sdk, function() return reader:origin() end)
         expression.now, expression.settings = self.hunters.runtime.now, self.store.value.performance
         expression.view = m.ExpressionView.new(expression.view_projection, expression.head_position)
         self.expression_policy = m.ExpressionPolicy.new(expression)
