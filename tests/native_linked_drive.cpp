@@ -213,7 +213,7 @@ int main(int argc,char** args) {
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

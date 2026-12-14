@@ -166,6 +166,31 @@ local function joint_batches(sdk_api,options,owner,call)
         return finish()
     end
 
+
+    -- 仅把关节序号交给数值解算器。每次都使用刚读完的两条腕链，不缓存实际姿势。
+    local function hand_solver(arms, points, inputs)
+        local layout, slots, result = {}, {}, {}
+        for _,node in ipairs(points) do
+            local i = #layout
+            layout[i+1],layout[i+2],layout[i+3] = node.parent and node.parent.index or 0, node.slot, node.child
+        end
+        for _,arm in ipairs(arms) do
+            for _,row in ipairs({arm.upper,arm.forearm,arm.hand}) do
+                layout[#layout+1] = points[row].index
+                slots[#slots+1] = row.slot
+                result[#result+1] = {x=0,y=0,z=0,w=0}
+            end
+        end
+        local compute = options.seated_hands(layout)
+        if type(compute) ~= "function" then return end
+        return function(target, world, rotations, heading, legs, left, wl, right, wr)
+            if not compute(inputs,world,rotations,target,heading,
+                           legs[1][2].p,left,wl,legs[2][2].p,right,wr,result) then return end
+            for i=1,6 do rotations[slots[i]]=result[i] end
+            return true
+        end
+    end
+
     -- 按 position_in_pose 的顺序收集两条腕链。正槽是位置，负槽是旋转。
     local function hands(arms)
         local add,finish = plan()
@@ -180,13 +205,17 @@ local function joint_batches(sdk_api,options,owner,call)
             inputs[slot] = inputs[slot] or add(parent.joint,"P")
             inputs[-slot] = inputs[-slot] or add(parent.joint,"R")
             local dest = {offset=inputs[row.slot], origin=inputs[slot], rotation=inputs[-slot],
-                parent=points[parent], slot=slot}
+                parent=points[parent], slot=slot, child=row.slot,index=#points+1}
             points[row],points[#points+1] = dest,dest
             return true
         end
         if not visit(arms[1].hand) or not visit(arms[2].hand) then return end
         local sample = finish()
         if not sample then return end
+        if type(options.seated_hands)=="function" then
+            local ok, solver = pcall(hand_solver,arms,points,inputs)
+            if ok then arms.solve = solver end
+        end
         return function()
             if sample() then return points end
         end
@@ -994,6 +1023,10 @@ local function align_seated_hands(arms, sample, track, heading, target_hip, legs
         if arms.read_hands and offset and weight > 0 and second and second_weight > 0 then
             points = arms.read_hands()
         end
+    end
+    if points and arms.solve and M.seated_hand == original_seated_hand then
+        local ok, done = pcall(arms.solve,target_hip,world,rotations,heading,legs,offset,weight,second,second_weight)
+        if ok and done then return end
     end
     if points then predict_hands(points,target_hip,world) end
     for key in pairs(locations) do locations[key] = nil end

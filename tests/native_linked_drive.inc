@@ -187,3 +187,65 @@ do
     status(0)
     print("PASS live face, unchanged slots, owner switch, missing component, failure, balanced references")
 end
+
+-- 两手独立权重和身体的局部旋转。实际动作回放之外再核对双侧失败时的提交语义。
+do
+    local solve=assert(loadfile("src/runtime/NpcSmallLinkedPose.lua"))().seated_hand
+    local layout={0,1,2, 1,2,3, 2,3,4, 0,1,5, 4,5,6, 5,6,7, 1,2,3,4,5,6}
+    local step=assert(wmp_seated_hands(layout))
+    local function xyz(x,y,z) return {x=x,y=y,z=z} end
+    local function turn(x,y,z,w) return {x=x,y=y,z=z,w=w} end
+    local function inv(q) return turn(-q.x,-q.y,-q.z,q.w) end
+    local function mul(a,b)
+        return turn((a.x*b.w+b.x*a.w)+(a.y*b.z-a.z*b.y),
+            (a.y*b.w+b.y*a.w)+(a.z*b.x-a.x*b.z),
+            (a.z*b.w+b.z*a.w)+(a.x*b.y-a.y*b.x),
+            a.w*b.w-(a.x*b.x+a.y*b.y+a.z*b.z))
+    end
+    local function same(a,b)
+        for _,k in ipairs({"x","y","z","w"}) do assert(math.abs(a[k]-b[k])<1e-10) end
+    end
+    local current,world,rotations,output={},{},{},{}
+    local identity=turn(0.,0.,0.,1.)
+    current[1]=xyz(0.,0.,0.)
+    for i=1,7 do current[-i],world[i],rotations[i]=identity,identity,identity end
+    for i=1,6 do output[i]={} end
+    local params={current,world,rotations,current[1],false,false,false,false,false,false,false,output}
+    local function pose(i)return {p=current[i],q=identity}end
+    for i=1,2500 do
+        local t=i*.011
+        params[5]=turn(0.,math.sin(t*.5),0.,math.cos(t*.5))
+        local expected={}
+        for side=0,1 do
+            local sign,j=1-2*side,side*3
+            current[j+2]=xyz(.125*sign,.375,0.)
+            current[j+3]=xyz(.25*sign,.25,.125)
+            current[j+4]=xyz(.25*sign,.125,.25)
+            local knee=xyz(.22*sign,.032+.11*math.sin(t+.26*side),.267)
+            local offset=xyz(.025*sign,.090,.15*math.cos(t))
+            local weight=.51+.49*math.sin(t+sign)
+            params[j+6],params[j+7],params[j+8]=knee,offset,weight
+            local u,f=solve(pose(j+2),pose(j+3),pose(j+4),knee,offset,params[5],weight)
+            assert(u and f)
+            expected[j+1],expected[j+2],expected[j+3]=u,mul(inv(u),f),inv(f)
+        end
+        assert(step(table.unpack(params)))
+        for k=1,6 do same(output[k],expected[k]) end
+    end
+    local function refuse(index,value)
+        local before=params[index]
+        params[index]=value
+        output[1].w=-3
+        assert(not step(table.unpack(params,1,12)) and output[1].w==-3)
+        params[index]=before
+    end
+    refuse(8,0);refuse(11,0/0);refuse(11,1.1);refuse(5,{});refuse(1,nil)
+    current[7]=current[6]
+    assert(not step(table.unpack(params)))
+    for _,i in ipairs({1,2,3,19,24}) do
+        local old=layout[i]
+        layout[i]=99;assert(not wmp_seated_hands(layout))
+        layout[i]=old
+    end
+    print("PASS both arms 2500 active poses, degenerate links, malformed bindings and weights")
+end

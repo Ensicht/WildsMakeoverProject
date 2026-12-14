@@ -54,7 +54,7 @@ inline void group(lua_State* state, const wchar_t* plugin, Names... exports) {
 inline void skeleton(lua_State* state) {
     group(state, L"WMPVisibility.dll", "wmp_joint_read_bind", "wmp_joint_read_batch",
           "wmp_pose_owner", "wmp_npc_receiver_current", "wmp_joint_write_bind", "wmp_joint_rotation_bind", "wmp_seated_sample", "wmp_linked_walk", "wmp_linked_sit",
-          "wmp_linked_drive", "wmp_heel_drive");
+          "wmp_linked_drive", "wmp_heel_drive", "wmp_seated_hands");
     group(state, L"WMPForefoot.dll",
           "wmp_forefoot_apply", "wmp_forefoot_constraint", "wmp_forefoot_inspect", "wmp_forefoot_probe",
           "wmp_resource_probe", "wmp_resource_fingers", "wmp_resource_fingers_helpers",
