@@ -178,6 +178,61 @@ local function fixture(count, methods, events)
     return run
 end
 
+-- REF 可能在每次读取时创建新的包装。空胸甲的未命中不能泄漏到新角色。
+if not source then
+    for _, events in ipairs({false,true}) do
+        local f = fixture(1, true, events)
+        local actor = f.actor[1]
+        local address, sequence = 8100, 0
+        local function location() return address end
+        local function wrapper()
+            sequence = sequence + 1
+            local name = "wrapper-" .. sequence
+            return function() return name end
+        end
+        local function empty(character)
+            character.chest = nil
+            local root = character.root
+            function character:rewrap()
+                self.root = setmetatable({get_address=location}, {__index=root,__tostring=wrapper()})
+            end
+            character:rewrap()
+        end
+        empty(actor)
+        local entries = f.backend.npc_update_entries
+        if events then f.start(1) end
+        local function cycle(i)
+            actor:rewrap()
+            f.tick(i * 1.1, events)
+            return f.service.performance.fallback_scans
+        end
+        cycle(0)
+        local first = assert(entries[1])
+        first.wmp_owned_family = true
+        for i=1,100 do cycle(i) end
+        assert(f.service.performance.fallback_scans == 3 and first.match_status == "unmatched_session_cache")
+        address = address + 1
+        assert(cycle(101)==4 and cycle(102)==5 and cycle(103)==6 and cycle(104)==6)
+        local visible = {name="ch03_123_0002"}
+        function visible:call(k) if k=="get_Name" then return self.name end end
+        actor.chest = visible
+        assert(cycle(105)==7 and first.chest_name==visible.name)
+        visible.name = "ch03_035_0002"
+        assert(cycle(106)==8 and first.chest_name==visible.name)
+        actor.chest = nil
+        assert(cycle(107)==9 and cycle(108)==10 and cycle(109)==11 and cycle(110)==11)
+        if events then f.destroy(1) else actor.invalid=true end
+        f.tick(123,true)
+        assert(not entries[1])
+        actor=f.replace(1)
+        empty(actor)
+        if events then f.start(1) end
+        assert(cycle(115)==12 and entries[1]~=first)
+        entries[1].wmp_owned_family = true
+        assert(cycle(116)==13 and cycle(117)==14 and cycle(118)==14)
+    end
+end
+
 -- 开始事件比模型早一帧、读档时已有角色和换场同址复用都必须得到同一个现役条目。
 if not source then
     local f = fixture(4, true, true)
