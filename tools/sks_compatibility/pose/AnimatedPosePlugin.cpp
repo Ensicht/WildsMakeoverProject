@@ -6,6 +6,9 @@
 #include "RawPositions.hpp"
 #include "SksAnimatedPoseBatch.hpp"
 #include "SksWatchedPose.hpp"
+#ifdef WMP_SKS_ORDERED
+#include "SksChildSignature.hpp"
+#endif
 #endif
 
 namespace {
@@ -23,6 +26,9 @@ int install(lua_State* state) {
         sks::raw_positions::add(state, sdk);
         sks::animated_pose_batch::add(state, sdk);
         sks::watched_pose::add(state, sdk);
+#ifdef WMP_SKS_ORDERED
+        sks::child_signature::add(state, sdk);
+#endif
 #endif
     }
 #else
