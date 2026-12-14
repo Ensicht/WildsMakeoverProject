@@ -26,6 +26,7 @@ TEST21_VERSION = "1.1.1-test21"
 TEST22_VERSION = "1.1.1-test22"
 TEST23_VERSION = "1.1.1-test23"
 TEST24_VERSION = "1.1.1-test24"
+TEST25_VERSION = "1.1.1-test25"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -893,7 +894,7 @@ def frame_features(code):
     if b"buffered_signal_rules" in code:
         features.add("buffered_signal_rules")
     for feature in ("sculpt_copy_rows", "scene_channel_keys", "sculpt_scalar_inventory", "rig_refresh_scratch",
-                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature"):
+                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature", "retire_pose_snapshot"):
         if feature.encode() in code:
             features.add(feature)
     return features
@@ -1058,7 +1059,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version == TEST24_VERSION else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1074,7 +1075,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", ordered=version == TEST24_VERSION, fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
+        members[SETTER] = build_pose_setter(legacy, out / "native", ordered=version in (TEST24_VERSION, TEST25_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1210,12 +1211,18 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version == TEST24_VERSION:
+        if version in (TEST24_VERSION, TEST25_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
+        if version == TEST25_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
+
+### {TEST24_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1247,6 +1254,7 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test25", action="store_true", help="retire a redundant FaceHold snapshot after native adoption")
     controls.add_argument("--test24", action="store_true", help="read ordered current parts via the shared SDK")
     controls.add_argument("--test23", action="store_true", help="dispatch NPC signature reads via the managed interface")
     controls.add_argument("--test22", action="store_true", help="copy flat actor gains into independent debug snapshots")
@@ -1268,6 +1276,8 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test25:
+        args.test24 = True
     if not args.match and args.out is None:
         parser.error("supply --out or --match")
     legacy = adapter(args.legacy_project.resolve())
@@ -1359,6 +1369,11 @@ def main():
                                         code = add_feature(legacy, code, "Ordered.lua")
                                         if digest(code) != "4e8774f48055737f9499a1ba2d4c7deb34d5040e723bf690f6da12d386ff4ce3":
                                             raise ValueError("unexpected ordered signature payload digest")
+    frame_candidate = code
+    if args.test25:
+        code = add_feature(legacy, code, "TrimPose.lua")
+        if digest(code) != "65551e6e285e392aed092d7589a75aaa3b46e79a7bc830f173e6fbdf8e709c01":
+            raise ValueError("unexpected snapshot source")
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1375,7 +1390,7 @@ def main():
     if version == TEST12_VERSION:
         replay_player_weights(legacy, control11, control12 if frame_work else code, upstream, results)
     if frame_work:
-        replay_frames(legacy, control12, code, upstream, results)
+        replay_frames(legacy, control12, frame_candidate, upstream, results)
         version = TEST14_VERSION if args.test14 else TEST13_VERSION
         if walk_parts:
             from replay_parts import run
@@ -1449,7 +1464,7 @@ def main():
                                 report21["late_target_weights"] = history21
                                 from replay_owner_masks import verify_masks
                                 report21["sculpt_owner_masks"] = verify_masks(legacy, weights21, control21, official)
-                                report21["scope21"] = replay_scope(legacy, control20, code, official)
+                                report21["scope21"] = replay_scope(legacy, control20, frame_candidate, official)
                                 if "TOTAL\t36\t" not in report21["scope21"]["log"] or "\tdrift\t0" not in report21["scope21"]["log"]:
                                     raise ValueError("test21 public scan drift")
                                 version = TEST21_VERSION
@@ -1463,8 +1478,13 @@ def main():
                                         version = TEST23_VERSION
                                         if args.test24:
                                             from replay_ordered import verify_order
-                                            report21["ordered_signature"] = verify_order(legacy, control23, code, official)
+                                            report21["ordered_signature"] = verify_order(legacy, control23, frame_candidate, official)
                                             version = TEST24_VERSION
+    if args.test25:
+        from replay_trim import verify_trim
+        results["1.26.0"]["retire_pose_snapshot"] = verify_trim(
+            legacy, frame_candidate, code, upstream, official_sources(upstream), write_transformed)
+        version = TEST25_VERSION
     if args.match:
         report = results
     else:
