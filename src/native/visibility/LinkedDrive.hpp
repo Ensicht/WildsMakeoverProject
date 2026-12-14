@@ -1,5 +1,5 @@
 #pragma once
-// 组合已有的批读、双腿求解和批写。中间只保留数值，髋位仍按原先的顺序交给 Lua 处理。
+// 组合已有的批读、双腿求解和批写。中间只保留数值。髋位仍由原 Lua 在同一时点发起。
 // 角色、关节和构建代次仍由现役绑定管理，换装后不跨对象复用输出。
 #include "JointWrite.hpp"
 #include "LinkedNumeric.hpp"
@@ -13,7 +13,7 @@ struct Work {
     math::Rig rig{};
     write::MethodsForWrite methods{};
     math::Pair pose{};
-    bool has_hip{}, ready{};
+    bool has_hip{}, ready{}, can_lift{};
 };
 
 inline bool collect(lua_State* l,int index,Batch& b,bool hip) {
@@ -35,6 +35,50 @@ inline Work* work(lua_State* l) {
     const int value=lua_upvalueindex(io::Data);
     if (lua_type(l,value)!=LUA_TUSERDATA || lua_rawlen(l,value)!=sizeof(Work)) return nullptr;
     return static_cast<Work*>(lua_touserdata(l,value));
+}
+
+// 与 Lua 的 write_lift 同序。代次仍由本帧所有权检查确认，骨架退役后不复用任何关节。
+// 返回空值时尚未写入。提交出错即结束，不得再从另一条路径写一次。
+inline int raise_hip(lua_State* l) {
+    auto w=work(l);
+    const auto a=sdk;
+    math::Vec base{};
+    double amount{};
+    if (!w || !w->ready || !w->can_lift || !available(a) || lua_gettop(l)!=4
+        || !io::number(l,1,base.x) || !io::number(l,2,base.y) || !io::number(l,3,base.z)
+        || !io::number(l,4,amount) || amount<=0.) return 0;
+    w->can_lift=false;
+    const auto root=static_cast<Object>(pointer(l,lua_upvalueindex(2)));
+    const auto parent=static_cast<Object>(pointer(l,lua_upvalueindex(3)));
+    const auto m=w->methods;
+    if (!root || !parent || root==parent) return 0;
+    Batch b{};
+    b.db=m.db;
+    b.count=1;
+    b.joints[0]=parent;
+    b.slots[0]=1;
+    bool valid{};
+    try {
+        const auto check=[&]{return b.run(a,false) && !invalid(a,root,m.joint);};
+        if (!visibility::memory_guard(check,&valid) || !valid) return 0;
+    } catch (...) {return 0;}
+    const auto& q=b.values[0];
+    const auto out=base+math::rotate({-double(q[0]),-double(q[1]),-double(q[2]),double(q[3])},{0.,amount,0.});
+    if (!math::finite(out)) return 0;
+    alignas(16) float xyz[4]{float(out.x),float(out.y),float(out.z),0.f};
+    for (float x:xyz) if (!std::isfinite(x)) return 0;
+    bool ok{};
+    try {
+        const auto apply=[&]{return write::set_value(a,root,m.position,xyz);};
+        if (!visibility::memory_guard(apply,&ok)) ok=false;
+    } catch (...) {ok=false;}
+    if (!ok) {
+        w->ready=false;
+        return luaL_error(l,"Invoke threw an exception");
+    }
+    // 保留与 Lua 相同的双精度记忆值。下帧按原误差判定是否仍是上次的抬升。
+    lua_pushnumber(l,out.x);lua_pushnumber(l,out.y);lua_pushnumber(l,out.z);
+    return 3;
 }
 
 inline int calculate(lua_State* l) {
@@ -82,6 +126,7 @@ inline int calculate(lua_State* l) {
     double lift{};
     if (!math::walk(w->rig,f,w->pose,lift)) return 0;
     w->ready=true;
+    w->can_lift=f.lift;
     lua_pushnumber(l,lift);
     if (!f.lift) return 1;
     lua_pushnumber(l,current.x);lua_pushnumber(l,current.y);lua_pushnumber(l,current.z);
@@ -135,7 +180,8 @@ inline int submit(lua_State* l) {
 }
 inline int bind(lua_State* l) {
     const auto a=sdk;
-    if (lua_gettop(l)!=6 || !available(a) || !plain(l,4)
+    const bool extra=lua_gettop(l)==7;
+    if ((!extra && lua_gettop(l)!=6) || !available(a) || !plain(l,4)
         || !lua_isboolean(l,5) || !lua_isboolean(l,6)) return 0;
     const auto owner=static_cast<Object>(pointer(l,2));
     Work d{};
@@ -155,6 +201,18 @@ inline int bind(lua_State* l) {
         };
         if (!visibility::memory_guard(check,&ready)||!ready) return 0;
     } catch (...) {return 0;}
+    const auto parent=extra && d.has_hip ? static_cast<Object>(pointer(l,7)) : nullptr;
+    bool paired{};
+    if (parent && parent!=b.joints[0]) {
+        Batch check{};
+        check.count=1;
+        check.joints[0]=parent;
+        check.owner=owner;
+        try {
+            const auto inspect=[&]{return check.run(a,true) && check.db==b.db;};
+            if (!visibility::memory_guard(inspect,&paired)) paired=false;
+        } catch (...) {paired=false;}
+    }
     new (lua_newuserdatauv(l,sizeof(Work),0)) Work(d);
     const int data=lua_gettop(l);
     for (auto entry:{&calculate,&submit}) {
@@ -163,7 +221,12 @@ inline int bind(lua_State* l) {
         lua_pushliteral(l,"y");lua_pushliteral(l,"z");lua_pushliteral(l,"w");
         lua_pushcclosure(l,entry,io::Kw);
     }
-    return 2;
+    if (!paired) return 2;
+    lua_pushvalue(l,data);
+    lua_pushlightuserdata(l,b.joints[0]);
+    lua_pushlightuserdata(l,parent);
+    lua_pushcclosure(l,raise_hip,3);
+    return 3;
 }
 }
 extern "C" __declspec(dllexport) int wmp_linked_drive(lua_State* l) {

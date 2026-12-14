@@ -39,7 +39,7 @@ REFrameworkPluginFunctions api{};
 std::array<Row,32> items{};
 unsigned db{},epoch=3;
 int reject=-1,writes{},nReads{};
-bool constructed=true,valid=true,rotate_owner=false,heels=false;
+bool constructed=true,valid=true,rotate_owner=false,heels=false,lifting=false;
 // Dedicated receiver graph, disjoint from the joint fixtures.
 Row faceGraph[6]{};
 int drop{}, attempt{}, failAt{}, leases{};
@@ -73,7 +73,9 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     }
     if (k==5||k==6) {
         if (!args || bytes!=sizeof(void*) || reinterpret_cast<std::uintptr_t>(args[0])%16) std::abort();
-        if (heels) {
+        if (lifting) {
+            if (writes || r!=&items[4] || k!=5) std::abort();
+        } else if (heels) {
             if (r!=&items[15+writes] || k!=6) std::abort();
         } else if (r!=&items[15+writes/2] || k!=5+writes%2) std::abort();
         ++writes;
@@ -188,6 +190,7 @@ int status(lua_State* l) {
         valid=!lua_toboolean(l,3);constructed=!lua_toboolean(l,4);rotate_owner=lua_toboolean(l,5)!=0;
         items[15].refs=lua_toboolean(l,6)?0u:2u;
         heels=lua_toboolean(l,7)!=0;
+        lifting=lua_toboolean(l,8)!=0;
         writes=nReads=0;
     }
     lua_pushinteger(l,writes);lua_pushinteger(l,nReads);

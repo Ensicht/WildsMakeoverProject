@@ -63,8 +63,11 @@ local function prepare_drive_step(bind, sdk_api, transform, hip, sides, ankle, l
         for _, joint in ipairs(side.proxies) do target[#target+1] = sdk_api.to_ptr(joint) end
     end
     if #source ~= 11 or #target ~= 12 then return end
-    local compute, apply = prepare_legs(function(values, use_ankle)
-        return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, not not lift)
+    local compute, apply, raise = prepare_legs(function(values, use_ankle)
+        if lift then
+            return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, true, sdk_api.to_ptr(lift))
+        end
+        return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, false)
     end, sides, ankle, false)
     if type(compute) ~= "function" or type(apply) ~= "function" then return end
     local position = {}
@@ -75,7 +78,7 @@ local function prepare_drive_step(bind, sdk_api, transform, hip, sides, ankle, l
             return height, position
         end
         return height
-    end, function(poses) return apply(target, poses) end
+    end, function(poses) return apply(target, poses) end, type(raise)=="function" and raise or nil
 end
 
 local function prepare_proxy_writer(sdk_api, options, owner, sides)
@@ -1282,7 +1285,7 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
     local hip_parent = (use_ankle or ground_sample) and call(hip,"get_Parent")
     local walking_hip_parent = use_ankle and hip_parent
     if not hip_parent then ground_sample = nil end
-    local owned_lift, owned_input, owned_output
+    local owned_lift, owned_input, owned_output, raise_hip
     local saved_input = {}
     local last_lift, last_sit = {}, {original={}, output={}}
     local solve = use_ankle and M.solve_ankle or M.solve
@@ -1380,6 +1383,15 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
             owned_lift, owned_input, owned_output = nil,nil,nil
             return
         end
+        -- 保留上次输出归属和恢复逻辑。只有本帧已解算的站走动作能合并父关节读数和髋位写入。
+        if raise_hip then
+            local x,y,z=raise_hip(current.x,current.y,current.z,lift/scale)
+            if x then
+                last_lift.x,last_lift.y,last_lift.z=x,y,z
+                owned_lift,owned_input,owned_output=lift,keep_point(saved_input,current),last_lift
+                return
+            end
+        end
         local displacement = rotate(inverse(world_rotation(hip_parent)), vec(0,lift/scale,0))
         local output = add(current,displacement)
         set_position:call(hip,new_vector(output.x,output.y,output.z))
@@ -1472,9 +1484,9 @@ function M.bind(sdk_api, call, root, root_transform, carrier, stock_socket, expo
         local ok,method = pcall(prepare_legs,options.linked_walk,sides,use_ankle,false)
         if ok and type(method) == "function" then solve_walk = method end
         if solve_walk and type(options.linked_drive) == "function" then
-            local prepared, compute, submit = pcall(prepare_drive_step, options.linked_drive,
+            local prepared, compute, submit, raise = pcall(prepare_drive_step, options.linked_drive,
                 sdk_api, root_transform, hip, sides, use_ankle, walking_hip_parent)
-            if prepared then drive_step, drive_submit = compute, submit end
+            if prepared then drive_step, drive_submit, raise_hip = compute, submit, raise end
         end
     end
     if sit_batch and submit_proxies and type(options.linked_sit) == "function"

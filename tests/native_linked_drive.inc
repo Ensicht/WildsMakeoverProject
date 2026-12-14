@@ -119,6 +119,57 @@ for _,thigh in ipairs({.18,.27,.36}) do
     end
 end
 print("PASS",count,"same double lift, exact float outputs on both sides, 24 ordered writes, reference loss, epoch and partial failures")
+-- 验证前后两侧的读取次序。仅在父级与髋关节归属正确时走成对读写。
+do
+    status(0,false,false,false,false,false,false,true)
+    local step,apply,lift=wmp_linked_drive(target,owner,source,rig(.27),true,true,(joint(27)))
+    assert(step and apply and lift)
+    local function begin(i)
+        status(0,false,false,false,false,false,false,true)
+        frame(i,true)
+        return step(source,1,nil,0)
+    end
+    assert(not lift(0,.68,0,.01))
+    local raised=0
+    for i=1,2000 do
+        local rx,ry,rz,rw=rounded(math.sin(i*.15)*.6),rounded(math.sin(i*.15)*.8),0,rounded(math.cos(i*.15))
+        joint(27,0,0,0,rx,ry,rz,rw,0,0,0)
+        local height=begin(i)
+        if height then
+            local base=math.cos(i*.24)*.8
+            local k=(i%64+1)*.000625
+            local a,b,c=(rz*k)*2,0,(-rx*k)*2
+            local x,y,z=lift(base,.68,-base,k)
+            local p=base+(a*rw+(-ry*c+rz*b))
+            local q=.68+(k+(b*rw+(-rz*a+rx*c)))
+            local r=-base+(c*rw+(-rx*b+ry*a))
+            assert(x==p and y==q and z==r)
+            local _,u,v,w=joint(4)
+            assert(u==rounded(p) and v==rounded(q) and w==rounded(r))
+            local written,n=status()
+            assert(written==1 and n==24)
+            assert(not lift(base,.68,-base,k) and status()==1)
+            status(0)
+            assert(apply(target,rows) and status()==24)
+            raised=raised+1
+        end
+    end
+    assert(raised>=1300)
+    assert(begin(2))
+    status(1,false,false,false,false,false,false,true)
+    assert(not pcall(lift,0,.68,0,.01) and status()==1)
+    assert(not pcall(apply,target,rows) and status()==1)
+    assert(begin(2))
+    status(0,true,false,false,false,false,false,true)
+    assert(not lift(0,.68,0,.01) and status()==0)
+    assert(begin(2))
+    assert(not lift(0,.68,0,0) and not lift(0,.68,0,0/0) and status()==0)
+    local _,_,invalid=wmp_linked_drive(target,owner,source,rig(.27),true,true,root)
+    assert(not invalid)
+    status(0)
+    print(raised,"paired hip writes and ordered proxy commits")
+end
+
 local reference=assert(loadfile("src/runtime/NpcAdultSoleReference.lua"))().idle
 local math_heel=assert(loadfile("src/runtime/NpcAdultSolePose.lua"))()
 local heels={target[1],target[2]}
