@@ -475,7 +475,7 @@
       "source": "src/runtime/NpcAdultMeasuredSoles.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSoleBinding.lua": {
-      "sha256": "93311bcfc2bacbfc015c32ae38e90434a44e58903868ad40d7eb0503aad98e29",
+      "sha256": "a50c3a8e48cf0b07ae46571d03228619a1865fd97a9af30c7522e69ec2358c72",
       "source": "src/runtime/NpcAdultSoleBinding.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSoleContact.lua": {
@@ -487,7 +487,7 @@
       "source": "src/runtime/NpcAdultSolePlacement.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSolePose.lua": {
-      "sha256": "27e9449960786b0a5a95d4a1043393c531ff43bb12f6fa5bb37b73b512b72b85",
+      "sha256": "db0057305a0f6adcc2772ff9691ff9c29b503e8da84136193bbe7190a362e601",
       "source": "src/runtime/NpcAdultSolePose.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NpcAdultSoleReference.lua": {
