@@ -21,12 +21,13 @@ using Data=std::array<float,4>;
 struct Row { int type{}; unsigned refs=2; Data world{}, rotation{0,0,0,1}, local{}, local_rot{0,0,0,1}; };
 constexpr const char* classes[]{"via.Joint","via.vec3","via.Quaternion","System.Void","via.Transform",
     "via.GameObject","via.motion.Motion","System.Boolean","System.UInt32",
-    "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh"};
+    "app.CharacterEditRegionRoot","via.Component","System.Type","via.motion.ChildSecondary","via.render.Mesh",
+    "via.motion.CustomSkeleton","via.motion.IkLeg2","via.motion.RetargetRig"};
 constexpr const char* names[]{"get_Owner","get_Position","get_Rotation","get_LocalPosition","get_LocalRotation",
     "set_LocalPosition","set_LocalRotation","get_Valid","get_Transform","get_JointsConstructed","get_SkeletonConstructCount","get_Scale",
     "getComponent","getPartsObject","get_Position"};
 constexpr int owners[]{0,0,0,0,0,0,0,5,5,6,6,4,5,9,4}, results[]{4,1,2,1,2,3,3,7,4,7,8,1,10,5,1};
-REFrameworkTypeDefinitionHandle__ types[14]{};
+REFrameworkTypeDefinitionHandle__ types[17]{};
 REFrameworkMethodHandle__ methods[15]{};
 REFrameworkTDBHandle__ dbs[2]{};
 REFrameworkSDKFunctions functions{};
@@ -41,9 +42,11 @@ unsigned db{},epoch=3;
 int reject=-1,writes{},nReads{};
 bool constructed=true,valid=true,rotate_owner=false,heels=false,lifting=false;
 // Dedicated receiver graph, disjoint from the joint fixtures.
-Row faceGraph[6]{};
+Row faceGraph[6]{},rigGraph[6]{};
+int rigChanged{},rigMissing{};
 int drop{}, attempt{}, failAt{}, leases{};
 Row* row(void* p) {
+    for (auto& x:rigGraph) if (p==&x) return &x;
     for (auto& x:faceGraph) if (p==&x) return &x;
     for (auto& x:items) if (p==&x) return &x;
     return nullptr;
@@ -58,6 +61,11 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
         auto value=args[0];
         Row* result{};
         if (k==12 && r==&items[1] && value==types+9 && drop!=1) result=faceGraph;
+        if (k==12 && r==&items[1]) {
+            if (value==types+6 && rigMissing!=1) result=rigChanged==1 ? faceGraph+3 : &items[2];
+            for (int i=0;i<3;++i)
+                if (value==types+14+i && rigMissing!=i+2) result=rigChanged==i+2 ? rigGraph+i+3 : rigGraph+i;
+        }
         if (k==12 && r==faceGraph+2) {
             if (value==types+6 && drop!=4 && drop!=5) result=faceGraph+3;
             if (value==types+12 && drop==5) result=faceGraph+4;
@@ -102,9 +110,10 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     return 0;
 }
 void prepare() {
-    for (int i=0;i<14;++i) types[i].unused=i;
+    for (int i=0;i<17;++i) types[i].unused=i;
     for (int i=0;i<15;++i) methods[i].unused=i;
     items[0].type=4; items[1].type=5; items[2].type=6; items[3].type=4;
+    for (int i=0;i<6;++i) rigGraph[i].type=14+i%3;
     faceGraph[0].type=9;
     faceGraph[1].type=faceGraph[2].type=5;
     faceGraph[3].type=6;faceGraph[4].type=12;faceGraph[5].type=13;
@@ -114,10 +123,10 @@ void prepare() {
     functions.get_tdb=[]()->Db{return dbs+db;};
     functions.typeof_=[](const char*)->Object{return nullptr;};
     database.find_type=[](Db,const char* n)->Type{
-        for (int i=0;i<14;++i) if (!std::strcmp(n,classes[i])) return types+i;
+        for (int i=0;i<17;++i) if (!std::strcmp(n,classes[i])) return types+i;
         return nullptr;
     };
-    database.get_type=[](Db,unsigned i)->Type{return i<14?types+i:nullptr;};
+    database.get_type=[](Db,unsigned i)->Type{return i<17?types+i:nullptr;};
     database.find_type_by_fqn=database.get_type;
     td.get_index=[](Type t)->unsigned{return static_cast<unsigned>(t->unused);};
     td.get_fqn=td.get_index;
@@ -172,6 +181,17 @@ int sample(lua_State* l) {
     for (const auto x:r.local_rot) lua_pushnumber(l,x);
     return 8;
 }
+int rig_check(lua_State* l) {
+    if (leases!=0 || items[2].refs!=2) return luaL_error(l,"unreleased motion");
+    drop=0;
+    rigMissing=static_cast<int>(luaL_optinteger(l,1,0));
+    failAt=static_cast<int>(luaL_optinteger(l,2,0));
+    rigChanged=static_cast<int>(luaL_optinteger(l,3,0));
+    attempt=0;
+    lua_pushlightuserdata(l,&items[1]);
+    for (auto* v:{&items[2],rigGraph,rigGraph+1,rigGraph+2}) lua_pushinteger(l,reinterpret_cast<lua_Integer>(v));
+    return 5;
+}
 int face_check(lua_State* l) {
     if (leases!=0) return luaL_error(l,"unreleased component");
     for (const auto& x:faceGraph) if (x.refs!=2 && &x!=faceGraph) return luaL_error(l,"unbalanced pins");
@@ -215,8 +235,9 @@ int main(int argc,char** args) {
     if (!symbol<REFPluginInitializeFn>(lib,"reframework_plugin_initialize")(&start)) return 4;
     lua_State* l=luaL_newstate();
     luaL_openlibs(l);
+    lua_register(l,"rig_check",rig_check);
     lua_register(l,"face_check",face_check);lua_register(l,"joint",sample);lua_register(l,"status",status);
-    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position"}) {
+    for (auto k:{"wmp_pose_owner","wmp_linked_drive","wmp_linked_walk","wmp_heel_drive","wmp_npc_receiver_current","wmp_seated_hands","wmp_expression_position","wmp_rig_current"}) {
         lua_pushcfunction(l,symbol<lua_CFunction>(lib,k));lua_setglobal(l,k);
     }
     const int rc=luaL_dofile(l,args[2]);

@@ -5081,20 +5081,26 @@ local nonhuman_ik = (function()
         local head_body = entry.adult_head_body
         local body = leg_component and family or head_body
         if body then
-            -- Compare the identity of attachments already used by this body.
-            -- A missing component is a loading state, so wait for a confirmed replacement.
-            local motion = body.motion and get_component(root, "via.motion.Motion")
-            local motion_id = native_address(motion)
-            if motion_id and motion_id ~= body.motion then return true end
+            -- 成功时只跨一次 Lua 边界。部件正在重建或接口不可用时，
+            -- 保持旧逻辑，只有看到不同的新组件才重新登记。
             local previous_epoch = (leg_component and legs.motion_epoch)
                 or (head_body and head_body.motion == body.motion and head_body.motion_epoch)
-            local epoch = previous_epoch and motion_epoch(motion)
-            if epoch and epoch ~= previous_epoch then return true end
             local rig = leg_component and legs.retarget_rig
-            if component_replaced(root, "via.motion.CustomSkeleton", body.skeleton)
-                or component_replaced(root, "via.motion.IkLeg2", leg_component)
-                or component_replaced(root, "via.motion.RetargetRig", rig) then
-                return true
+            local check = API.native("wmp_rig_current")
+            local current = check and body.motion and sdk.to_ptr
+                and check(sdk.to_ptr(root), body.motion, body.skeleton or nil, leg_component or nil,
+                    rig or nil, previous_epoch or nil)
+            if not current then
+                local motion = body.motion and get_component(root, "via.motion.Motion")
+                local motion_id = native_address(motion)
+                if motion_id and motion_id ~= body.motion then return true end
+                local epoch = previous_epoch and motion_epoch(motion)
+                if epoch and epoch ~= previous_epoch then return true end
+                if component_replaced(root, "via.motion.CustomSkeleton", body.skeleton)
+                    or component_replaced(root, "via.motion.IkLeg2", leg_component)
+                    or component_replaced(root, "via.motion.RetargetRig", rig) then
+                    return true
+                end
             end
         end
 

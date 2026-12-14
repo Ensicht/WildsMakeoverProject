@@ -322,3 +322,33 @@ do
     assert(not point(motion) and not point(nil) and not point(root,root))
     print("PASS 2000 expression position samples, replacements, TDB refresh, failed reads and balanced leases")
 end
+
+-- 在同一个根上替换运动、骨架、腿部求解器、重定向与构建次数。每次必须重新核对。
+do
+    local r,m,s,ik,rig=rig_check()
+    local current=wmp_rig_current
+    for i=1,2000 do
+        status(0,i%7==0)
+        assert(current(r,m,i%2==0 and s or nil,i%3==0 and ik or nil,i%5==0 and rig or nil,i%11==0 and 3 or nil))
+        assert(not current(r,m,s,ik,rig,i%7+10))
+    end
+    for i=1,4 do
+        rig_check(i)
+        assert(not current(r,m,s,ik,rig,3))
+        rig_check(0,0,i)
+        assert(not current(r,m,s,ik,rig,3))
+    end
+    for i=1,5 do
+        rig_check(0,i)
+        assert(not current(r,m,s,ik,rig,3))
+    end
+    rig_check()
+    assert(current(r,m,s,ik,rig,3))
+    assert(not current(motion,m,s,ik,rig,3))
+    assert(not current(r,nil,s,ik,rig,3))
+    assert(not current(r,m,s,ik,false,3))
+    assert(not current(r,m,s,ik,rig,-1) and not current(r,m,s,ik,rig,2^40))
+    assert(not current(r,m,s,ik,rig))
+    rig_check()
+    print("PASS 2000 current rig checks, epoch, replacements, empty slots, failed reads and balanced leases")
+end

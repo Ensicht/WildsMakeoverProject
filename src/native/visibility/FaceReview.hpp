@@ -1,5 +1,5 @@
 #pragma once
-#include "PoseOwner.hpp"
+#include "ComponentRead.hpp"
 
 // 只做表情登记的复查。每次从当前实例的根开始，核对源脸、部件和驱动，
 // 不缓存角色或部件。不能确认时交还原始 Lua 路径，由它处理换装、重绑或退场。
@@ -25,24 +25,10 @@ struct Access {
         const auto t=type("System.Type"), u=type("System.UInt32");
         const auto component_type=type("via.Component"), flag=type("System.Boolean");
         if (!m.root || !m.region || !m.motion || !t || !u || !component_type || !flag) return false;
-        auto method=[&](Type owner,const char* name,Type result,Type arg=nullptr,const char* signature=nullptr)->Method {
-            if (!owner || !result) return nullptr;
-            const auto f=a->type_definition->find_method(owner,signature?signature:name);
-            const auto v=a->method;
-            if (!f || v->is_static(f) || v->get_declaring_type(f)!=owner || v->get_return_type(f)!=result
-                || !v->get_name(f) || std::string_view(v->get_name(f))!=name
-                || v->get_num_params(f)!=(arg?1u:0u)) return nullptr;
-            if (arg) {
-                unsigned count{}; REFrameworkMethodParameter param{};
-                if (v->get_params(f,&param,sizeof(param),&count)!=REFRAMEWORK_ERROR_NONE
-                    || count!=1 || param.t!=arg) return nullptr;
-            }
-            return f;
-        };
-        m.valid=method(m.root,"get_Valid",flag);
-        m.component=method(m.root,"getComponent",component_type,t,"getComponent(System.Type)");
-        m.part=method(m.region,"getPartsObject",m.root,u,"getPartsObject(System.UInt32)");
-        m.source=method(m.root,"get_Transform",m.transform);
+        m.valid=component_read::method(a,m.root,"get_Valid",flag);
+        m.component=component_read::method(a,m.root,"getComponent",component_type,t,"getComponent(System.Type)");
+        m.part=component_read::method(a,m.region,"getPartsObject",m.root,u,"getPartsObject(System.UInt32)");
+        m.source=component_read::method(a,m.root,"get_Transform",m.transform);
         if (!m.valid || !m.component || !m.part || database!=a->functions->get_tdb()) return false;
         *this=m;
         return true;
@@ -56,13 +42,6 @@ struct Check {
     // 接口返回的托管包装在同一轮内短暂持有，离开前逆序交还。
     std::array<Object,3> pins{};
     unsigned count{};
-    static bool get(const Api* a,Method m,Object obj,void* arg,Object& out) {
-        alignas(16) Result result{};
-        if (a->method->invoke(m,obj,&arg,sizeof(arg),&result,sizeof(result))!=REFRAMEWORK_ERROR_NONE
-            || result.exception_thrown) return false;
-        std::memcpy(&out,result.bytes.data(),sizeof(out));
-        return true;
-    }
     bool take(const Api* a,Object obj,Type expected) {
         if (!obj || !expected || count==pins.size() || invalid(a,obj,expected)) return false;
         a->managed_object->add_ref(obj);
@@ -79,12 +58,12 @@ struct Check {
         auto component=[&](Object owner,Type kind,Object& value) {
             if (!kind) return false;
             const auto type=a->type_definition->get_runtime_type(kind);
-            return type && get(a,m.component,owner,type,value);
+            return type && component_read::get(a,m.component,owner,type,value);
         };
         Object edit{}, face{}, part{}, driver{};
         if (!component(root,m.region,edit) || !take(a,edit,m.region)) return false;
-        if (!get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(935285574)),face) || !take(a,face,m.root)
-            || !get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(hash)),part) || !take(a,part,m.root)
+        if (!component_read::get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(935285574)),face) || !take(a,face,m.root)
+            || !component_read::get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(hash)),part) || !take(a,part,m.root)
             || part==face || !component(part,m.motion,driver)) return false;
         if (!driver && !component(part,m.secondary,driver)) return false;
         if (reinterpret_cast<std::uintptr_t>(driver)!=receiver) return false;
