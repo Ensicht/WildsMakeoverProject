@@ -2,7 +2,7 @@
 -- For a read-only comparison, pipe git show <revision>:src/runtime/Skeleton.lua
 -- into the same command with --measure --stdin. No live SDK or game files.
 local source = arg[2] == "--stdin" and io.read("a") or nil
-local function fixture(count, methods)
+local function fixture(count, methods, events)
     local run = {time = 0, wraps = 0, checks = 0, gui = 0, named = 0, typed = 0, faults = 0, child_reads = 0, actor = {}, args = {}}
     local hooks, callbacks = {}, {}
     local function none() end
@@ -34,6 +34,7 @@ local function fixture(count, methods)
         function obj:get_type_definition() return character_type end
         function obj:get_field(key) if key == "_NpcID" then return id end end
         function obj:call(key)
+            if key == "get_Valid" and events then return not self.waiting end
             if key == "get_GameObject" then return self.root end
             if key == "getParts" then return self.chest end
         end
@@ -49,7 +50,40 @@ local function fixture(count, methods)
         if run.open then return gui end
     end}
     local scene = {get_address = function() return 10 end}
+    local roster = {}
+    function roster:call(key,index)
+        assert(key=="findNpcInfo_NpcId(app.NpcDef.ID_Fixed)")
+        run.lookups=(run.lookups or 0)+1
+        if run.present and run.present[index] then
+            local info={}
+            function info:call(k)
+                if k=="get_CharacterValid" then return true end
+                if k=="get_NpcAccessor" then return self end
+                if k=="get_Character" then return run.actor[index] end
+            end
+            return info
+        end
+    end
     local function lookup(name)
+        if events and name=="app.NpcDef.ID_Fixed" then
+            return {get_fields=function()
+                local fields={}
+                for i=1,count do
+                    fields[i]={get_data=function()return i end,
+                        get_name=function()return run.actor[i].root.name end}
+                end
+                return fields
+            end}
+        end
+        if events and name=="app.NpcCharacter" then
+            return {get_method=function(_, key)
+                if key=="update" then return key end
+                return {key=key,is_static=function()return false end,
+                    get_num_params=function()return 0 end,
+                    get_declaring_type=function()return character_type end,
+                    get_return_type=function()return definition("System.Void")end}
+            end}
+        end
         if name == "via.SceneManager" then return {} end
         if name == "app.NpcCharacter" or name == "app.EnvironmentManager" or name == "app.PlayerManager" then
             return {get_method = function(_, key) return key end}
@@ -91,8 +125,16 @@ local function fixture(count, methods)
         sdk = {
             find_type_definition = lookup, typeof = function(name) return name end, get_native_singleton = function() return scene end,
             call_native_func = function() return scene end,
-            get_managed_singleton = function(name) if name == "app.GUIManager" then return manager end end,
-            hook = function(key, callback, post) hooks[key] = post or callback end,
+            get_managed_singleton = function(name)
+                if name == "app.GUIManager" then return manager end
+                if events and name=="app.NpcManager" then return roster end
+            end,
+            to_ptr = events and function(obj) return obj.address end or nil,
+            hook = function(key, callback, post)
+                if type(key)=="table" then key=key.key end
+                if events=="no_start" and key=="doStartBegin()" then return false end
+                hooks[key]=post or callback
+            end,
             to_int64 = function(x) return x end,
             to_managed_object = function(i) run.wraps = run.wraps + 1; return run.actor[i] end,
             is_managed_object = function(obj) run.checks = run.checks + 1; return not obj.invalid end,
@@ -115,7 +157,12 @@ local function fixture(count, methods)
     local path = "src/runtime/Skeleton.lua"
     local loader = source and assert(load(source, "@" .. path, "t", env)) or assert(loadfile(path, "t", env))
     loader(backend)
-    local update, args = assert(hooks.update), run.args
+    local update, args = hooks.update, run.args
+    if events==true then
+        assert(not update and backend.npc_lifetimes)
+        function run.start(i) hooks["doStartBegin()"](args[i]) end
+        function run.destroy(i) hooks["doOnDestroy()"](args[i]) end
+    else assert(update) end
     function run.observe()
         for i = 1, count do update(args[i]) end
     end
@@ -128,6 +175,62 @@ local function fixture(count, methods)
     run.service, run.backend, run.replace = env.WMPSkeleton, backend, actor
     run.scene, run.scene_end = hooks["evSceneLoadBefore()"], hooks["evSceneLoadEnd()"]
     return run
+end
+
+-- 开始事件比模型早一帧、读档时已有角色和换场同址复用都必须得到同一个现役条目。
+if not source then
+    local f = fixture(4, true, true)
+    local entries = f.backend.npc_update_entries
+    f.present = {[2]=true}
+    f.start(1)
+    f.actor[3].waiting = true
+    f.start(3)
+    f.tick(0, true)
+    assert(entries[1] and entries[2] and not entries[3] and not entries[4])
+    f.actor[3].waiting = false
+    f.tick(1/60, true)
+    assert(entries[3])
+    local before = f.lookups
+    local a, b = entries[1], entries[2]
+    for i=2,360 do f.tick(i/60, true) end
+    assert(entries[1]==a and entries[2]==b and entries[3] and f.wraps==2 and f.lookups==before)
+    f.destroy(1)
+    f.start(4)
+    f.destroy(4)
+    f.tick(6.1, true)
+    assert(not entries[1] and not entries[4] and a.registration_retiring)
+    f.destroy(2)
+    local replacement=f.replace(2)
+    f.start(2)
+    f.tick(6.2, true)
+    assert(entries[2] and entries[2]~=b and entries[2].character==replacement and b.registration_retiring)
+    f.actor[3].invalid=true
+    f.tick(7.3, true)
+    assert(not entries[3])
+    f.open=true
+    f.tick(7.4,true)
+    f.start(4)
+    f.tick(7.5,true)
+    assert(not entries[4])
+    f.open=false
+    for i=1,10 do f.tick(7.6+i*.25,true) end
+    assert(entries[4])
+    f.scene()
+    f.tick(11,true)
+    f.start(1)
+    f.scene_end()
+    for i=1,8 do f.tick(11+i/64,true) end
+    entries=f.backend.npc_update_entries
+    assert(entries[1] and entries[2] and not entries[3] and not entries[4])
+    assert(f.lookups==before*2)
+    f.start(4)
+    f.service.stop_for_uninstall()
+    f.tick(12,true)
+    assert(next(f.backend.npc_update_entries)==nil)
+    local fallback=fixture(1,true,"no_start")
+    fallback.tick(0)
+    assert(fallback.backend.npc_update_entries[1] and not fallback.backend.npc_lifetimes)
+    print("PASS NPC lifetime events, pending start, removal, pointer reuse, menu, scene, cleanup, fallback")
 end
 
 -- Normal and event actors use separate registries. Never reuse a previous

@@ -607,6 +607,7 @@ scene_transition.mark_start = function(reason, requires_fade_in)
     -- Keep this game-owned load-before callback allocation-free and free of managed-wrapper
     -- destruction. Cache detachment and all diagnostics run later from UpdateMotion.
     scene_transition.previous_key = scene_context_key
+    if API.npc_lifetimes then API.npc_lifetimes.transition() end
     scene_generation = scene_generation + 1
     diagnostics.scene_transition.quarantine_released_during_loading = false
     scene_context_initialized = false
@@ -5689,6 +5690,7 @@ local nonhuman_forefoot = (function()
         end, function(entry)
             return entry.scene_generation == scene_generation
                 and entry.dictionary_generation == dictionary_generation and not entry.player_character_rejected
+                and not entry.lifetime_ended
         end, stats)
         return linked
     end
@@ -6943,6 +6945,7 @@ local function register_character(character, source, replace_entry, restore_curr
             applied = false
         }
         registered[key] = entry
+        if API.npc_lifetimes then API.npc_lifetimes.track(entry) end
         if ignored_type then
             performance.ignored_runtime_types = (performance.ignored_runtime_types or 0) + 1
             record_event("ignored_runtime_type", ignored_type .. "; character=" .. key)
@@ -7002,6 +7005,108 @@ if API.outfit_profile then
         end
         register_character(character, entry.source, entry)
     end
+end
+
+-- 普通 NPC 以角色实例的创建和销毁为准。共享的 update 还会为玩家和随从调用。
+-- 创建时只保存有所有权的包装，装配仍由 UpdateMotion 处理，销毁时不解引用旧指针。
+function API.begin_npc_lifetimes()
+    if type(sdk.to_ptr) ~= "function" or type(sdk.to_managed_object) ~= "function" then return false end
+    local td = safe_sdk_type("app.NpcCharacter")
+    local function event(name)
+        local m = td and td:get_method(name .. "()")
+        if m and not m:is_static() and m:get_num_params() == 0
+            and m:get_declaring_type():get_full_name() == "app.NpcCharacter"
+            and m:get_return_type():get_full_name() == "System.Void" then return m end
+    end
+    local begin, finish = event("doStartBegin"), event("doOnDestroy")
+    if not (begin and finish) then return false end
+
+    local enabled, pending, generation, bootstrap_at = false, {}, nil, 0
+    local lifecycle = {}
+    local function enqueue(args)
+        local k = args[2]
+        if not enabled or not k or API.uninstall_pending then return end
+        local ok, actor = pcall(sdk.to_managed_object, k)
+        if ok and actor then pending[k] = {actor=actor, generation=scene_generation} end
+    end
+    local function finish_actor(args)
+        if not enabled then return end
+        local k = args[2]
+        if not k then return end
+        pending[k] = nil
+        local e = API.npc_update_entries[k]
+        if e then e.lifetime_ended = true end
+    end
+    local function forget(e)
+        local key = e.registration_key
+        if registered[key] ~= e then return end
+        API.forget_npc_bone(e)
+        API.retire_registered_entry(e)
+        if registered[key] == e then registered[key] = nil end
+    end
+    function lifecycle.track(entry)
+        local ok, k = pcall(sdk.to_ptr, entry.character)
+        if not ok or not k then return end
+        entry.update_pointer = k
+        API.npc_update_entries[k] = entry
+    end
+    local function accept(actor, source)
+        if not actor or not is_valid_managed_object(actor) then return end
+        local ok, alive = pcall(managed.call, actor, "get_Valid")
+        if not ok or alive ~= true then return "waiting" end
+        local cached = registered[tostring(actor)]
+        if cached and (cached.lifetime_ended or cached.character ~= actor) then forget(cached) end
+        register_character(actor, source)
+    end
+    -- 重载脚本或同一场景快速移动时，有些实例会沿用。每代只向原生管理器补查一次。
+    local function discover(manager, fixed)
+        local info = managed.call(manager, "findNpcInfo_NpcId(app.NpcDef.ID_Fixed)", fixed)
+        if not info or managed.call(info, "get_CharacterValid") ~= true then return end
+        local accessor = managed.call(info, "get_NpcAccessor")
+        if accessor then accept(managed.call(accessor, "get_Character"), "app.NpcManager") end
+    end
+    function lifecycle.drain(now)
+        local current = scene_generation
+        if generation ~= current and now >= bootstrap_at then
+            local ok, manager = pcall(sdk.get_managed_singleton, "app.NpcManager")
+            if ok and manager then
+                generation = current
+                for fixed in pairs(build_npc_id_value_map("app.NpcDef.ID_Fixed")) do
+                    if current ~= scene_generation or scene_transition.active then return end
+                    pcall(discover, manager, fixed)
+                end
+            else
+                bootstrap_at = now + (tonumber(config.inspect_interval) or 1.0)
+            end
+        end
+        if next(pending) == nil then return end
+        local batch = pending
+        pending = {}
+        for pointer, request in pairs(batch) do
+            if request.generation == current and scene_generation == current and not scene_transition.active then
+                local status = accept(request.actor, "app.NpcCharacter.doStartBegin")
+                if status == "waiting" then
+                    -- 开始事件可能比根对象就绪早。同一个请求沿用原本的登记寿命。
+                    request.first = request.first or now
+                    if now-request.first <= (tonumber(config.registered_entry_ttl) or 3.0)
+                        and scene_generation == current and not pending[pointer] then pending[pointer] = request end
+                end
+            end
+        end
+    end
+    function lifecycle.transition()
+        pending, bootstrap_at = {}, 0
+    end
+    function lifecycle.alive(entry)
+        local ok, valid = pcall(managed.call, entry.character, "get_Valid")
+        return ok and valid == true
+    end
+    -- 两个事件均就绪才接管。若宿主少一个入口，残留回调为空操作，仍用旧登记路径。
+    if sdk.hook(finish, finish_actor) == false or sdk.hook(begin, enqueue) == false then return false end
+    API.npc_lifetimes, enabled = lifecycle, true
+    hook_state.npc = "installed app.NpcCharacter.doStartBegin + doOnDestroy"
+    record_event("hook", hook_state.npc)
+    return true
 end
 
 local function install_hook(type_name, method_names, state_key)
@@ -7154,11 +7259,12 @@ local function update_registered()
             record_event("stale_scene_generation", tostring(key))
             API.retire_registered_entry(entry)
             registered[key] = nil
-        elseif entry.player_character_rejected then
+        elseif entry.lifetime_ended or entry.player_character_rejected then
+            if entry.lifetime_ended then API.forget_npc_bone(entry) end
             API.retire_registered_entry(entry)
             registered[key] = nil
         else
-            if entry.observed_update then
+            if entry.observed_update or API.npc_lifetimes then
                 entry.observed_update, entry.last_seen = nil, now
             end
             local inspect_due = now - entry.last_inspect >= inspect_interval
@@ -7178,6 +7284,9 @@ local function update_registered()
             -- 无装配工作的一帧只使用 Lua 心跳。即将调用游戏或到达原检查间隔时核对包装。
             if valid and (work_due or expired or now >= (entry.next_lifetime_check or 0)) then
                 valid = is_valid_managed_object(entry.character)
+                if valid and API.npc_lifetimes and now >= (entry.next_lifetime_check or 0) then
+                    valid = API.npc_lifetimes.alive(entry)
+                end
                 entry.next_lifetime_check = now + inspect_interval
             end
             if not valid or expired then
@@ -7904,6 +8013,7 @@ end
 
     function API.update_npc_reloads(update)
         API.retire_npc_reload_generation()
+        if API.npc_lifetimes then API.npc_lifetimes.drain(normal_runtime_clock()) end
         if API.npc_bones_enabled then sync_npc_policy() end
         if not next(pending) then return update() end
         local now = normal_runtime_clock()
@@ -8129,13 +8239,18 @@ end
 -- =============================================================================
 -- 启动注册与对外诊断接口
 -- =============================================================================
--- 所有 Hook 注册顺序保持稳定版一致；不新增全场景扫描或结算动画接管。
+-- 普通角色优先使用创建和销毁事件。脚本重载或场景更换后，从当前角色管理器补齐已有实例。
 
 load_config()
 if API.set_instance_enabled then API.set_instance_enabled(config.enabled) end
 record_event("loaded", "outfit target loader active; mode=" .. tostring(config.mode) .. "; targets=" .. tostring(#get_targets()))
 install_scene_transition_hook()
-install_hook("app.NpcCharacter", { "update", "doStartBegin", "doStartEnd" }, "npc")
+do
+    local ok, active = pcall(API.begin_npc_lifetimes)
+    if not ok or not active then
+        install_hook("app.NpcCharacter", { "update", "doStartBegin", "doStartEnd" }, "npc")
+    end
+end
 install_event_model_npc_hook()
 
 if re and re.on_application_entry then
@@ -8202,6 +8317,7 @@ _G.WMPSkeleton = {
     stop_for_uninstall = function()
         if API.uninstall_pending then return end
         API.uninstall_pending = true
+        if API.npc_lifetimes then API.npc_lifetimes.transition() end
         config.write_report = false
         scene_transition.active = true
         set_skeleton_enabled(false)
