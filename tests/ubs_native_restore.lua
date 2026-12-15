@@ -13,12 +13,14 @@ local function fixture(options)
         function value:get_address() return self.id end
         return value
     end
+    local resource_type
     local function holder(kind, path)
         local value = object()
         value.path, value.kind = path, kind
         function value:add_ref() self.refs=(self.refs or 0)+1 end
         function value:call(method) assert(method=="get_ResourcePath"); return self.path_readback or self.path end
         function value:get_type_definition()
+            if kind=="Skeleton" then return resource_type end
             return {get_full_name=function() return "via.motion."..kind.."ResourceHolder" end,get_size=function() return 24 end}
         end
         function value:read_qword(offset) assert(offset==16); return self.path and #self.path+1000 end
@@ -125,7 +127,7 @@ local function fixture(options)
         end
         return function(a) native.scan(); update_actor(a) end
     ]],"@UnifiedBonesystem.lua","t",scope))()
-    local resource_type={get_full_name=function() return "via.motion.SkeletonResourceHolder" end,
+    resource_type={get_full_name=function() return "via.motion.SkeletonResourceHolder" end,
         get_size=function() return 24 end,get_parent_type=function()
             return {get_full_name=function() return "via.ResourceHolder" end,get_size=function() return 24 end}
         end}
