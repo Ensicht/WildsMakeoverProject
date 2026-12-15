@@ -212,13 +212,14 @@ end
 -- 先交还每行的原始值和已写入的值。交还时不操作游戏关节。
 local function bind_loop(rows,options,clip,track,spec,dirs,temps,owner,limit)
     if not (owner and rows.handles and rows.world_slots and rows.hip == rows[1] and rows.hip.sampled_parent) then return end
+    local editable = rows.arm_slots or rows.world_slots
     local evaluate,commit,restore = options.seated_loop(rows.handles,spec,clip.rotations,
-        clip.rotation_count,rows.world_slots,owner,limit)
+        clip.rotation_count,rows.world_slots,owner,limit,editable)
     if not (evaluate and commit and restore) then return end
     local targets,slots,parent = {},{},{}
     for i=1,#rows do
         targets[i] = temps[i]
-        if rows.world_slots & (1 << (i-1)) ~= 0 then slots[#slots+1]=i end
+        if editable & (1 << (i-1)) ~= 0 then slots[#slots+1]=i end
     end
     local own=false
     local function leave(failed)
@@ -230,7 +231,7 @@ local function bind_loop(rows,options,clip,track,spec,dirs,temps,owner,limit)
             orig.x,orig.y,orig.z,orig.w=a,b,c,d
             last.x,last.y,last.z,last.w=e,f,g,h
             row.original,row.written=a and orig,e and last
-            if failed and rows.world_slots & (1 << (i-1)) == 0 then
+            if failed and editable & (1 << (i-1)) == 0 then
                 local q=targets[i]
                 q.x,q.y,q.z,q.w=x,y,z,w
             end

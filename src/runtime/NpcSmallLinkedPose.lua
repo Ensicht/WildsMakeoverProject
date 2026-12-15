@@ -1129,14 +1129,17 @@ local function sit_body(transform, call, names)
     local arms = seated_arms(named)
     -- 在绑定上按实际祖先关系标出两手可能用到的世界旋转。遗漏关节不能改变其他槽号。
     local mask = named.Hip and 1 << (named.Hip.slot-1) or 0
+    local editable = 0
     for _,arm in ipairs(arms) do
+        -- 手掌位置依赖整条祖先链，但只有这三个关节会收到手部解算结果。
+        editable = editable | (1 << (arm.upper.slot-1)) | (1 << (arm.forearm.slot-1)) | (1 << (arm.hand.slot-1))
         local row = arm.hand
         while row do
             mask = mask | (1 << (row.slot-1))
             row = row.ancestor
         end
     end
-    if mask > 0 then rows.world_slots = mask end
+    if mask > 0 then rows.world_slots,rows.arm_slots = mask,editable end
     return rows, arms
 end
 

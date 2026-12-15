@@ -19,8 +19,8 @@ local function float(a)
  return q(x,y,z,w)
 end
 local parent,root=joint(10),joint(0)
-local function build(n,mask)
- local rows={world_slots=mask,handles={hold={}},targets={}}
+local function build(n,mask,arms)
+ local rows={arm_slots=arms,world_slots=mask,handles={hold={}},targets={}}
  local input,fields,vals,output=rows.handles,{},{},{}
  local function add(id,flag)
     input[#input+1]=id
@@ -66,7 +66,9 @@ local function build(n,mask)
         end
         targets[i]=angles[i]
     end
-    if #rows>=5 then targets[5]=heading end
+    if arms then
+        for i=1,#rows do if (arms & (1 << (i-1)))~=0 then targets[i]=heading end end
+    elseif #rows>=5 then targets[5]=heading end
     status(fail or 0,false,false,false,false,false,true)
     local done,reason,count=submit(output,targets)
     if fail then assert(done==false and reason=="partial"and count==fail-1)else assert(done==true);count=n end
@@ -76,7 +78,9 @@ local function build(n,mask)
  local function fast(frame,heading,fail)
     status(0,false,false,false,false,false,true)
     local r,h,w,p=route.step(frame,heading);assert(r)
-    if #rows>=5 then r[5]=heading end
+    if arms then
+        for i=1,#rows do if (arms & (1 << (i-1)))~=0 then r[i]=heading end end
+    elseif #rows>=5 then r[5]=heading end
     status(fail or 0,false,false,false,false,false,true)
     if fail then
         local ok,reason=pcall(route.commit,r)
@@ -92,9 +96,9 @@ local function capture(n)
  return vals
 end
 local seed=0
-local function check(n,mask)
- local a,normal=build(n,mask)
- local b,_,swift,ctl=build(n,mask)
+local function check(n,mask,arms)
+ local a,normal=build(n,mask,arms)
+ local b,_,swift,ctl=build(n,mask,arms)
  local h=q(.2,.3,.1,math.sqrt(.86))
  for day=0,1 do
     for i=1,139 do
@@ -126,7 +130,8 @@ local function check(n,mask)
         agreed(y,v);agreed(p,t)
         local live=capture(n)
         for j=1,n do
-            if mask & (1 << (j-1))~=0 then agreed(x[j],u[j]);agreed(z[j],w[j])end
+            if mask & (1 << (j-1))~=0 then agreed(z[j],w[j])end
+            if fail or (arms or mask) & (1 << (j-1))~=0 then agreed(x[j],u[j]) end
             agreed(old[j],live[j])
             if not fail or j<fail then agreed(float(x[j]),live[j]) end
             seed=seed+1
@@ -145,10 +150,11 @@ local function check(n,mask)
  -- 读完就换代，首次写入前必须能交还完整求解值。
  status(0)
  local r=assert(ctl.step(sample,h))
+
  local rotated=copy(q(),r[1])
  status(0,true)
  assert(ctl.commit(r)==false and status()==0)
- agreed(rotated,r[1])
+ if ((arms or mask) & 1) ~= 0 then agreed(rotated,r[1]) end
  status(0)
 end
 check(1,1)
@@ -156,4 +162,12 @@ check(5,17)
 check(17,0x5fff)
 check(41,0x15555)
 check(41,(1 << 41)-1)
+-- 手部写回范围可为空、仅一侧或两侧。仍比较每个关节的实际写入、退出恢复和失败交还。
+check(1,1,0)
+check(5,31,16)
+check(17,0x5fff,0x7e0)
+check(17,0x5fff,0x70)
+check(41,0x15555,0x150)
+check(41,(1 << 41)-1,0x7e)
+check(41,0x0f00078f,0x0e000700)
 print("PASS original and written rotations, restored owner, timeline and partial submission",seed)

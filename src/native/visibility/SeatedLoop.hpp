@@ -16,16 +16,21 @@ struct Frame {
     body_rotation::Metadata context{};
     double threshold{};
     unsigned count{},total{},tracks{};
-    std::uint64_t mask{};
+    std::uint64_t mask{}, arm_slots{};
     std::array<sit_loop::Row,limit> plan;
     std::array<Q,limit> local{};
     std::array<Restore,limit> history{};
     bool fresh{};
     bool output(unsigned i)const {return (mask>>i)&1;}
+    bool may_adjust(unsigned i)const {return (arm_slots>>i)&1;}
 };
 static_assert(3*limit<=capacity);
 using Inputs=ReadBatch<3*limit>;
-enum Slot : int { State=1, References, Track };
+enum Slot : int { State=1, References, Track, FirstKey };
+// 地坐轨道内的坐标字段不变。只随绑定保存字段名，每帧仍读新姿态和覆盖后的旋转。
+inline void axes(lua_State* l) {
+    lua_pushliteral(l,"x");lua_pushliteral(l,"y");lua_pushliteral(l,"z");lua_pushliteral(l,"w");
+}
 inline Frame* state(lua_State* l) {
     if (lua_rawlen(l,lua_upvalueindex(State))!=sizeof(Frame)) return nullptr;
     return static_cast<Frame*>(lua_touserdata(l,lua_upvalueindex(State)));
@@ -61,11 +66,10 @@ inline bool joints(lua_State* l,int index,const Frame& s,Inputs* batch,body_rota
 }
 inline bool get(lua_State* l,int n,Q& out) {
     if (!plain(l,n)) return false;
-    int at=0;
-    for (auto k:{"x","y","z","w"}) {
-        lua_pushstring(l,k);
+    for (int at=0;at<4;++at) {
+        lua_pushvalue(l,lua_upvalueindex(FirstKey+at));
         if (lua_rawget(l,n)!=LUA_TNUMBER) return false;
-        out[at++]=lua_tonumber(l,-1);lua_pop(l,1);
+        out[at]=lua_tonumber(l,-1);lua_pop(l,1);
     }
     return sit_loop::finite(out);
 }
@@ -76,9 +80,8 @@ inline bool read(lua_State* l,int n,unsigned row,Q& out) {
 }
 inline bool put(lua_State* l,int n,const Q& q) {
     if (!plain(l,n)) return false;
-    int at=0;
-    for (auto k:{"x","y","z","w"}) {
-        lua_pushstring(l,k);lua_pushnumber(l,q[at++]);lua_rawset(l,n);
+    for (int at=0;at<4;++at) {
+        lua_pushvalue(l,lua_upvalueindex(FirstKey+at));lua_pushnumber(l,q[at]);lua_rawset(l,n);
     }
     return true;
 }
@@ -150,7 +153,8 @@ inline int evaluate(lua_State* l) {
         }
         local[i]=sit_loop::local(parent,world[i]);
         if (!sit_loop::finite(local[i])) return 0;
-        if (s->output(i) && (!output(l,4,i,world[i]) || !output(l,5,i,local[i]))) return 0;
+        if (s->output(i) && !output(l,4,i,world[i])) return 0;
+        if (s->may_adjust(i) && !output(l,5,i,local[i])) return 0;
     }
     if (!put(l,6,read_q(in,1))) return 0;
     cursor=0;
@@ -189,10 +193,10 @@ inline int submit(lua_State* l) {
     s->fresh=false;
     body_rotation::Frame frame{};
     if (!joints(l,lua_upvalueindex(References),*s,nullptr,&frame)) return 0;
-    // 只有手部路径可以改写当前求得的局部旋转。髋到手的祖先均在导出列表中。
+    // 只有手臂可改写局部旋转。其他关节仍按本帧计算结果与原顺序提交。
     for (unsigned i=0;i<s->count;i++) {
         auto& q=s->local[i];
-        if (s->output(i) && !read(l,1,i,q)) return 0;
+        if (s->may_adjust(i) && !read(l,1,i,q)) return 0;
         for (unsigned j=0;j<4;++j) {
             auto f=static_cast<float>(q[j]);
             if (!std::isfinite(f)) return 0;
@@ -211,6 +215,14 @@ inline int submit(lua_State* l) {
 }
 
 inline int bind(lua_State* l,const Api* a) {
+    // 没有显式指定可调关节时，沿用原来整条祖先链的读写范围。
+    std::uint64_t slots{};
+    const bool scoped=lua_gettop(l)==8;
+    if (scoped) {
+        if (!lua_isinteger(l,8) || lua_tointeger(l,8)<0) return 0;
+        slots=static_cast<std::uint64_t>(lua_tointeger(l,8));
+        lua_pop(l,1);
+    }
     if (lua_gettop(l)!=7 || !available(a) || !plain(l,1) ||
         lua_type(l,2)!=LUA_TSTRING || lua_type(l,3)!=LUA_TSTRING ||
         !lua_isinteger(l,4) || !lua_isinteger(l,5) || lua_type(l,7)!=LUA_TNUMBER) return 0;
@@ -226,6 +238,8 @@ inline int bind(lua_State* l,const Api* a) {
     s->tracks=static_cast<unsigned>(count);
     s->count=static_cast<unsigned>(spec/sizeof(sit_loop::Row));
     s->mask=static_cast<std::uint64_t>(mask);
+    s->arm_slots=scoped?slots:s->mask;
+    if (s->arm_slots & ~s->mask) return 0;
     s->threshold=threshold;
     std::memcpy(s->plan.data(),lua_tostring(l,2),spec);
     if (!s->output(0) || s->plan[0].parent!=0 || (s->mask>>s->count)!=0) return 0;
@@ -245,9 +259,9 @@ inline int bind(lua_State* l,const Api* a) {
         if (!visibility::memory_guard(check,&ok)||!ok) return 0;
     } catch (...) {return 0;}
     lua_pushvalue(l,8);lua_pushvalue(l,1);lua_pushvalue(l,3);
-    lua_pushcclosure(l,evaluate,3);
+    axes(l);lua_pushcclosure(l,evaluate,7);
     lua_pushvalue(l,8);lua_pushvalue(l,1);
-    lua_pushcclosure(l,submit,2);
+    lua_pushnil(l);axes(l);lua_pushcclosure(l,submit,7);
     lua_pushvalue(l,8);
     lua_pushcclosure(l,unwind,1);
     return 3;
