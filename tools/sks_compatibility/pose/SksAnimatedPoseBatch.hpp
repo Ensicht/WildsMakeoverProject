@@ -119,13 +119,13 @@ const Binding& bound(lua_State* state) {
 #ifdef WMP_SKS_FIXED_CHANNELS
 #ifdef WMP_SKS_JOINT_CHANNELS
 // via.Joint 的位置和旋转按 REFramework 的 RETransform 读取。
-// 仅本次使用刚验证的关节表。缩放和所有写入沿用反射入口。
+// 仅本次使用刚验证的关节表。能力不齐时按字段回到反射。
 struct ChannelReads {
     using Context=REFrameworkVMContextHandle;
     struct alignas(16) Channel { float v[4]; };
     using Get=Channel* (*)(Channel*,Context,REFrameworkManagedObjectHandle);
     Context context{};
-    Get fn[2]{};
+    Get fn[3]{};
     bool (*has_exception)(Context){};
     bool available{};
 
@@ -142,6 +142,22 @@ struct ChannelReads {
             std::memcpy(&fn[i],&addr,sizeof(addr));
         }
         available=fn[0]!=fn[1];
+#ifdef WMP_SKS_SCALE_CHANNEL
+        // get_LocalScale 与 get_LocalPosition 均已在绑定时核对 via.Joint 的无参 via.vec3。
+        // 两个实际返回类型不同或找不到独立入口时，仅缩放回到反射调用。
+        if (available) {
+            try {
+                if (a->method->get_return_type(b.read[0]) == a->method->get_return_type(b.read[2])) {
+                    auto addr=a->method->get_function(b.read[2]);
+                    if (addr) {
+                        Get scale{};
+                        std::memcpy(&scale,&addr,sizeof(addr));
+                        if (scale!=fn[0] && scale!=fn[1]) fn[2]=scale;
+                    }
+                }
+            } catch (...) {}
+        }
+#endif
     }
     bool eligible(const Binding& b, void* joint) const {
         if(!available) return false;
@@ -163,7 +179,7 @@ struct ChannelReads {
     }
     template<std::size_t field>
     bool read(void* joint,float* out) const noexcept {
-        static_assert(field<2);
+        static_assert(field<3);
         try {
             Channel reply{};
             if(!call(fn[field],joint,&reply)) return false;
@@ -207,6 +223,9 @@ struct FrameRead {
         if constexpr(field<2) {
             if(use)return typed.read<field>(j,out);
         }
+#ifdef WMP_SKS_SCALE_CHANNEL
+        else if (use && typed.fn[2]) return typed.read<field>(j,out);
+#endif
         return read_value<field>(b,j,out);
     }
 };
@@ -226,6 +245,58 @@ Outcome write_value(const Binding& binding, void* joint, const float* value) {
     alignas(16) std::array<float, 4> packed{value[0], value[1], value[2], 0};
     return invoke(binding.api, binding.write[field], joint, packed.data());
 }
+#ifdef WMP_SKS_SUBMIT
+// 只提交原来已通过关节和方法签名检查、本来就要写的通道。
+// 缩放、缺失接口和非批处理调用均保留原提交方式。
+struct PoseSubmission {
+    using Context = REFrameworkVMContextHandle;
+    using Object = REFrameworkManagedObjectHandle;
+    using Set = void* (*)(Context,Object,void*);
+    Set commands[2]{};
+    const ChannelReads& owner;
+    explicit PoseSubmission(const Binding& b,const FrameRead& read,bool needed):owner(read.typed) {
+        if(!needed || !owner.available) return;
+        try {
+            for(int i=0;i<2;++i) {
+                const auto fn=b.api->method->get_function(b.write[i]);
+                static_assert(sizeof(fn)==sizeof(Set));
+                std::memcpy(&commands[i],&fn,sizeof(fn));
+            }
+            if(commands[0]==commands[1]) commands[0]=commands[1]=nullptr;
+        } catch (...) {
+            commands[0]=commands[1]=nullptr;
+        }
+    }
+    Outcome send(Set set,Object j,void* values) const {
+        __try {
+            set(owner.context,j,values);
+            if (!owner.has_exception(owner.context)) return {Result::written,REFRAMEWORK_ERROR_NONE};
+            return {Result::api_error,REFRAMEWORK_ERROR_EXCEPTION};
+        } __except(ChannelReads::filter(GetExceptionCode())) {
+            return {Result::native_error,REFRAMEWORK_ERROR_EXCEPTION};
+        }
+    }
+    template<std::size_t field>
+    Outcome apply(const Binding& b,void* j,const float* v,bool& known,bool& ready) const {
+        if constexpr(field<2) {
+            if(commands[field]) {
+                try {
+                    if (!known) {
+                        ready=owner.eligible(b,j);
+                        known=true;
+                    }
+                    if (ready) {
+                        alignas(16) float packed[4]{};
+                        std::memcpy(packed,v,sizes[field]*sizeof(float));
+                        return send(commands[field],static_cast<Object>(j),packed);
+                    }
+                } catch (...) { return {Result::cpp_error,REFRAMEWORK_ERROR_UNKNOWN}; }
+            }
+        }
+        return write_value<field>(b,j,v);
+    }
+};
+#endif
 #else
 bool read_value(const Binding& binding, void* joint, std::size_t field, float* out) noexcept {
     try {
@@ -374,7 +445,11 @@ int capture(lua_State* state) {
         if (!read_value<0>(binding, joint, row + offsets[0])
             || !read_value<1>(binding, joint, row + offsets[1])
 #endif
+#if defined(WMP_SKS_JOINT_CHANNELS) && defined(WMP_SKS_SCALE_CHANNEL)
+            || !reader.get<2>(ready,binding,joint,row+offsets[2])) return 0;
+#else
             || !read_value<2>(binding, joint, row + offsets[2])) return 0;
+#endif
     }
 #else
     for (std::size_t index = 0; index < count; ++index)
@@ -397,13 +472,24 @@ int apply(lua_State* state) {
         || !get_joints(state, joints, data.length) || (current && current.length != data.length)) return 0;
 #ifdef WMP_SKS_FIXED_CHANNELS
 #ifdef WMP_SKS_JOINT_CHANNELS
+#ifdef WMP_SKS_SUBMIT
+    FrameRead reader(binding,state);
+    // 约束后通常没有改动，末次复查不解析写入接口，仍按原方法提交差异。
+    PoseSubmission submission(binding,reader,restore || !test_current);
+#else
     FrameRead reader(binding,state,test_current);
+#endif
 #endif
     bool success = true;
     Outcome failure{};
     for (std::size_t index = 0; index < data.length; ++index) {
 #ifdef WMP_SKS_JOINT_CHANNELS
+#ifdef WMP_SKS_SUBMIT
+        bool ready=test_current && reader.valid(binding,joints[index]);
+        bool known=test_current;
+#else
         const bool ready=test_current && reader.valid(binding,joints[index]);
+#endif
 #endif
         auto channel = [&]<std::size_t field>() {
             constexpr auto position = offsets[field];
@@ -416,7 +502,11 @@ int apply(lua_State* state) {
             if (test_current && read_value<field>(binding, joints[index], observed.data())
 #endif
                 && same_value<field>(wanted, observed.data())) return true;
+#ifdef WMP_SKS_SUBMIT
+            const auto result = submission.apply<field>(binding,joints[index],wanted,known,ready);
+#else
             const auto result = write_value<field>(binding, joints[index], wanted);
+#endif
             if (result.result == Result::written) return true;
             success = false;
             failure = result;

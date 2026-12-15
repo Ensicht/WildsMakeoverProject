@@ -32,6 +32,7 @@ TEST27_VERSION = "1.1.1-test27"
 TEST30_VERSION = "1.1.1-test30"
 TEST31_VERSION = "1.1.1-test31"
 TEST33_VERSION = "1.1.1-test33"
+TEST34_VERSION = "1.1.1-test34"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1155,7 +1156,7 @@ end
     return add_feature(legacy, body.encode("ascii"), "FirstPose.lua")
 
 
-def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False, vectors=False, channels=False) -> bytes:
+def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False, vectors=False, channels=False, live_pose=False) -> bytes:
     """Build the production setter against the same REFramework SDK as the companion."""
     destination.mkdir(parents=True, exist_ok=True)
     compiler, sdk, library, env = legacy.build_sks.toolchain()
@@ -1171,6 +1172,9 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
         args.append(f"/external:I{sdk / root}")
     if channels:
         args.append("/DWMP_SKS_JOINT_CHANNELS")
+    if live_pose:
+        args.append("/DWMP_SKS_SUBMIT")
+        args.append("/DWMP_SKS_SCALE_CHANNEL")
     if fixed_channels:
         args.append("/DWMP_SKS_FIXED_CHANNELS")
     if ordered:
@@ -1187,7 +1191,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION) else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1203,7 +1207,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", channels=version == TEST33_VERSION, vectors=version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION), ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
+        members[SETTER] = build_pose_setter(legacy, out / "native", live_pose=version == TEST34_VERSION, channels=version in (TEST33_VERSION, TEST34_VERSION), vectors=version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION), ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1339,43 +1343,43 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
-        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
 
 ### {TEST24_VERSION}""")
-        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 初次绑定表情时直接从关节分量生成校验数据，减少临时字符串。保留原来的关节读取与独立校验。
 
 ### {TEST25_VERSION}""")
-        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 表情第一次接管时，直接核对同帧读到的三个通道，保留源脸与目标的写入顺序。下次使用前复核当前关节。
 
 ### {TEST26_VERSION}""")
-        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 读取没有附加目标的中性表情时，复用同一份数据进行比较和首次写入，减少反复创建的位置、旋转和缩放对象。保留原来的诊断和恢复路径。
 
 ### {TEST27_VERSION}""")
-        if version in (TEST31_VERSION, TEST33_VERSION):
+        if version in (TEST31_VERSION, TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 因单个角色换装需要重新检查表情时，保留内容没有变化的通道列表。打开面板、预览和手动刷新仍读取全部当前值。
 
 ### {TEST30_VERSION}""")
-        if version == TEST33_VERSION:
+        if version in (TEST33_VERSION, TEST34_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 同时开启极致性能模式和画外暂停时，已确认在画外的联机猎人减少重复的面部姿态写入。转回画内时复核当前帧，保留动画和表情权重。
@@ -1414,6 +1418,7 @@ def main():
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument("--test33", action="store_true", help="limit unseen remote face writes during stable gameplay")
+    controls.add_argument("--test34", action="store_true", help="use supported live joint channels with standard fallback")
     controls.add_argument("--test31", action="store_true", help="reuse unchanged expression view rows during lifecycle scans")
     controls.add_argument("--test30", action="store_true", help="preserve the exact resume and neutral samples in packed channel buffers")
     controls.add_argument("--test27", action="store_true", help="reuse the first independent current-pose reference")
@@ -1440,6 +1445,8 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test34:
+        args.test33 = True
     if args.test33:
         args.test31 = True
     if args.test31:
@@ -1694,7 +1701,7 @@ def main():
         from replay_remote import verify_remote
         results["1.26.0"]["remote_pose_visibility"] = verify_remote(
             legacy, remote_control, code, upstream, official_sources(upstream), write_transformed)
-        version = TEST33_VERSION
+        version = TEST34_VERSION if args.test34 else TEST33_VERSION
     if args.match:
         report = results
     else:
