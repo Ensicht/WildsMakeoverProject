@@ -9,16 +9,23 @@ using namespace joint_batch;
 namespace math = leg_math;
 namespace io = linked_numeric;
 namespace write = proxy_write;
+// 每个驱动读取当前位置和旋转，只有髋再多取一个局部位置。
+inline constexpr unsigned drivers=11, width=2*drivers+1;
+using Sample=ReadBatch<width>;
 struct Work {
     math::Rig rig{};
     write::MethodsForWrite methods{};
     math::Pair pose{};
+    // 仍由 Lua 的髋、两侧与代理绑定持有关节。这里只在同一绑定内复用读取次序。
+    std::array<Object,width> source{};
+    std::array<unsigned,width> fields{};
+    std::array<Object,write::total> targets{};
     bool has_hip{}, ready{}, can_lift{};
 };
 
-inline bool collect(lua_State* l,int index,Batch& b,bool hip) {
-    if (!plain(l,index) || lua_rawlen(l,index)!=11) return false;
-    for (int i=1;i<=11;++i) {
+inline bool collect(lua_State* l,int index,Sample& b,bool hip) {
+    if (!plain(l,index) || lua_rawlen(l,index)!=drivers) return false;
+    for (unsigned i=1;i<=drivers;++i) {
         lua_rawgeti(l,index,i);
         auto target=static_cast<Object>(pointer(l,-1));
         lua_pop(l,1);
@@ -52,7 +59,7 @@ inline int raise_hip(lua_State* l) {
     const auto parent=static_cast<Object>(pointer(l,lua_upvalueindex(3)));
     const auto m=w->methods;
     if (!root || !parent || root==parent) return 0;
-    Batch b{};
+    ReadBatch<1> b{};
     b.db=m.db;
     b.count=1;
     b.joints[0]=parent;
@@ -86,12 +93,16 @@ inline int calculate(lua_State* l) {
     if (!w) return 0;
     w->ready=false;
     const auto a=sdk;
-    Batch inputs{};
+    Sample inputs{};
     inputs.db=w->methods.db;
     math::Frame f{};
     f.lift=w->has_hip;
-    if (lua_gettop(l)!=4 || !available(a) || !io::number(l,2,f.scale) || f.scale<=0
-        || !collect(l,1,inputs,f.lift)) return 0;
+    if (lua_gettop(l)!=4 || !available(a) || !io::number(l,2,f.scale) || f.scale<=0) return 0;
+    if (lua_isboolean(l,1) && lua_toboolean(l,1)) {
+        inputs.joints=w->source;
+        inputs.slots=w->fields;
+        inputs.count=2*drivers+unsigned(f.lift);
+    } else if (!collect(l,1,inputs,f.lift)) return 0;
     bool done{};
     try {
         const auto sample=[&]{return inputs.run(a,false);};
@@ -157,7 +168,9 @@ inline int submit(lua_State* l) {
     const auto a=sdk;
     const auto m=w->methods;
     bool ready{};
-    if (available(a) && write::collect_joints(l,frame) && convert(w->pose,frame)) {
+    const bool bound=lua_isboolean(l,1) && lua_toboolean(l,1);
+    if (bound) frame.objects=w->targets;
+    if (available(a) && (bound || write::collect_joints(l,frame)) && convert(w->pose,frame)) {
         try {
             const auto check=[&]{return write::current(a,frame,m);};
             if (!visibility::memory_guard(check,&ready)) ready=false;
@@ -188,7 +201,7 @@ inline int bind(lua_State* l) {
     d.rig.ankle=lua_toboolean(l,5)!=0;
     d.has_hip=lua_toboolean(l,6)!=0;
     io::Numbers values{l,4};
-    Batch b{};
+    Sample b{};
     b.owner=owner;
     write::Frame frame{};
     if (!owner || (d.has_hip && !d.rig.ankle) || !values.leg(d.rig.side[0])
@@ -204,7 +217,7 @@ inline int bind(lua_State* l) {
     const auto parent=extra && d.has_hip ? static_cast<Object>(pointer(l,7)) : nullptr;
     bool paired{};
     if (parent && parent!=b.joints[0]) {
-        Batch check{};
+        ReadBatch<1> check{};
         check.count=1;
         check.joints[0]=parent;
         check.owner=owner;
@@ -213,6 +226,9 @@ inline int bind(lua_State* l) {
             if (!visibility::memory_guard(inspect,&paired)) paired=false;
         } catch (...) {paired=false;}
     }
+    d.source=b.joints;
+    d.fields=b.slots;
+    d.targets=frame.objects;
     new (lua_newuserdatauv(l,sizeof(Work),0)) Work(d);
     const int data=lua_gettop(l);
     for (auto entry:{&calculate,&submit}) {
@@ -221,12 +237,15 @@ inline int bind(lua_State* l) {
         lua_pushliteral(l,"y");lua_pushliteral(l,"z");lua_pushliteral(l,"w");
         lua_pushcclosure(l,entry,io::Kw);
     }
-    if (!paired) return 2;
-    lua_pushvalue(l,data);
-    lua_pushlightuserdata(l,b.joints[0]);
-    lua_pushlightuserdata(l,parent);
-    lua_pushcclosure(l,raise_hip,3);
-    return 3;
+    if (paired) {
+        lua_pushvalue(l,data);
+        lua_pushlightuserdata(l,b.joints[0]);
+        lua_pushlightuserdata(l,parent);
+        lua_pushcclosure(l,raise_hip,3);
+    } else lua_pushnil(l);
+    // 只有两端都支持时，调用方才用 true 选用这次核对过的关节排列。
+    lua_pushboolean(l,1);
+    return 4;
 }
 }
 extern "C" __declspec(dllexport) int wmp_linked_drive(lua_State* l) {

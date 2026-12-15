@@ -63,13 +63,15 @@ local function prepare_drive_step(bind, sdk_api, transform, hip, sides, ankle, l
         for _, joint in ipairs(side.proxies) do target[#target+1] = sdk_api.to_ptr(joint) end
     end
     if #source ~= 11 or #target ~= 12 then return end
-    local compute, apply, raise = prepare_legs(function(values, use_ankle)
+    local compute, apply, raise, layout = prepare_legs(function(values, use_ankle)
         if lift then
             return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, true, sdk_api.to_ptr(lift))
         end
         return bind(target, sdk_api.to_ptr(transform), source, values, use_ankle, false)
     end, sides, ankle, false)
     if type(compute) ~= "function" or type(apply) ~= "function" then return end
+    -- 新接口已记住绑定时的关节排列，逐帧仍重新检查并读写关节。
+    if layout == true then source, target = true, true end
     local position = {}
     return function(scale, previous, offset)
         local height, x, y, z = compute(source, scale, previous, offset)

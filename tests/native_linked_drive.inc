@@ -68,56 +68,64 @@ local function equal(p,q,x,y,z,a,b,c,d)
     return string.pack(f,p.x,p.y,p.z,q.x,q.y,q.z,q.w)==string.pack(f,x,y,z,a,b,c,d)
 end
 local count=0
-for _,thigh in ipairs({.18,.27,.36}) do
-    for _,mode in ipairs({0,1,2}) do
-        local ankle,lift=mode~=0,mode==2
-        local value=rig(thigh)
-        local step,commit=wmp_linked_drive(target,owner,source,value,ankle,lift)
-        local reference=wmp_linked_walk(value,ankle)
-        assert(step and commit and reference)
-        local valid=0
-        for i=1,500 do
-            local values=frame(i,lift)
-            local k=.89+i%53*.005
-            local offset=lift and (i%5)*.004 or 0
-            local old={x=0,y=rounded(.68),z=0}
-            if i%3==1 then old=nil elseif i%3==2 then old.x=.01 end
-            local expected=reference(values,k,i%3==0 and offset or 0,rows)
-            status(0)
-            local height,px,py,pz=step(source,k,old,offset)
-            assert(height==expected)
-            if height then
-                if lift then assert(px==0 and py==rounded(.68) and pz==0) else assert(not px) end
-                assert(commit(target,rows))
-                local writes,reads=status()
-                assert(writes==24 and reads==(lift and 23 or 22))
-                for j=1,12 do
-                    local row=rows[(j-1)//6+1][(j-1)%6+1]
-                    assert(equal(row.p,row.q,select(2,joint(14+j))))
+-- 原调用与绑定排列两条入口必须逐项一致，失败后不能重试已提交前缀。
+local function walk_cases(prepared)
+    for _,thigh in ipairs({.18,.27,.36}) do
+        for _,mode in ipairs({0,1,2}) do
+            local ankle,lift=mode~=0,mode==2
+            local value=rig(thigh)
+            local step,commit,_,ordered=wmp_linked_drive(target,owner,source,value,ankle,lift)
+            local reference=wmp_linked_walk(value,ankle)
+            assert(step and commit and reference and ordered == true)
+            local driven,receivers=prepared or source,prepared or target
+            local valid=0
+            for i=1,500 do
+                local values=frame(i,lift)
+                local k=.89+i%53*.005
+                local offset=lift and (i%5)*.004 or 0
+                local old={x=0,y=rounded(.68),z=0}
+                if i%3==1 then old=nil elseif i%3==2 then old.x=.01 end
+                local expected=reference(values,k,i%3==0 and offset or 0,rows)
+                status(0)
+                local height,px,py,pz=step(driven,k,old,offset)
+                assert(height==expected)
+                if height then
+                    if lift then assert(px==0 and py==rounded(.68) and pz==0) else assert(not px) end
+                    assert(commit(receivers,rows))
+                    local writes,reads=status()
+                    assert(writes==24 and reads==(lift and 23 or 22))
+                    for j=1,12 do
+                        local row=rows[(j-1)//6+1][(j-1)%6+1]
+                        assert(equal(row.p,row.q,select(2,joint(14+j))))
+                    end
+                    valid=valid+1
+                    assert(not pcall(commit,receivers,rows))
                 end
-                valid=valid+1
-                assert(not pcall(commit,target,rows))
             end
+            assert(valid>=300,tostring(valid))
+            count=count+valid
+            status(0)
+            frame(2,lift)
+            assert(step(driven,1,nil,0))
+            status(0,false,false,false,false,true)
+            assert(commit(receivers,rows)==false and status()==0)
+            status(3)
+            assert(step(driven,1,nil,0))
+            assert(not pcall(commit,receivers,rows) and status()==3)
+            assert(not pcall(commit,receivers,rows) and status()==3)
+            status(-3)
+            assert(not step(driven,1,nil,0) and status()==0)
+            status(0,true)
+            assert(not step(driven,1,nil,0) and status()==0)
+            status(0)
+            assert(not wmp_linked_drive(target,joint(3),source,value,ankle,lift))
         end
-        assert(valid>=300,tostring(valid))
-        count=count+valid
-        status(0)
-        frame(2,lift)
-        assert(step(source,1,nil,0))
-        status(0,false,false,false,false,true)
-        assert(commit(target,rows)==false and status()==0)
-        status(3)
-        assert(step(source,1,nil,0))
-        assert(not pcall(commit,target,rows) and status()==3)
-        assert(not pcall(commit,target,rows) and status()==3)
-        status(-3)
-        assert(not step(source,1,nil,0) and status()==0)
-        status(0,true)
-        assert(not step(source,1,nil,0) and status()==0)
-        status(0)
-        assert(not wmp_linked_drive(target,joint(3),source,value,ankle,lift))
     end
 end
+walk_cases(false)
+local initial_count=count
+walk_cases(true)
+assert(count==2*initial_count)
 print("PASS",count,"same double lift, exact float outputs on both sides, 24 ordered writes, reference loss, epoch and partial failures")
 -- 验证前后两侧的读取次序。仅在父级与髋关节归属正确时走成对读写。
 do
