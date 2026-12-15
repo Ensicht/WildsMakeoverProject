@@ -171,6 +171,35 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     }
     return 0;
 }
+// 可选的路径参数在同一夹具中启用全部关节方法，或模拟单项接口不可用。
+// 使用按序的模拟读取和相同的异常注入。未给参数时仍走原来的反射路径。
+using Ctx=REFrameworkVMContextHandle;
+REFrameworkVMContext vm{};
+REFrameworkVMContextHandle__ context{};
+size_t used{};
+int test_mode{};
+template<int key>
+Data* joint_get(Data* dest,Ctx supplied,Object obj){
+    if(supplied!=&context || reinterpret_cast<uintptr_t>(dest)%16)std::abort();
+    alignas(16) unsigned char reply[129]{};
+    ++used;
+    if(invoke(&methods[key],obj,nullptr,0,reply,129)!=0)return nullptr;
+    std::memcpy(dest,reply,16);return dest;
+}
+void install_direct(){
+    vm.has_exception=[](Ctx c){return test_mode==3||c!=&context;};
+    functions.get_vm_context=[]()->Ctx{return test_mode==2?nullptr:&context;};
+    fn.get_function=[](Method m)->void*{
+        using Callback=Data*(*)(Data*,Ctx,Object);
+        const Callback choices[]{nullptr,joint_get<1>,joint_get<2>,joint_get<3>,joint_get<4>};
+        if(test_mode==4 || (test_mode==5 && m->unused!=4))return nullptr;
+        if(m->unused<1 || m->unused>4)std::abort();
+        void* pointer{};
+        std::memcpy(&pointer,&choices[m->unused],sizeof(pointer));
+        return pointer;
+    };
+    if(test_mode) sdk.vm_context=&vm;
+}
 void prepare() {
     for (int i=0;i<22;++i) types[i].unused=i;
     for (int i=0;i<28;++i) methods[i].unused=i;
@@ -316,10 +345,15 @@ template<class T>T symbol(HMODULE lib,const char* name) {
 }
 }
 int main(int argc,char** args) {
-    if (argc!=3) return 2;
+    if (argc!=3 && argc!=4) return 2;
+    if (argc==4) {
+        if (!args[3][0] || args[3][1] || args[3][0]<'0' || args[3][0]>'5') return 2;
+        test_mode=args[3][0]-'0';
+    }
     auto lib=LoadLibraryExA(args[1],nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return 3;
     prepare();
+    if(test_mode)install_direct();
     REFrameworkPluginVersion version{};
     symbol<REFPluginRequiredVersionFn>(lib,"reframework_plugin_required_version")(&version);
     REFrameworkPluginInitializeParam start{nullptr,&version,&api,nullptr,&sdk};
@@ -353,5 +387,9 @@ int main(int argc,char** args) {
     const int rc=luaL_dofile(l,args[2]);
     if (rc) std::fprintf(stderr,"%s\n",lua_tostring(l,-1));
     lua_close(l);
+    if (argc==4) {
+        if (test_mode!=1 && test_mode!=5 && used) return 5;
+        std::printf("Typed pose reads %zu\n",used);
+    }
     return rc;
 }

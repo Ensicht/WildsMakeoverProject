@@ -88,6 +88,39 @@ struct ReadBatch {
     Object owner{};
     unsigned at{};
     const char* reason{"tdb"};
+    // REF 的 RETransform 对 via.Joint 的四个位置／旋转读取使用同一返回约定。
+    // 只缓存已确认的方法元数据。线程上下文、返回缓冲和关节都限于本次调用。
+    using Context=REFrameworkVMContextHandle;
+    struct alignas(16) Channel { float v[4]; };
+    using Get=Channel* (*)(Channel*,Context,Object);
+    struct Typed {
+        const Api* api{};
+        Context context{};
+        bool select(const Api* a) {
+            api=a;
+            if (!a->method->get_function || !a->functions->get_vm_context ||
+                !a->vm_context || !a->vm_context->has_exception) return false;
+            context=a->functions->get_vm_context();
+            return context && !a->vm_context->has_exception(context);
+        }
+        bool get(Method m,Object j,std::array<float,4>& dest) const {
+            const auto entry=api->method->get_function(m);
+            Get fn{};
+            static_assert(sizeof(fn)==sizeof(entry));
+            std::memcpy(&fn,&entry,sizeof(fn));
+            if (!fn) {
+                // 该成员未提供可调用入口时只回退当前读取。
+                alignas(16) Result value{};
+                if (!invoke(api,m,j,value)) return false;
+                std::memcpy(dest.data(),value.bytes.data(),sizeof(Channel));
+                return true;
+            }
+            Channel reply{};
+            if (fn(&reply,context,j)!=&reply || api->vm_context->has_exception(context)) return false;
+            std::memcpy(dest.data(),reply.v,sizeof(reply.v));
+            return true;
+        }
+    };
     bool run(const Api* a, bool bind) {
         if (count>N) return false;
         // 线程内只保留类型与方法元数据。同一 TDB 才能继续使用之前的计划。
@@ -99,6 +132,8 @@ struct ReadBatch {
         }
         const auto m=metadata;
         if (bind) { reason=invalid(a,owner,m.transform); if (reason) return false; }
+        Typed fast{};
+        bool typed=!bind && fast.select(a);
         Object previous{};
         for (unsigned i=0;i<count;++i) {
             const auto j=joints[i];
@@ -114,11 +149,16 @@ struct ReadBatch {
                     if (actual!=owner) { reason="owner_mismatch"; return false; }
                 }
             } else {
-                alignas(16) Result result{};
                 reason="invoke";
-                if (!invoke(a,m.field[slots[i]],j,result)) return false;
                 auto& v=values[i];
-                std::memcpy(v.data(),result.bytes.data(),4*sizeof(float));
+                const auto field=m.field[slots[i]];
+                if (typed) {
+                    if(!fast.get(field,j,v)) return false;
+                } else {
+                    alignas(16) Result result{};
+                    if (!invoke(a,field,j,result)) return false;
+                    std::memcpy(v.data(),result.bytes.data(),4*sizeof(float));
+                }
                 const unsigned n=slots[i]%2==0 ? 3U : 4U;
                 for (unsigned k=0;k<n;++k) if (!std::isfinite(v[k])) {
                     reason="nonfinite"; return false;
