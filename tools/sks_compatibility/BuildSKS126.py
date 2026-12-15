@@ -35,6 +35,8 @@ TEST33_VERSION = "1.1.1-test33"
 TEST34_VERSION = "1.1.1-test34"
 TEST35_VERSION = "1.1.1-test35"
 TEST37_VERSION = "1.1.1-test37"
+TEST38_VERSION = "1.1.1-test38"
+TEST39_VERSION = "1.1.1-test39"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -592,6 +594,15 @@ def replay_early_expiry(legacy, previous, code, upstream, results):
     fixture = fixture.split(marker, 1)[0] + (HERE / "TestEarlyExpiry.lua").read_text(encoding="ascii")
     lit = legacy.build_sks.lua
     retirement = (HERE / "SksActorRetirement.lua").read_bytes()
+    if b"remote_refresh_scope" in code:
+        # The scoped path also returns the root it has just validated. Exercise
+        # that exact helper, including the original two-argument readiness calls.
+        signature = b"function adapter.wmp_remote_rebuild_ready(expected, mesh_ready)"
+        finish = b'return found and "ready" or "wait"'
+        if retirement.count(signature) != 1 or retirement.count(finish) != 1:
+            raise ValueError("retirement adapter contract changed")
+        retirement = retirement.replace(signature, signature[:-1] + b", supply_root)").replace(
+            finish, b'if found and supply_root then return "ready", root end\n        ' + finish)
     if lit(retirement).encode("ascii") not in code:
         raise ValueError("missing original test8 retirement helper")
     cases = ("first normal tenth primary released live unknownmesh getterthrows guardthrows guardnil "
@@ -906,7 +917,7 @@ def frame_features(code):
     if b"buffered_signal_rules" in code:
         features.add("buffered_signal_rules")
     for feature in ("sculpt_copy_rows", "scene_channel_keys", "sculpt_scalar_inventory", "rig_refresh_scratch",
-                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature", "retire_pose_snapshot", "first_pose_reference", "compact_neutral_capture", "actor_expression_view_reuse", "remote_pose_visibility", "direct_children", "actor_signature_buffer"):
+                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature", "retire_pose_snapshot", "first_pose_reference", "compact_neutral_capture", "actor_expression_view_reuse", "remote_pose_visibility", "direct_children", "actor_signature_buffer", "rebuild_workspace", "remote_refresh_scope"):
         if feature.encode() in code:
             features.add(feature)
     return features
@@ -1195,7 +1206,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION) else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1211,7 +1222,9 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", live_pose=version in (TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), direct_children=version in (TEST35_VERSION, TEST37_VERSION), channels=version in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), vectors=version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
+        # The Lua-only successor keeps the same native setter and all of its entry points.
+        native = TEST37_VERSION if version in (TEST38_VERSION, TEST39_VERSION) else version
+        members[SETTER] = build_pose_setter(legacy, out / "native", live_pose=native in (TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), direct_children=native in (TEST35_VERSION, TEST37_VERSION), channels=native in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), vectors=native in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), ordered=native in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1347,61 +1360,73 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
-        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
 
 ### {TEST24_VERSION}""")
-        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 初次绑定表情时直接从关节分量生成校验数据，减少临时字符串。保留原来的关节读取与独立校验。
 
 ### {TEST25_VERSION}""")
-        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 表情第一次接管时，直接核对同帧读到的三个通道，保留源脸与目标的写入顺序。下次使用前复核当前关节。
 
 ### {TEST26_VERSION}""")
-        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 读取没有附加目标的中性表情时，复用同一份数据进行比较和首次写入，减少反复创建的位置、旋转和缩放对象。保留原来的诊断和恢复路径。
 
 ### {TEST27_VERSION}""")
-        if version in (TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 因单个角色换装需要重新检查表情时，保留内容没有变化的通道列表。打开面板、预览和手动刷新仍读取全部当前值。
 
 ### {TEST30_VERSION}""")
-        if version in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 同时开启极致性能模式和画外暂停时，已确认在画外的联机猎人减少重复的面部姿态写入。转回画内时复核当前帧，保留动画和表情权重。
 - 对支持的关节接口减少重复读取当前姿态的开销。缺少接口时沿用常规读取。
 
 ### {TEST31_VERSION}""")
-        if version in (TEST35_VERSION, TEST37_VERSION):
+        if version in (TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 减少重复检查猎人外观部件的开销。部件增减、替换或顺序变化时仍按原流程刷新。
 
 ### {TEST34_VERSION}""")
-        if version == TEST37_VERSION:
+        if version in (TEST37_VERSION, TEST38_VERSION, TEST39_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 多人场景复用表情配置比较所需的临时数组。配置和表情修改仍在原来的检查时机生效。
 
 ### {TEST35_VERSION}""")
+        if version in (TEST38_VERSION, TEST39_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 同一个角色的表情绑定未变化时，重建只复用清空后的计算数组。新的权重仍按当前动作从头计算。
+
+### {TEST37_VERSION}""")
+        if version == TEST39_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 已有同款外观的联机猎人换装完毕时，只重新连接该角色的表情。首次出现的外观、换人、换场景和同时发生多项变化时沿用全场检查。
+
+### {TEST38_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1435,6 +1460,8 @@ def main():
     controls = parser.add_mutually_exclusive_group()
     controls.add_argument("--test33", action="store_true", help="limit unseen remote face writes during stable gameplay")
     controls.add_argument("--test37", action="store_true", help="reuse work arrays for actor configuration signatures")
+    controls.add_argument("--test38", action="store_true", help="reuse cleared weight storage on matching receivers")
+    controls.add_argument("--test39", action="store_true", help="refresh a settled remote actor using a verified scene layout")
     controls.add_argument("--test35", action="store_true", help="check direct child signatures with supported SDK interfaces")
     controls.add_argument("--test34", action="store_true", help="use supported live joint channels with standard fallback")
     controls.add_argument("--test31", action="store_true", help="reuse unchanged expression view rows during lifecycle scans")
@@ -1463,6 +1490,10 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test39:
+        args.test38 = True
+    if args.test38:
+        args.test37 = True
     if args.test37:
         args.test35 = True
     if args.test35:
@@ -1598,6 +1629,13 @@ def main():
     actor_control = code
     if args.test37:
         code = add_feature(legacy, code, "ActorSignature.lua")
+    workspace_before = code
+    if args.test38:
+        code = add_feature(legacy, code, "RebuildWorkspace.lua")
+    remote_before = code
+    if args.test39:
+        from replay_remote_refresh import owner_hint
+        code = add_feature(legacy, owner_hint(code, legacy), "RemoteRefresh.lua")
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1738,8 +1776,18 @@ def main():
     if args.test37:
         from replay_actor_signature import verify_actor_signature
         results["1.26.0"]["actor_signature_buffer"] = verify_actor_signature(
-            legacy, actor_control, code, upstream, official_sources(upstream), write_transformed)
+            legacy, actor_control, workspace_before, upstream, official_sources(upstream), write_transformed)
         version = TEST37_VERSION
+    if args.test38:
+        from replay_rebuild_workspace import verify_rebuild_workspace
+        results["1.26.0"]["rebuild_workspace"] = verify_rebuild_workspace(
+            legacy, workspace_before, remote_before, upstream, official_sources(upstream), write_transformed)
+        version = TEST38_VERSION
+    if args.test39:
+        from replay_remote_refresh import verify_remote_refresh
+        results["1.26.0"]["remote_refresh_scope"] = verify_remote_refresh(
+            legacy, remote_before, code, upstream, official_sources(upstream), write_transformed)
+        version = TEST39_VERSION
     if args.match:
         report = results
     else:

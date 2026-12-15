@@ -12,6 +12,13 @@ local function region(s,x,y)
 end
 local function extract(s,header)
     -- The optional copy detachment block also has a column-one end.
+    if header=="function S.forget_meshes(" then
+        -- A catalogue invalidation block may occur before the removal loop ends.
+        local start=assert(s:find(header,1,true))
+        local removal=assert(s:find("table.remove(K.targets, i)",start,true))
+        local finish=assert(s:find("\nend\n",removal,true))
+        return s:sub(start,finish+4)
+    end
     if header=="local function tick_active(" then
         local start=assert(s:find(header,1,true))
         local body=assert(s:find("for name in pairs(dynamic_names) do",start,true))
