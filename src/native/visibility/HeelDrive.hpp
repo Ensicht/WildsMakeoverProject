@@ -131,8 +131,9 @@ inline int run(lua_State* l) {
     bool complete{};
     try {
         const auto apply=[&]{
-            return proxy_write::set_value(a,f.joints[0],m.rotation,f.rotations[0].xyzw)
-                && proxy_write::set_value(a,f.joints[1],m.rotation,f.rotations[1].xyzw);
+            proxy_write::JointCommands pair(a,nullptr,m.rotation);
+            return pair.send<true>(f.joints[0],m.rotation,f.rotations[0].xyzw)
+                && pair.send<true>(f.joints[1],m.rotation,f.rotations[1].xyzw);
         };
         if (!visibility::memory_guard(apply,&complete)) complete=false;
     } catch (...) {complete=false;}

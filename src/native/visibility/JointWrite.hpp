@@ -118,10 +118,45 @@ inline bool set_value(const Api* a,Object joint,Method method,float* values) {
                                     static_cast<unsigned>(sizeof(out)));
     return rc==REFRAMEWORK_ERROR_NONE && !out.exception_thrown;
 }
+// 与 REF 的 RETransform::set_joint_local_position/rotation 一样，使用本线程上下文
+// 和对齐到 16 字节的本地值。方法、演员、关节的验证仍由 prepare、current 负责。
+// 每批重新获取 SDK 接口，不保留任何演员或函数入口。提交后出错不可重复写入。
+struct JointCommands {
+    using Context=REFrameworkVMContextHandle;
+    using Set=void* (*)(Context,Object,void*);
+    const Api* api;
+    Context context{};
+    Set position{},rotation{};
+    explicit JointCommands(const Api* a,Method p,Method r):api(a) {
+        if (!a->method->get_function || !a->functions->get_vm_context
+            || !a->vm_context || !a->vm_context->has_exception) return;
+        context=a->functions->get_vm_context();
+        if (!context || a->vm_context->has_exception(context)) return;
+        const auto load=[&](Method method,Set& output) {
+            if (!method) return;
+            const auto address=a->method->get_function(method);
+            static_assert(sizeof(address)==sizeof(Set));
+            std::memcpy(&output,&address,sizeof(output));
+        };
+        load(p,position);
+        load(r,rotation);
+        if (position && position==rotation) position=rotation=nullptr;
+    }
+    template<bool rotate>
+    bool send(Object joint,Method method,float (&values)[4]) const {
+        const auto set = rotate ? rotation : position;
+        if (!set) return set_value(api,joint,method,values);
+        alignas(16) float value[4];
+        std::memcpy(value,values,sizeof(value));
+        set(context,joint,value);
+        return !api->vm_context->has_exception(context);
+    }
+};
 inline bool commit(const Api* a,Frame& f,const MethodsForWrite& m) {
+    JointCommands pair(a,m.position,m.rotation);
     for (unsigned i=0;i<total;++i) {
-        if (!set_value(a,f.objects[i],m.position,f.values[i].position)) return false;
-        if (!set_value(a,f.objects[i],m.rotation,f.values[i].rotation)) return false;
+        if (!pair.send<false>(f.objects[i],m.position,f.values[i].position)) return false;
+        if (!pair.send<true>(f.objects[i],m.rotation,f.values[i].rotation)) return false;
     }
     return true;
 }

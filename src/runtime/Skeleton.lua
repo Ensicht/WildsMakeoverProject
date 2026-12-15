@@ -2374,13 +2374,13 @@ function API.unmatched_cached(entry, key)
     return session_unmatched_cache[key]
 end
 
-function API.owned_wyverian(character, root, entry)
-    if not entry then return nil end
-    if API.owned_wyverian_lookup == nil then
-        API.owned_wyverian_lookup = API.native("wmp_owned_wyverian") or false
-    end
-    if not API.owned_wyverian_lookup then return nil end
-    local ok, body_id, chest, chest_name = pcall(function()
+do
+    local function read_owned_profile(character, root, retry_empty)
+        -- 确认当前根没有登记时，空胸甲的例行复查可以省去整条外观控制器查询。
+        -- 已登记、接口不支持或状态未知时，仍按当前可视表和现役部件逐项核对。
+        if retry_empty and API.owned_wyverian_lookup(0x42534638, 4, root:get_address(), 0, 0, 0, 0)==1 then
+            return
+        end
         local context = character:call("get_NpcContext")
         if not API.owned_wyverian_metadata then
             local values = assert(sdk.find_type_definition("app.NpcDef.SPECIES"))
@@ -2419,19 +2419,29 @@ function API.owned_wyverian(character, root, entry)
         if not set or not sub or (gender ~= 0 and gender ~= 1)
             or code ~= (gender + 2) * 10000000 + set * 10000 + sub * 10 + 2 then return end
         return string.format("ch0%d_%03d_%03d2", gender + 2, set, sub), object, object:call("get_Name")
-    end)
-    if not ok or not body_id then return nil end
-    local target = entry.owned_wyverian_target
-    if not target or target.body_id ~= body_id then
-        target = { body_id = body_id, bone_system_body_id = body_id, wyverian_fallback = {
-            FbxPath = body_id:sub(3, 4) == "03" and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
-            Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
-            HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
-        } }
-        entry.owned_wyverian_target = target
     end
-    return target, { chest_object = chest, chest_name = chest_name, chest_body_id = body_id,
-        source = "wmp_owned_armor_creator", cache_route = "direct" }
+
+    function API.owned_wyverian(character, root, entry)
+        if not entry then return nil end
+        if API.owned_wyverian_lookup == nil then
+            API.owned_wyverian_lookup = API.native("wmp_owned_wyverian") or false
+        end
+        if not API.owned_wyverian_lookup then return nil end
+        local retry_empty = entry.empty_chest and entry.empty_chest == entry.session_unmatched_key
+        local ok, body_id, chest, chest_name = pcall(read_owned_profile, character, root, retry_empty)
+        if not ok or not body_id then return nil end
+        local target = entry.owned_wyverian_target
+        if not target or target.body_id ~= body_id then
+            target = { body_id = body_id, bone_system_body_id = body_id, wyverian_fallback = {
+                FbxPath = body_id:sub(3, 4) == "03" and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
+                Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
+                HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
+            } }
+            entry.owned_wyverian_target = target
+        end
+        return target, { chest_object = chest, chest_name = chest_name, chest_body_id = body_id,
+            source = "wmp_owned_armor_creator", cache_route = "direct" }
+    end
 end
 
 -- 玩家隔离 -> 专属规则 -> 自动字典；未命中缓存和艺术馆隔离选项在同一处执行。

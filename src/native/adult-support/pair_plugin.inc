@@ -34,8 +34,11 @@ extern "C" __declspec(dllexport) int wmp_owned_wyverian(lua_State* state) {
     Arguments args;
     if (!args.parse(state)) return 0;
     const auto& v = args.values;
-    if (v[1] < 1 || v[1] > 3 || !v[2] || !v[3] || v[2] == v[3] ||
-        (v[1] == 1 ? v[4] < 20000000 || v[4] > 39999999 : v[4] != 0) || v[5]) {
+    // Empty-slot refresh only needs a definite absence. Zero keeps the full
+    // actor/visual check, including with an older plugin or a malformed call.
+    const bool absent=v[1]==4 && v[2] && !v[3] && !v[4] && !v[5] && !v[6];
+    if (!absent && (v[1] < 1 || v[1] > 3 || !v[2] || !v[3] || v[2] == v[3] ||
+        (v[1] == 1 ? v[4] < 20000000 || v[4] > 39999999 : v[4] != 0) || v[5])) {
         return args.finish(0);
     }
     struct Entry { uintptr_t visual; int outfit; };
@@ -44,6 +47,7 @@ extern "C" __declspec(dllexport) int wmp_owned_wyverian(lua_State* state) {
     try {
         std::lock_guard lock(mutex);
         const auto found = owners.find(v[2]);
+        if (absent) return args.finish(found == owners.end() ? 1 : 0);
         if (v[1] == 1) {
             if (found != owners.end()) found->second = {v[3], static_cast<int>(v[4])};
             else if (owners.size() < 1024) owners.emplace(v[2], Entry{v[3], static_cast<int>(v[4])});

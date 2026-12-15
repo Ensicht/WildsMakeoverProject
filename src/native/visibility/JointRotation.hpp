@@ -101,8 +101,9 @@ inline Submission commit(const Api* a, Frame& frame, const Metadata& m) {
     bool success{};
     try {
         const auto write=[&]() {
+            proxy_write::JointCommands pair(a,nullptr,m.rotation);
             for (unsigned i=0;i<frame.count;++i) {
-                if (!proxy_write::set_value(a,frame.joints[i],m.rotation,frame.rotations[i].xyzw)) return false;
+                if (!pair.send<true>(frame.joints[i],m.rotation,frame.rotations[i].xyzw)) return false;
                 completed=i+1;
             }
             return true;
