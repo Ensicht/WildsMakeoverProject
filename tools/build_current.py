@@ -12,6 +12,7 @@ import zipfile
 
 import arm_resources
 import adult_support_resources
+from pack_ground_sit import pack_ground_sit
 
 PROJECT = Path(__file__).resolve().parents[1]
 WORK = PROJECT.parents[1]
@@ -115,6 +116,9 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
                 raise BuildError("unexpected Zstandard license input")
         elif not source.startswith("assets/runtime/") and not (name in README_FILES and source == name):
             raise BuildError(f"unexpected asset input mapping: {name}")
+        # 坐姿数据只在打包时缩短。保留原始源码和按需读入方式。
+        if source == "src/runtime/NpcSmallGroundSitData.lua":
+            raw = pack_ground_sit(raw)
         files[name] = raw
         used_sources.add(source)
     actual = {p.relative_to(project).as_posix() for p in (project / "src/runtime").rglob('*') if p.is_file()}

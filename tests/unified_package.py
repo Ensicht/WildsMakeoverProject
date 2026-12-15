@@ -30,6 +30,27 @@ compile_text = lua.eval('function(s,n) local f,e=load(s,n,"t"); assert(f,e) end'
 for name, data in files.items():
     if name.endswith('.lua'): compile_text(data,name)
 
+# 逐个核对安装包里的坐标、旋转字节和时间轴。测试调用的是安装包实际解码代码。
+compare_timeline = lua.eval('''
+    function(original, installed)
+        local function equal(left, right)
+            assert(type(left) == type(right))
+            if type(left) == 'table' then
+                for key, value in pairs(left) do equal(value, right[key]) end
+                for key in pairs(right) do assert(left[key] ~= nil) end
+            elseif type(left) == 'number' then
+                assert(math.type(left) == math.type(right) and left == right)
+                assert(string.pack('<d', left) == string.pack('<d', right))
+            else
+                assert(left == right)
+            end
+        end
+        return equal(assert(load(original, 'source', 't'))(), assert(load(installed, 'archive', 't'))())
+    end
+''')
+compare_timeline((root / 'src/runtime/NpcSmallGroundSitData.lua').read_bytes(),
+                 files[prefix + 'NpcSmallGroundSitData.lua'])
+
 def package_text(filename):
     name = str(filename).replace('\\','/')
     if name == 'src/runtime/BoneSystemLookupEntry.lua':
