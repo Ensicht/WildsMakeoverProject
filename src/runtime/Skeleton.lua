@@ -4789,6 +4789,20 @@ local nonhuman_retry = (function()
         state.status, state.detail = "pending", tostring(detail or "not ready")
         state.checks, state.retry_mode = plan.checks, slow and "throttled" or "initial"
     end
+
+    -- 待办的下次检查时间沿用各自的计划。IK 完成前，脚掌只能等待同一腿部计划。
+    -- 装备和原生构建仍可能在下一帧就绪，由原有入口逐帧跟进。
+    function helper.next_due(entry, due)
+        if entry.pending_target or entry.outfit_refresh_task then return nil end
+        local legs = entry.nonhuman_ik_pending or entry.nonhuman_forefoot_pending
+        local head, fingers, aux = entry.adult_head_pending, entry.nonhuman_fingers_pending, entry.human_aux_pending
+        if not (legs or head or fingers or aux) then return nil end
+        if legs then due = math.min(due, legs.next_check) end
+        if head then due = math.min(due, head.next_check) end
+        if fingers then due = math.min(due, fingers.next_check) end
+        if aux then due = math.min(due, aux.next_check) end
+        return due
+    end
     return helper
 end)()
 
@@ -7454,7 +7468,8 @@ local function update_registered()
         end
         ::next_registration::
         if life and life.due and registered[key] == entry then
-            if not entry.registration_idle or not entry.next_lifetime_check then
+            if not entry.registration_idle then life.due = nonhuman_retry.next_due(entry, life.due) end
+            if not life.due or not entry.next_lifetime_check then
                 life.due = nil
             else
                 life.due = math.min(life.due, entry.next_lifetime_check)

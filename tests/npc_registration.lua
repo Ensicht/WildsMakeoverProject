@@ -497,6 +497,62 @@ if not source then
     print("PASS reentrant update during replacement retirement")
 end
 
+if not source then
+do
+    -- 两只脚共用 IK 的唤醒时点，头控、手指和人类辅助骨各自保留更早的检查。
+    local function plan(at) return { generation = -5, checks = 0, next_check = at } end
+    local f = fixture(3, true, true)
+    f.start(1)
+    f.start(2)
+    f.tick(0, true)
+    local entries, timer = f.backend.npc_update_entries, f.backend.npc_lifetimes
+    local entry, other = entries[1], entries[2]
+    local ik, toe, finger = plan(0.75), plan(0), plan(0.25)
+    entry.nonhuman_ik_pending, entry.nonhuman_forefoot_pending = ik, toe
+    other.nonhuman_fingers_pending = finger
+    entry.registration_idle, other.registration_idle, timer.due = nil, nil, nil
+    f.tick(0.0625, true)
+    assert(timer.due == 0.25, tostring(timer.due))
+    f.tick(0.125, true)
+    assert(timer.at == 0.0625 and finger.checks == 0 and toe.checks == 0)
+    f.tick(0.25, true)
+    assert(finger.checks == 1 and timer.due == 0.75 and toe.checks == 0)
+    f.start(3)
+    f.tick(0.5, true)
+    assert(entries[3] and timer.at == 0.5 and timer.due == 0.75)
+    f.tick(0.75, true)
+    assert(ik.checks == 1 and toe.checks == 1 and not entry.nonhuman_ik_pending and not entry.nonhuman_forefoot_pending)
+    assert(timer.due == 1)
+    entry.adult_head_pending = plan(1.5)
+    entry.registration_idle, timer.due = nil, nil
+    f.tick(0.875, true)
+    assert(timer.due == 1, 'a scheduled inspection was lost')
+    f.tick(1, true)
+    assert(timer.at == 1 and entry.last_inspect == 1)
+    f.destroy(1)
+    f.tick(1.125, true)
+    assert(not entries[1] and entry.registration_retiring)
+    local aux = plan(1.375)
+    other.registration_idle, other.human_aux_pending, timer.due = nil, aux, nil
+    f.tick(1.1875, true)
+    assert(timer.due == 1.375)
+    f.tick(1.25, true)
+    assert(aux.checks == 0 and timer.at == 1.1875)
+    f.tick(1.375, true)
+    assert(aux.checks == 1 and not other.human_aux_pending)
+    -- 脚掌单独等待时也按它自己的时间走。更早的例行检查和角色销毁均不能被推迟。
+    local foot = plan(1.875)
+    other.nonhuman_forefoot_pending, other.registration_idle, timer.due = foot, nil, nil
+    f.tick(1.4375, true)
+    assert(timer.due == 1.5) -- 第三个角色更早到达原先的检查时间。
+    f.tick(1.5, true)
+    assert(timer.due == 1.875 and foot.checks == 0)
+    f.tick(1.875, true)
+    assert(foot.checks == 1 and not other.nonhuman_forefoot_pending)
+end
+print("PASS independent skeletal wake-ups, no early forefoot retry and prompt creation/retirement")
+end
+
 -- LateUpdateBehavior queues both small and adult rebinds after UpdateMotion
 -- has marked the registration idle. Exercise the real finish and update paths
 -- with an intentionally stale epoch, so the next check stops before any write.
