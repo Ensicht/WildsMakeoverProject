@@ -42,9 +42,9 @@ function Module.new(env)
     end
 
     local function holder_resource(holder)
-        local type_definition = holder and holder:get_type_definition()
-        if not type_definition or type_definition:get_full_name() ~= holder_type:get_full_name()
-            or type_definition:get_size() ~= resource_cell + 8 then return nil end
+        -- REF 按类型定义的身份比较。布局已在首次解析时核对，新建持有器时
+        -- 反查完整类名可能抛错，且相同名称无法证明是同一个类型。
+        if not holder or not holder_type or holder:get_type_definition() ~= holder_type then return nil end
         local address = holder:read_qword(resource_cell)
         return math.type(address) == "integer" and address > 0 and address or nil
     end

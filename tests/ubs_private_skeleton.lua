@@ -23,10 +23,22 @@ end
 local Adapter = assert(loadfile("src/runtime/UbsSkeleton.lua"))()
 local function fixture(options)
     local tests = {sets=0, applied=0, path_queries=0, refs=0}
+    -- REF 给同一类型的不同包装提供相同的类型身份。
+    local identity = {}
+    local eq = {__eq = function(a,b) return a.identity == b.identity end}
     local function make_holder(address)
         local holder = {address=address}
-        function holder:get_type_definition() return type_def(holder_name, 24) end
+        function holder:get_type_definition()
+            local def = type_def(holder_name, 24)
+            def.identity = (options.foreign_type and self.address == 64) and {} or identity
+            if options.no_reflection and self.address == 64 then
+                function def:get_full_name() error("new holder type name unavailable") end
+                function def:get_size() error("layout already checked") end
+            end
+            return setmetatable(def, eq)
+        end
         function holder:read_qword(offset)
+            assert(not (options.foreign_type and self.address == 64), 'read from a different holder type')
             assert(offset == 16)
             return self.address
         end
@@ -41,6 +53,8 @@ local function fixture(options)
     end
 
     local via_type = type_def(holder_name, options.unknown_layout and 32 or 24)
+    via_type.identity = identity
+    setmetatable(via_type, eq)
     function via_type:get_parent_type() return type_def("via.ResourceHolder", 24) end
     local sdk = {
         find_type_definition=function(name) assert(name == holder_name); return via_type end,
@@ -111,6 +125,10 @@ actor.address = 128
 assert(api.skeleton_path(actor) == "BoneSystem/Other.fbxskel" and seen.path_queries == 3)
 
 verify({native_resource=128}, false, "waiting_for_ubs_outfit_skeleton", {sets=0, applied=0, path_queries=0})
+verify({native_resource=32, no_reflection=true}, true, "wmp_special_skeleton_applied",
+    {sets=1, applied=1, refs=1, path_queries=0})
+verify({native_resource=32, foreign_type=true}, false, "wmp_skeleton_holder_unavailable",
+    {sets=0, applied=0, refs=0, path_queries=0})
 verify({native_resource=32, bad_witness=true}, false, "wmp_skeleton_holder_unavailable", {sets=0, applied=0, path_queries=0})
 verify({native_resource=32, setter_ignored=true}, false, "wmp_skeleton_readback_mismatch", {sets=1, applied=0, path_queries=0})
 verify({fallback=true}, true, "wmp_special_skeleton_applied", {sets=1, applied=1, path_queries=0})
