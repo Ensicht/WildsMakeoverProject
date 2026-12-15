@@ -1,6 +1,11 @@
 #pragma once
 
 #include "PortableVoidSetter.hpp"
+#ifdef WMP_SKS_JOINT_CHANNELS
+#pragma push_macro("near")
+#include <Windows.h>
+#pragma pop_macro("near")
+#endif
 #ifdef WMP_SKS_FIXED_CHANNELS
 #include <bit>
 #include <cstdint>
@@ -112,6 +117,65 @@ const Binding& bound(lua_State* state) {
 }
 
 #ifdef WMP_SKS_FIXED_CHANNELS
+#ifdef WMP_SKS_JOINT_CHANNELS
+// via.Joint 的位置和旋转按 REFramework 的 RETransform 读取。
+// 仅本次使用刚验证的关节表。缩放和所有写入沿用反射入口。
+struct ChannelReads {
+    using Context=REFrameworkVMContextHandle;
+    struct alignas(16) Channel { float v[4]; };
+    using Get=Channel* (*)(Channel*,Context,REFrameworkManagedObjectHandle);
+    Context context{};
+    Get fn[2]{};
+    bool (*has_exception)(Context){};
+    bool available{};
+
+    void prepare(const Binding& b, bool packed) {
+        auto a=b.api;
+        if (!packed || !a->method->get_function || !a->functions->get_vm_context
+            || !a->vm_context || !a->vm_context->has_exception) return;
+        context=a->functions->get_vm_context();
+        has_exception=a->vm_context->has_exception;
+        if (!context || has_exception(context)) return;
+        for (unsigned i=0; i<2; ++i) {
+            auto addr=a->method->get_function(b.read[i]);
+            if (!addr) return;
+            std::memcpy(&fn[i],&addr,sizeof(addr));
+        }
+        available=fn[0]!=fn[1];
+    }
+    bool eligible(const Binding& b, void* joint) const {
+        if(!available) return false;
+        const auto obj=static_cast<REFrameworkManagedObjectHandle>(joint);
+        const auto objects=b.api->managed_object;
+        return objects->is_managed_object(joint) && objects->get_type_definition(obj)==b.joint;
+    }
+    static int filter(unsigned code) noexcept {
+        return code==EXCEPTION_ACCESS_VIOLATION || code==EXCEPTION_IN_PAGE_ERROR ||
+            code==EXCEPTION_DATATYPE_MISALIGNMENT ? EXCEPTION_EXECUTE_HANDLER:EXCEPTION_CONTINUE_SEARCH;
+    }
+    bool call(Get reader, void* joint, Channel* output) const {
+        __try {
+            auto value=reader(output,context,static_cast<REFrameworkManagedObjectHandle>(joint));
+            return value==output && !has_exception(context);
+        } __except (filter(GetExceptionCode())) {
+            return false;
+        }
+    }
+    template<std::size_t field>
+    bool read(void* joint,float* out) const noexcept {
+        static_assert(field<2);
+        try {
+            Channel reply{};
+            if(!call(fn[field],joint,&reply)) return false;
+            for(unsigned i=0;i<sizes[field];++i)
+                if(!finite_component(reply.v[i]))return false;
+            std::memcpy(out,reply.v,sizes[field]*sizeof(float));
+            return true;
+        } catch(...) { return false; }
+    }
+};
+#endif
+
 template<std::size_t field>
 bool read_value(const Binding& binding, void* joint, float* out) noexcept {
     try {
@@ -126,6 +190,27 @@ bool read_value(const Binding& binding, void* joint, float* out) noexcept {
         return false;
     }
 }
+
+#ifdef WMP_SKS_JOINT_CHANNELS
+struct FrameRead {
+    ChannelReads typed{};
+    FrameRead(const Binding& b,lua_State* l,bool wanted=true) noexcept {
+        if(wanted) try { typed.prepare(b,lua_type(l,1)==LUA_TUSERDATA); }
+        catch (...) { typed.available=false; }
+    }
+    bool valid(const Binding& b,void* j) const noexcept {
+        try { return typed.eligible(b,j); }
+        catch(...){ return false; }
+    }
+    template<std::size_t field>
+    bool get(bool use,const Binding& b,void* j,float* out) const noexcept {
+        if constexpr(field<2) {
+            if(use)return typed.read<field>(j,out);
+        }
+        return read_value<field>(b,j,out);
+    }
+};
+#endif
 
 template<std::size_t field>
 bool same_value(const float* a, const float* b) noexcept {
@@ -274,11 +359,21 @@ int capture(lua_State* state) {
     }
 #ifdef WMP_SKS_FIXED_CHANNELS
     // 三个通道实际占 3、4、3 个 float。固定长度便于内联拷贝，SDK 读取顺序不变。
+#ifdef WMP_SKS_JOINT_CHANNELS
+    FrameRead reader(binding,state);
+#endif
+
     for (std::size_t index = 0; index < count; ++index) {
         auto* row = buffer.rows[index].data();
         auto* joint = joints[index];
+#ifdef WMP_SKS_JOINT_CHANNELS
+        const bool ready=reader.valid(binding,joint);
+        if (!reader.get<0>(ready,binding, joint, row + offsets[0])
+            || !reader.get<1>(ready,binding, joint, row + offsets[1])
+#else
         if (!read_value<0>(binding, joint, row + offsets[0])
             || !read_value<1>(binding, joint, row + offsets[1])
+#endif
             || !read_value<2>(binding, joint, row + offsets[2])) return 0;
     }
 #else
@@ -301,15 +396,25 @@ int apply(lua_State* state) {
     if (!data || (!current && !lua_isnoneornil(state, 3)) || binding.api->functions->get_tdb() != binding.database
         || !get_joints(state, joints, data.length) || (current && current.length != data.length)) return 0;
 #ifdef WMP_SKS_FIXED_CHANNELS
+#ifdef WMP_SKS_JOINT_CHANNELS
+    FrameRead reader(binding,state,test_current);
+#endif
     bool success = true;
     Outcome failure{};
     for (std::size_t index = 0; index < data.length; ++index) {
+#ifdef WMP_SKS_JOINT_CHANNELS
+        const bool ready=test_current && reader.valid(binding,joints[index]);
+#endif
         auto channel = [&]<std::size_t field>() {
             constexpr auto position = offsets[field];
             const auto* wanted = data.rows[index].data() + position;
             std::array<float, 4> observed;
             if (current && same_value<field>(wanted, current.rows[index].data() + position)) return true;
+#ifdef WMP_SKS_JOINT_CHANNELS
+            if (test_current && reader.get<field>(ready,binding, joints[index], observed.data())
+#else
             if (test_current && read_value<field>(binding, joints[index], observed.data())
+#endif
                 && same_value<field>(wanted, observed.data())) return true;
             const auto result = write_value<field>(binding, joints[index], wanted);
             if (result.result == Result::written) return true;

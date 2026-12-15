@@ -28,6 +28,10 @@ TEST23_VERSION = "1.1.1-test23"
 TEST24_VERSION = "1.1.1-test24"
 TEST25_VERSION = "1.1.1-test25"
 TEST26_VERSION = "1.1.1-test26"
+TEST27_VERSION = "1.1.1-test27"
+TEST30_VERSION = "1.1.1-test30"
+TEST31_VERSION = "1.1.1-test31"
+TEST33_VERSION = "1.1.1-test33"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -599,12 +603,16 @@ local function section(start,finish)
     local j=assert(a:find(finish,i,true),finish)
     return a:sub(i,j-1)
 end
+local wrapper=""
+if a:find("local function __wmp_actor_scan(",1,true) then
+    wrapper="local __wmp_actor_list_only "..section("local function __wmp_actor_scan(","local MENU_SCAN_FRAMES")
+end
 local drive=section("local function __wmp_early(","local function update_live(")
 assert(drive:find("pcall(__wmp_early",1,true)<drive:find("X.read(rig",1,true))
 local data={
     transformed=assert(raw[hold]),
     helper=assert(raw[":WMPSKSCompatibility/WMPDependencyCompatibility.SksAnimatedPoseBatch"]),
-    flow=section("local function retire_rig(","local function bind_raw(")..drive..
+    flow=wrapper..section("local function retire_rig(","local function bind_raw(")..drive..
         section(a:find("local function __wmp_prepare_motion()",1,true)
             and "local function __wmp_prepare_motion()" or "function SKS.prepare_motion()", "function SKS.update_motion()")..
         "return function() "..section("if not FaceHold.capturing() then","        update_live()").." end",
@@ -895,7 +903,7 @@ def frame_features(code):
     if b"buffered_signal_rules" in code:
         features.add("buffered_signal_rules")
     for feature in ("sculpt_copy_rows", "scene_channel_keys", "sculpt_scalar_inventory", "rig_refresh_scratch",
-                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature", "retire_pose_snapshot"):
+                    "signature_class_calls", "scene_stream_digest", "late_target_weights", "sculpt_owner_masks", "actor_debug_rows", "npc_part_dispatch", "ordered_signature", "retire_pose_snapshot", "first_pose_reference", "compact_neutral_capture", "actor_expression_view_reuse", "remote_pose_visibility"):
         if feature.encode() in code:
             features.add(feature)
     return features
@@ -1046,7 +1054,108 @@ def vector_inputs(legacy, code: bytes) -> bytes:
     return result
 
 
-def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False, vectors=False) -> bytes:
+def compact_neutral(legacy, code):
+    """Keep packed source neutral samples until the first write or an actual Lua reader."""
+    h = "local function animation(plan)"
+    helper = (HERE / "CompactReader.lua").read_text(encoding="ascii")
+    script = code.decode("ascii")
+    for before, after in (
+        ("    if #joints == 0 or not scale then return end",
+         """    local packed=not scale and state and state.__wmp_capture
+    if packed and (packed.count~=#joints) then return end
+    if #joints == 0 or not (scale or packed) then return end"""),
+        ("    local neutral = pack_pose(#joints, pos, rot, scale)",
+         "    local neutral = packed and packed.neutral or pack_pose(#joints, pos, rot, scale)"),
+        (h, helper + "\n" + h),
+    ):
+        script = legacy.edit_helper(script, "SksAnimatedPoseBatch", before, after)
+    return add_feature(legacy, script.encode("ascii"), "CapturePatch.lua")
+
+
+def first_pose_reference(legacy, code):
+    name = "SksAnimatedPoseBatch"
+    anchor = "local function animation(plan)"
+    prefix = r"""local function initial_pose(entry)
+    local row = entry.animated
+    return row[1], row[2], row[3]
+end
+
+-- The normal snapshot is already complete. Verify it against an independent SDK
+-- read before submitting the first hold. Keep the normal restore for that frame.
+function M.submit_initial(entry, write_targets)
+    if entry[field] ~= nil then return end
+    entry.__wmp_reference = nil
+    local target = entry.tanimated
+    local function initial_target()
+        return target[1], target[2], target[3]
+    end
+    local keys = {}
+    local ok, batch, a, b = pcall(initialize, entry, initial_pose, initial_target, keys)
+    if not ok or not batch then return end
+    -- No comparison flag here. The first pass must write every channel, in
+    -- order. An exception after a write propagates and never causes a replay.
+    local sent = native.apply(batch.source.pointers, batch.source.neutral)
+    if sent == nil then return end
+    if not sent then error("Initial source pose writer failed") end
+    if batch.target then
+        sent = native.apply(batch.target.pointers, batch.target.neutral)
+        if sent == nil then write_targets(entry.tpose); return true end
+        if not sent then error("Initial target pose writer failed") end
+    end
+    keys.batch, keys.source, keys.target = batch, a, b
+    entry.__wmp_reference = keys
+    return true
+end
+
+-- Only the first hold checks this short-lived witness. Resolve the current
+-- joints before consuming any saved binding, also when a table changed in place.
+local function same_entry(entry, keys)
+    if not usable(entry, keys.batch) then return false end
+    for joints, addresses in pairs(keys) do
+        if type(joints) == "table" then
+            if #joints ~= #addresses then return false end
+            for i, item in ipairs(joints) do
+                if pointer(item.joint:get_address()) ~= addresses[i] then return false end
+            end
+        end
+    end
+    return true
+end
+
+"""
+    prior = r"""        local ok, initialized
+        ok, initialized, source_ref, target_ref = pcall(initialize, entry, snapshot, snapshot_targets)
+        saved = ok and initialized or false
+"""
+    updated = r"""        local first = entry.__wmp_reference
+        if first then entry.__wmp_reference = nil end
+        local ok, matched
+        if first then ok, matched = pcall(same_entry, entry, first) end
+        if ok and matched then
+            saved, source_ref, target_ref = first.batch, first.source, first.target
+        else
+            local initialized
+            ok, initialized, source_ref, target_ref = pcall(initialize, entry, snapshot, snapshot_targets)
+            saved = ok and initialized or false
+        end
+"""
+    body = code.decode("ascii")
+    for left, right in (
+        ("local function initialize(entry, snapshot, snapshot_targets)",
+         "local function initialize(entry, snapshot, snapshot_targets, keys)"),
+        ("local function plan(joints, pos, rot, scale, sample, state)",
+         "local function plan(joints, pos, rot, scale, sample, state, keys)"),
+        ("    if native.pack_joints then", "    if keys then keys[joints] = pointers end\n    if native.pack_joints then"),
+        ("entry.scale, snapshot, entry)", "entry.scale, snapshot, entry, keys)"),
+        ("pose.scale, snapshot_targets, pose)", "pose.scale, snapshot_targets, pose, keys)"),
+        (anchor, prefix + anchor)
+    ):
+        body = legacy.edit_helper(body, name, left, right)
+    body = legacy.edit_helper(body, name, prior, updated)
+    return add_feature(legacy, body.encode("ascii"), "FirstPose.lua")
+
+
+def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordered=False, vectors=False, channels=False) -> bytes:
     """Build the production setter against the same REFramework SDK as the companion."""
     destination.mkdir(parents=True, exist_ok=True)
     compiler, sdk, library, env = legacy.build_sks.toolchain()
@@ -1060,6 +1169,8 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
     ]
     for root in ("include", "shared", "dependencies/glm", "dependencies/lua/src"):
         args.append(f"/external:I{sdk / root}")
+    if channels:
+        args.append("/DWMP_SKS_JOINT_CHANNELS")
     if fixed_channels:
         args.append("/DWMP_SKS_FIXED_CHANNELS")
     if ordered:
@@ -1076,7 +1187,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION) else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1092,7 +1203,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
-        members[SETTER] = build_pose_setter(legacy, out / "native", vectors=version == TEST26_VERSION, ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
+        members[SETTER] = build_pose_setter(legacy, out / "native", channels=version == TEST33_VERSION, vectors=version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION), ordered=version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
         members["README.md"] = readme.read_bytes()
@@ -1228,24 +1339,49 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION):
+        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
-        if version in (TEST25_VERSION, TEST26_VERSION):
+        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
 
 ### {TEST24_VERSION}""")
-        if version == TEST26_VERSION:
+        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 初次绑定表情时直接从关节分量生成校验数据，减少临时字符串。保留原来的关节读取与独立校验。
 
 ### {TEST25_VERSION}""")
+        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 表情第一次接管时，直接核对同帧读到的三个通道，保留源脸与目标的写入顺序。下次使用前复核当前关节。
+
+### {TEST26_VERSION}""")
+        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 读取没有附加目标的中性表情时，复用同一份数据进行比较和首次写入，减少反复创建的位置、旋转和缩放对象。保留原来的诊断和恢复路径。
+
+### {TEST27_VERSION}""")
+        if version in (TEST31_VERSION, TEST33_VERSION):
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 因单个角色换装需要重新检查表情时，保留内容没有变化的通道列表。打开面板、预览和手动刷新仍读取全部当前值。
+
+### {TEST30_VERSION}""")
+        if version == TEST33_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 同时开启极致性能模式和画外暂停时，已确认在画外的联机猎人减少重复的面部姿态写入。转回画内时复核当前帧，保留动画和表情权重。
+- 对支持的关节接口减少重复读取当前姿态的开销。缺少接口时沿用常规读取。
+
+### {TEST31_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1277,6 +1413,10 @@ def main():
                         help="require this mechanism to match official 1.26.0")
     parser.add_argument("--transformed-out", type=Path, help="local destination for the actual preloaded test modules")
     controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--test33", action="store_true", help="limit unseen remote face writes during stable gameplay")
+    controls.add_argument("--test31", action="store_true", help="reuse unchanged expression view rows during lifecycle scans")
+    controls.add_argument("--test30", action="store_true", help="preserve the exact resume and neutral samples in packed channel buffers")
+    controls.add_argument("--test27", action="store_true", help="reuse the first independent current-pose reference")
     controls.add_argument("--test26", action="store_true", help="pack verified face vectors directly into native rows")
     controls.add_argument("--test25", action="store_true", help="retire a redundant FaceHold snapshot after native adoption")
     controls.add_argument("--test24", action="store_true", help="read ordered current parts via the shared SDK")
@@ -1300,6 +1440,14 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test33:
+        args.test31 = True
+    if args.test31:
+        args.test30 = True
+    if args.test30:
+        args.test27 = True
+    if args.test27:
+        args.test26 = True
     if args.test26:
         args.test25 = True
     if args.test25:
@@ -1402,6 +1550,19 @@ def main():
             raise ValueError("unexpected snapshot source")
     if args.test26:
         code = vector_inputs(legacy, code)
+    snapshot_control = code
+    if args.test27:
+        code = first_pose_reference(legacy, code)
+    first_control = code
+    if args.test30:
+        code = compact_neutral(legacy, code)
+    neutral_control = code
+    if args.test31:
+        code = add_feature(legacy, code, "RosterView.lua")
+    if args.test33:
+        from replay_remote import remote_pose
+        remote_control = code
+        code = remote_pose(legacy, code, add_feature)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if version in (TEST12_VERSION, VERSION, TEST10_VERSION, TEST9_VERSION, TEST8_VERSION, TEST7_VERSION):
         results["1.26.0"]["expiry"] = replay_expiry(
@@ -1512,8 +1673,28 @@ def main():
         from replay_trim import verify_trim
         results["1.26.0"]["retire_pose_snapshot"] = verify_trim(
             legacy, vector_inputs(legacy, frame_candidate) if args.test26 else frame_candidate,
-            code, upstream, official_sources(upstream), write_transformed)
+            snapshot_control, upstream, official_sources(upstream), write_transformed)
         version = TEST26_VERSION if args.test26 else TEST25_VERSION
+    if args.test27:
+        from replay_trim import verify_first
+        results["1.26.0"]["first_pose_reference"] = verify_first(
+            legacy, snapshot_control, first_control, upstream, official_sources(upstream), write_transformed)
+        version = TEST27_VERSION
+    if args.test30:
+        from replay_capture import verify_capture
+        results["1.26.0"]["compact_neutral_capture"] = verify_capture(
+            legacy, first_control, neutral_control, upstream, official_sources(upstream), write_transformed)
+        version = TEST30_VERSION
+    if args.test31:
+        from replay_refresh import verify_refresh
+        results["1.26.0"]["actor_expression_view_reuse"] = verify_refresh(
+            legacy, neutral_control, remote_control if args.test33 else code, upstream, official_sources(upstream), write_transformed)
+        version = TEST31_VERSION
+    if args.test33:
+        from replay_remote import verify_remote
+        results["1.26.0"]["remote_pose_visibility"] = verify_remote(
+            legacy, remote_control, code, upstream, official_sources(upstream), write_transformed)
+        version = TEST33_VERSION
     if args.match:
         report = results
     else:

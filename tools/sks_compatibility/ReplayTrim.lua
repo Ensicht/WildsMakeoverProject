@@ -1,6 +1,8 @@
 -- Compare the actual patched FaceHold modules and native helper, with deterministic
 -- in-process models for the typed SDK and the existing three-channel batch binding.
-local before,after,helper=...
+local before,after,helper,prior=...
+local seeded,reused,fresh=0,0,0
+local extra=prior~=nil
 local function source(path)
     local file=assert(io.open(path,"rb"))
     local text=file:read("*a")
@@ -16,6 +18,7 @@ local function exercise(code,case,candidate)
         return string.pack("<ffffffffff",p.x,p.y,p.z,r.x,r.y,r.z,r.w,s.x,s.y,s.z)
     end
     local events={}
+    local frame_id,reads,proofs,sent=0,0,0,0
     local function emit(k) events[#events+1]=k end
     local function ptr(self) return self.id end
     local joints={}
@@ -59,6 +62,7 @@ local function exercise(code,case,candidate)
                 if key=="s" then return v(1,1,1) end
                 return q(1,0,0,0)
             end
+            if frame_id==5 then reads=reads+1 end
             return copy(j[key])
         end
         return {call=invoke,is_static=function()return false end,get_num_params=function()return 0 end,
@@ -68,6 +72,9 @@ local function exercise(code,case,candidate)
     function api.pack_joints(a) return a end
     function api.from_bytes(data) return data end
     function api.capture(a)
+        if frame_id==4 and case.fault=="early_fail" then return end
+        if frame_id==5 and case.fault=="later_fail" then return end
+        if frame_id==4 and case.fault=="early_error" then error("not ready") end
         if active and case.fault=="capture" then return end
         local rows={}
         for i,id in ipairs(a)do
@@ -80,9 +87,23 @@ local function exercise(code,case,candidate)
         local x,y,z,a,b,c,d,s,t,u=string.unpack("<ffffffffff",data,1+40*(i-1))
         return x,y,z,a,b,c,d,s,t,u
     end
-    function api.equal(a,b) return case.fault~="reject" and a==b end
+    function api.equal(a,b)
+        if frame_id==5 then proofs=proofs+1 end
+        return case.fault~="reject" and a==b
+    end
+    if extra then
+        function api.from_vectors(n,p,r,s)
+            local rows={}
+            for i=1,n do rows[i]=pack(p[i],r[i],s[i]) end
+            return table.concat(rows)
+        end
+    end
     function api.near(a,b) return a==b end
     function api.apply(ids,bytes,_,restore)
+        if frame_id==4 then
+            sent=sent+1
+            if (case.fault=="unready_source" and sent==1)or(case.fault=="unready_target" and sent==2)then return end
+        end
         local what=restore and "restore" or "apply"
         if active and case.fault==what then return nil end
         for i,id in ipairs(ids) do
@@ -98,7 +119,7 @@ local function exercise(code,case,candidate)
         log={info=function(s) if s:match("audit")then emit(s);got=true end end},
         os={clock=function()return 3 end}},{__index=_G})
     ctx._G=ctx
-    local batch=assert(load(helper,"helper","t",ctx))()
+    local batch=assert(load(not candidate and prior or helper,"helper","t",ctx))()
     ctx.require=function(name)
         if name:match("AnimatedPoseBatch") then return batch end
         return {f=string.format}
@@ -118,18 +139,51 @@ local function exercise(code,case,candidate)
     h.watch({src[1].name})
     local gone=setmetatable({},{__mode="v"})
     local function frame(n)
+        frame_id=n
+        if n==5 and extra then
+            local e=state[88]
+            if case.fault=="inplace" then
+                src[count].joint=joint(#joints+1)
+            elseif case.fault=="copy" then
+                e.joints={table.unpack(src)}
+            elseif case.fault=="target" and e.tpose then
+                local tail=e.tpose.joints[#e.tpose.joints]
+                if tail then tail.joint=joint(#joints+1) end
+            elseif case.fault=="cleared" then
+                e.__wmp_reference=nil
+            end
+        end
+        if extra and n==4 then
+            if case.fault=="broken_now" then fail_at=1 end
+            if case.fault=="broken_target_now" and case.target then fail_at=count+1 end
+        end
         h.prepare(n,rigs)
         for i=1,count do drive(src[i].joint,n==1 and 4 or n>4 and n or 0) end
         h.update(adapter,{face},tg)
         local e=assert(state[88],h.status)
         emit(e.phase)
+        if n==4 and extra and (case.fault=="broken_now" or case.fault=="broken_target_now" and e.tpose) then
+            assert(e.phase=="failed" and not e.__wmp_reference and not e.__wmp_animated_pose_batch)
+            return
+        end
         if n==4 then
             assert(e.phase=="hold" and e.animated_buf and e.animated==e.animated_buf,h.status)
             gone[1]=e.animated_buf
+            if extra and candidate and e.__wmp_reference then
+                assert(not case.other and case.fault~='reject' and not e.__wmp_animated_pose_batch)
+                seeded=seeded+1
+            end
+        end
+        if extra and n==5 then
+            assert(not e.__wmp_reference)
+            if candidate and not case.other and (case.fault=="inplace" or case.fault=="copy") then
+                assert(proofs>0)
+                fresh=fresh+1
+            end
         end
         if n==6 then
             collectgarbage("collect")
-            local ok=candidate and not case.other and case.fault~="reject"
+            local ok=(extra or candidate) and not case.other and case.fault~="reject" and case.fault~="later_fail"
             assert((not gone[1])==ok and (e.animated_buf==nil)==ok)
             if ok then
                 assert(e.animated==nil and e.__wmp_animated_pose_batch.source.animated)
@@ -143,7 +197,15 @@ local function exercise(code,case,candidate)
             if n==6 then h.audit(rigs,"hold");assert(got) end
         end
     end
-    for n=1,6 do frame(n) end
+    for n=1,4 do frame(n) end
+    if case.fault=="release_now" or case.fault=="broken_now" or case.fault=="broken_target_now" then
+        h.release()
+    elseif case.fault=="drop_now" then
+        h.forget(88)
+    else
+        frame(5)
+        frame(6)
+    end
     active=true
     if case.fault=="slots" then
         local nextlist={}
@@ -164,27 +226,43 @@ local function exercise(code,case,candidate)
         h.update(adapter,{},tg)
     elseif case.fault=="forget" then
         h.forget(88)
-    elseif case.fault~="release" and case.fault~="partial" then frame(7) end
+    elseif case.fault~="release" and case.fault~="partial" and not case.fault:find("_now") then frame(7) end
     if case.fault=="partial" then fail_at=1 end
     h.release()
     if h.active()then h.release(true) end
     assert(not h.active() and layer.r==1)
     for i,j in ipairs(joints)do emit(pack(j.p,j.r,j.s))end
-    return table.concat(events,"\n"),#events
+    return table.concat(events,"\n"),#events,reads,proofs
 end
 before,after,helper=source(before),source(after),source(helper)
+if prior then prior=source(prior) end
 for _,count in ipairs({1,3,158})do
-    for _,kind in ipairs({"normal","reject","restore","capture","apply","slots","release","partial","retire","forget","unseen","reapply"}) do
+    local scenarios={"normal","reject","restore","capture","apply","slots","release","partial","retire","forget","unseen","reapply"}
+    if extra then
+        for _,name in ipairs({"broken_now","broken_target_now","early_fail","early_error","unready_source","unready_target","later_fail","inplace","copy","target","cleared","release_now","drop_now"})do
+            scenarios[#scenarios+1]=name
+        end
+    end
+    for _,kind in ipairs(scenarios) do
         for _,other in ipairs({false,true})do
             for _,target in ipairs({false,true})do
                 local p={count=count,other=other,target=target,fault=kind}
-                local a,n=exercise(before,p,false)
-                local b,m=exercise(after,p,true)
+                local a,n,r1,x=exercise(before,p,false)
+                local b,m,r2,y=exercise(after,p,true)
+                if extra and kind=='normal' and not other then
+                    assert(r1-r2>=3*count and x>0 and y==0)
+                    reused=reused+1
+                end
                 assert(n==m and a==b,kind)
                 cases,writes=cases+1,writes+n
             end
         end
     end
 end
-assert(pruned==66)
-print("Snapshot comparison",cases,writes,pruned)
+if extra then
+    assert(seeded>0 and reused==6 and fresh==12)
+    print("Reference",cases,writes,seeded,reused,fresh)
+else
+    assert(pruned==66)
+    print("Snapshot comparison",cases,writes,pruned)
+end

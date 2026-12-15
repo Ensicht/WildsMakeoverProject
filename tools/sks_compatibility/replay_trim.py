@@ -48,3 +48,35 @@ def verify_trim(legacy, before, after, archive, original, emit):
         if run.stdout.split()!=[b"Snapshot", b"comparison", b"144", b"248676", b"66"]:
             raise ValueError("incomplete retire/restore verification")
     return dict(cases=144,events=248676,trimmed=66,states=states,fallbacks=2)
+
+
+def verify_first(legacy, before, after, archive, original, emit):
+    """Test alternate loading paths, in-place replacements, interrupted writes and cleanup."""
+    feature = "first_pose_reference"
+    def check(label, inputs):
+        base = legacy.decisions(before, inputs, "pose baseline " + label)
+        selected = legacy.decisions(after, inputs, "new pose " + label)
+        if set(selected) != set(base) | {feature} or any(selected[i]["state"] != x["state"] for i,x in base.items()):
+            raise ValueError("a different SKS feature changed on " + label)
+        return selected[feature]["state"]
+    states = {k:check(k, v) for k,v in (("current",original), ("legacy",legacy.official_sources()),
+                                         ("earlier",legacy.older_sources()))}
+    if states != {"current":"matched", "legacy":"original", "earlier":"original"}:
+        raise ValueError("unexpected first pose scope")
+    marker = b"e.tanimated = e.tanimated_buf"
+    if original[SOURCE].count(marker) != 1:
+        raise ValueError("unexpected target setup")
+    changed = original[SOURCE].replace(marker, marker+b"; observe_other_target()")
+    if check("different target reader",original | {SOURCE:changed}) != "original":
+        raise ValueError("unfamiliar target initialization must keep the normal writer")
+    with TemporaryDirectory() as tmp:
+        a,b = Path(tmp)/"prior",Path(tmp)/"trial"
+        x,y = emit(legacy,before,archive,a),emit(legacy,after,archive,b)
+        if set(x)!=set(y) or {k for k in x if x[k]!=y[k]}!={HOLD,HELPER}:
+            raise ValueError("different patched module selection")
+        run = subprocess.run(["lua", "-E", HERE/"ReplayTrim.lua",
+                              a/(HOLD+".lua"), b/(HOLD+".lua"), b/(HELPER+".lua"), a/(HELPER+".lua")],
+                             timeout=80,capture_output=True,check=True)
+        if run.stdout.split() != [b"Reference",b"300",b"487554",b"114",b"6",b"12"]:
+            raise ValueError("incomplete first-reference replay")
+    return dict(cases=300,events=487554,staged=114,reused=6,rebound=12,states=states)
