@@ -123,6 +123,67 @@ inline int inspect(lua_State* l) {
     lua_pushinteger(l,address(root));
     return 1;
 }
+#ifdef WMP_SKS_DIRECT_CHILDREN
+// 未登记为 NPC 的角色仅使用根的直接子节点。逐项检查顺序，
+// 不保留对象。读数失败、层级被修改时仍按原入口做完整读取。
+inline int compare_children(lua_State* l) {
+    if (lua_gettop(l)!=3 || lua_type(l,1)!=LUA_TUSERDATA || lua_type(l,2)!=LUA_TTABLE ||
+        !lua_isinteger(l,3) || lua_getmetatable(l,2) || !lua_checkstack(l,8)) return 0;
+    const auto n = lua_rawlen(l,2);
+    if (n>capacity) return 0;
+    lua_Integer ids[capacity];
+    for (unsigned i=0;i<n;++i) {
+        lua_rawgeti(l,2,i+1);
+        if (!lua_isinteger(l,-1)) return 0;
+        ids[i]=lua_tointeger(l,-1);
+        lua_pop(l,1);
+    }
+    lua_pushvalue(l,lua_upvalueindex(2));
+    lua_pushvalue(l,1);
+    if (lua_pcall(l,1,1,0)!=LUA_OK || !lua_islightuserdata(l,-1)) return 0;
+    const auto root = static_cast<Object>(lua_touserdata(l,-1));
+    lua_pop(l,1);
+    const auto a = static_cast<const Api*>(lua_touserdata(l,lua_upvalueindex(1)));
+    static thread_local Links cache;
+    try {
+        if (!root || address(root)!=lua_tointeger(l,3) || !cache.resolve(a)) return 0;
+        const auto local=cache;
+        Pins pins(local);
+        Object at{};
+        if (!pins.keep(root)||!local.read(root,local.child,at))return 0;
+        for (unsigned i=0;i<n;++i) {
+            if (!at || address(at)!=ids[i] || !pins.keep(at) ||
+                !local.read(at,local.next,at)) return 0;
+        }
+        if (at || local.db!=a->functions->get_tdb()) return 0;
+    } catch (...) { return 0; }
+    lua_pushboolean(l,1);
+    return 1;
+}
+inline int bind(lua_State* l) {
+    if (lua_gettop(l)!=0) return 0;
+    lua_getglobal(l,"sdk");
+    if (lua_isnil(l,-1)) return 0;
+    lua_getfield(l,-1,"to_ptr");
+    if (!lua_iscfunction(l,-1)) return 0;
+    lua_pushvalue(l,lua_upvalueindex(1));
+    lua_pushvalue(l,-2);
+    lua_pushcclosure(l,lua_toboolean(l,lua_upvalueindex(2))?compare_children:inspect,2);
+    return 1;
+}
+inline void add(lua_State* l,const Api* api) {
+    lua_getglobal(l,"sks_void_setter");
+    if (lua_istable(l,-1)) {
+        lua_pushlightuserdata(l,const_cast<Api*>(api));
+        lua_pushboolean(l,0);lua_pushcclosure(l,bind,2);
+        lua_setfield(l,-2,"bind_child_signature");
+        lua_pushlightuserdata(l,const_cast<Api*>(api));
+        lua_pushboolean(l,1);lua_pushcclosure(l,bind,2);
+        lua_setfield(l,-2,"bind_direct_signature");
+    }
+    lua_pop(l,1);
+}
+#else
 inline int bind(lua_State* l) {
     if (lua_gettop(l)!=0) return 0;
     lua_getglobal(l,"sdk");
@@ -143,4 +204,5 @@ inline void add(lua_State* l,const Api* api) {
     }
     lua_pop(l,1);
 }
+#endif
 }
