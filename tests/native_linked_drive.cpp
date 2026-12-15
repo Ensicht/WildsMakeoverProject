@@ -1,3 +1,6 @@
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 // 离线验证实际交付的 WMPVisibility.dll。模拟 SDK 对象，只读写本进程的输入和记录。
 // 运行目录和 DLL 均由测试的调用方选择。命令行使用绝对 DLL 路径和 Lua 夹具路径。
 #define NOMINMAX
@@ -171,8 +174,6 @@ int invoke(Method m,void* receiver,void** args,unsigned bytes,void* ret,unsigned
     }
     return 0;
 }
-// 可选的路径参数在同一夹具中启用全部关节方法，或模拟单项接口不可用。
-// 使用按序的模拟读取和相同的异常注入。未给参数时仍走原来的反射路径。
 using Ctx=REFrameworkVMContextHandle;
 REFrameworkVMContext vm{};
 REFrameworkVMContextHandle__ context{};
@@ -186,13 +187,80 @@ Data* joint_get(Data* dest,Ctx supplied,Object obj){
     if(invoke(&methods[key],obj,nullptr,0,reply,129)!=0)return nullptr;
     std::memcpy(dest,reply,16);return dest;
 }
+unsigned pose_calls[2]{};
+bool pending{};
+template<int key>
+void* pose_set(Ctx supplied,Object obj,void* value) {
+    if (supplied!=&context || !value || (reinterpret_cast<uintptr_t>(value)&15)!=0) std::abort();
+    void* arg[]{value};
+    alignas(16) unsigned char reply[129]{};
+    ++pose_calls[key-5];
+    pending=invoke(&methods[key],obj,arg,sizeof(arg),reply,129)!=0;
+    return nullptr;
+}
+unsigned stat_calls[3]{};
+template<unsigned id,typename T>
+T owner_state(Ctx supplied,Object obj) {
+    if (supplied!=&context) std::abort();
+    alignas(16) unsigned char answer[129]{};
+    ++stat_calls[id==7 ? 0 : id-8];
+    pending=invoke(&methods[id],obj,nullptr,0,answer,129)!=0;
+    T result{};
+    std::memcpy(&result,answer,sizeof(T));
+    return result;
+}
+static unsigned actor_checks[17]{};
+template<int N,class R,class... Args>
+R current_status(Ctx ctx,Object actor_input,Args... param){
+    if(ctx!=&context)std::abort();
+    std::array<void*,sizeof...(Args)> argv{reinterpret_cast<void*>(static_cast<std::uintptr_t>(param))...};
+    alignas(16) unsigned char answer[129]{};
+    ++actor_checks[N];
+    pending=invoke(methods+N,actor_input,sizeof...(Args)?argv.data():nullptr,static_cast<unsigned>(sizeof...(Args)*sizeof(void*)),answer,129)!=0;
+    R result{};std::memcpy(&result,answer,sizeof(R));return result;
+}
+static Object runtime_component(Ctx ctx,Object actor_input,void* type) {
+    return current_status<12,Object>(ctx,actor_input,reinterpret_cast<std::uintptr_t>(type));
+}
+template<class T> void* easy_pointer(T entry) {
+    static_assert(sizeof(entry)==sizeof(void*));
+    void* address{};
+    std::memcpy(&address,&entry,sizeof(address));
+    return address;
+}
 void install_direct(){
-    vm.has_exception=[](Ctx c){return test_mode==3||c!=&context;};
+    vm.has_exception=[](Ctx c){bool bad=pending; pending=false; return bad||test_mode==3||c!=&context;};
     functions.get_vm_context=[]()->Ctx{return test_mode==2?nullptr:&context;};
     fn.get_function=[](Method m)->void*{
         using Callback=Data*(*)(Data*,Ctx,Object);
         const Callback choices[]{nullptr,joint_get<1>,joint_get<2>,joint_get<3>,joint_get<4>};
         if(test_mode==4 || (test_mode==5 && m->unused!=4))return nullptr;
+        if(m->unused==5 || m->unused==6) {
+            if (test_mode==6 && m->unused==5) return nullptr;
+            if (test_mode==7 && m->unused==6) return nullptr;
+            using Entry=void*(*)(Ctx,Object,void*);
+            Entry entry=m->unused==5 ? pose_set<5> : pose_set<6>;
+            if (test_mode==8) return nullptr;
+            void* out{};std::memcpy(&out,&entry,sizeof(out));return out;
+        }
+        if(m->unused==7||m->unused==9||m->unused==10){
+            void* address{};
+            if (m->unused==10) {
+                if(test_mode==6)return nullptr;
+                auto epoch_fn=owner_state<10,std::uint32_t>;
+                std::memcpy(&address,&epoch_fn,sizeof(address));
+            } else {
+                if(test_mode==7)return nullptr;
+                auto flag_fn=m->unused==7 ? owner_state<7,bool>:owner_state<9,bool>;
+                std::memcpy(&address,&flag_fn,sizeof(address));
+            }
+            return address;
+        }
+        if (m->unused==8) return test_mode==6?nullptr:easy_pointer(current_status<8,Object>);
+        if (m->unused==12) return test_mode==7?nullptr:easy_pointer(runtime_component);
+        if (m->unused==13) return test_mode==8?nullptr:easy_pointer(current_status<13,Object,std::uint32_t>);
+        if (m->unused==15) return test_mode==6?nullptr:easy_pointer(current_status<15,bool>);
+        if (m->unused==16) return test_mode==7?nullptr:easy_pointer(current_status<16,Object>);
         if(m->unused<1 || m->unused>4)std::abort();
         void* pointer{};
         std::memcpy(&pointer,&choices[m->unused],sizeof(pointer));
@@ -347,13 +415,13 @@ template<class T>T symbol(HMODULE lib,const char* name) {
 int main(int argc,char** args) {
     if (argc!=3 && argc!=4) return 2;
     if (argc==4) {
-        if (!args[3][0] || args[3][1] || args[3][0]<'0' || args[3][0]>'5') return 2;
+        if (!args[3][0] || args[3][1] || args[3][0]<'0' || args[3][0]>'8') return 2;
         test_mode=args[3][0]-'0';
     }
     auto lib=LoadLibraryExA(args[1],nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!lib) return 3;
     prepare();
-    if(test_mode)install_direct();
+    if (test_mode) install_direct();
     REFrameworkPluginVersion version{};
     symbol<REFPluginRequiredVersionFn>(lib,"reframework_plugin_required_version")(&version);
     REFrameworkPluginInitializeParam start{nullptr,&version,&api,nullptr,&sdk};
@@ -387,9 +455,12 @@ int main(int argc,char** args) {
     const int rc=luaL_dofile(l,args[2]);
     if (rc) std::fprintf(stderr,"%s\n",lua_tostring(l,-1));
     lua_close(l);
-    if (argc==4) {
-        if (test_mode!=1 && test_mode!=5 && used) return 5;
-        std::printf("Typed pose reads %zu\n",used);
-    }
-    return rc;
+    if ((test_mode==1)&&!used&&std::strstr(args[2],"native_linked_drive.inc")) return 33;
+    if (test_mode!=1&&test_mode!=5&&test_mode<6&&used)return 42;
+    if (pending) return 45;
+    if (argc == 4) std::printf("Typed pose reads %zu\n",used);
+    std::printf("actors %u %u %u %u %u\n",actor_checks[8],actor_checks[12],actor_checks[13],actor_checks[15],actor_checks[16]);
+    std::printf("state reads %u %u %u\n",stat_calls[0],stat_calls[1],stat_calls[2]);
+    std::printf("setter requests %u %u\n", pose_calls[0],pose_calls[1]);
+    std::printf("method requests %zu\n",used); return rc;
 }

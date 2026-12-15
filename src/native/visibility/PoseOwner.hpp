@@ -54,6 +54,35 @@ inline bool read(const Api* a,Method method,Object object,T& out) {
     std::memcpy(&out,result.bytes.data(),sizeof(T));
     return true;
 }
+// 只接受已按所属类型、无参数及返回类型验证的三个标量属性。
+// 使用 REF 的 call_object_func_easy 约定。线程上下文仅供这次检查使用。
+struct StatusRead {
+    using Context=REFrameworkVMContextHandle;
+    const Api* api{};
+    Context context{};
+    explicit StatusRead(const Api* a):api(a) {
+        if (!a->method->get_function || !a->functions->get_vm_context || !a->vm_context ||
+            !a->vm_context->has_exception) return;
+        auto local=a->functions->get_vm_context();
+        if (local && !a->vm_context->has_exception(local)) context=local;
+    }
+    template<class R,class T>
+    bool scalar(Method method,Object obj,T& result) const {
+        if (context) {
+            const auto addr=api->method->get_function(method);
+            if (addr) {
+                R (*fn)(Context,Object){};
+                static_assert(sizeof(fn)==sizeof(addr));
+                std::memcpy(&fn,&addr,sizeof(fn));
+                const auto value=fn(context,obj);
+                if (api->vm_context->has_exception(context)) return false;
+                result=static_cast<T>(value);
+                return true;
+            }
+        }
+        return read(api,method,obj,result);
+    }
+};
 enum class Outcome { Missing, Retired, Rebuild, Ready };
 struct Sample {
     Object root{}, motion{}, transform{};
@@ -64,18 +93,19 @@ struct Sample {
         if (!cached.load(a,a->functions->get_tdb(),transform!=nullptr)) return Outcome::Missing;
         const auto f=cached;
         if (invalid(a,root,f.root)) return Outcome::Missing;
+        StatusRead status(a);
         std::uint8_t flag{};
-        if (!read(a,f.valid,root,flag)) return Outcome::Missing;
+        if (!status.scalar<bool>(f.valid,root,flag)) return Outcome::Missing;
         if (!flag) return Outcome::Retired;
         if (transform) {
             Object tr{};
             if (!read(a,f.current,root,tr)) return Outcome::Missing;
             if (tr!=transform) return Outcome::Retired;
         }
-        if (invalid(a,motion,f.motion) || !read(a,f.built,motion,flag)) return Outcome::Missing;
+        if (invalid(a,motion,f.motion) || !status.scalar<bool>(f.built,motion,flag)) return Outcome::Missing;
         if (!flag) return Outcome::Rebuild;
         std::uint32_t epoch{};
-        if (!read(a,f.epoch,motion,epoch)) return Outcome::Missing;
+        if (!status.scalar<std::uint32_t>(f.epoch,motion,epoch)) return Outcome::Missing;
         if (epoch!=expected) return Outcome::Rebuild;
         if (transform && (invalid(a,transform,f.transform) || !read(a,f.scale,transform,scale)))
             return Outcome::Missing;
