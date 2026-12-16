@@ -44,6 +44,9 @@ local function run(folder, kind)
             return owner.face.kind=="player"
         end
     end
+    if arg[3]=="npc" and kind=="npc" then
+        bridge.can_queue_batch_weights=function(owner) return owner.face.kind=="npc" end
+    end
     if kind~="standalone" then env.__WMP_SksCompatibility_v1=bridge end
     env.__WMP_SksMechanisms_v1={features={native_expression_policy={state=kind=="mismatch" and "original" or "matched"}}}
     local deps={}
@@ -88,6 +91,7 @@ local function run(folder, kind)
     return table.concat(committed)..table.concat(fields)..string.pack("<iii",attempts,setters,channels),policy_calls
 end
 local fast={player=true,native_error=true,native_reject=true,handoff=true}
+if arg[3]=="npc" then fast.npc=true end
 local count=0
 for name in ("player npc deny late_deny primary named standalone legacy no_native unknown mismatch custom_policy custom_rig custom_writer custom_flush custom_begin custom_native strict context channel_callback values_proxy last_proxy names_proxy adapter_proxy force mix native_reject native_error public handoff"):gmatch("%S+") do
     local a,n=run(assert(arg[1]),name)

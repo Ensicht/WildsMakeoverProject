@@ -223,6 +223,17 @@ function Policy:cached_sks_player(subject)
     return record ~= nil and record.kind == "player"
 end
 
+-- 同一批次入口和提交仍重新核对。与联机猎人画外处理分开，不能借此暂停 NPC。
+function Policy:cached_sks_weight_owner(subject)
+    if not self.enabled or self.context_mode ~= "gameplay" or self._allow ~= standard_allow
+        or self.allow_native_sks_admission ~= standard_admission then return false end
+    local record = subject.face and self.records[subject.face]
+    if not record then return false end
+    if record.kind == "player" then return true end
+    if record.kind ~= "npc" or not record.npc_root or self.disable_sks then return false end
+    return not (self.options.recital_target and self.options.recital_target(self.now()))
+end
+
 -- nil leaves the rig to SKS (player, unknown owner, previews and cutscenes).
 -- A soft pause keeps existing expression weights. Stop also suppresses the
 -- first automatic frame and is independent of the distance/view settings.

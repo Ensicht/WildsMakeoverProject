@@ -78,6 +78,15 @@ function M.can_queue_player_weights(subject)
     return ok and value == true
 end
 
+-- 只用于已经准入的一次私有数值批次。普通表达式、挂起、唤醒和出画策略不复用该结果。
+function M.can_queue_batch_weights(subject)
+    if not installed or not enabled or context_failed or not policy or not native_admission
+        or M.allow_native_sks_admission ~= admit_mesh or policy.allow_native_sks_admission ~= native_admission
+        or type(policy.cached_sks_weight_owner) ~= "function" then return false end
+    local ok, value = pcall(policy.cached_sks_weight_owner, policy, subject)
+    return ok and value == true
+end
+
 function M.native_sks_mode(subject)
     if not installed or context_failed or not native_mode then return nil end
     local ok, mode = pcall(native_mode, policy, subject, enabled)

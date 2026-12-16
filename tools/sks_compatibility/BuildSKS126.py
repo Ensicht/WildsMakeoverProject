@@ -39,6 +39,7 @@ TEST38_VERSION = "1.1.1-test38"
 TEST39_VERSION = "1.1.1-test39"
 TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
+TEST42_VERSION = "1.1.1-test42"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -406,6 +407,10 @@ def replay_player_weights(legacy, previous, code, upstream, results):
         run = subprocess.run(["lua", "-E", str(HERE / "TestPlayerWeightQueue.lua"), str(old), str(new)],
                              capture_output=True, check=True)
         results["1.26.0"]["player_weight_queue"] = run.stdout.decode("ascii").strip()
+        if b".can_queue_weights(" in (new / "ShapeKeySystem_Core.Writer.lua").read_bytes():
+            run = subprocess.run(["lua", "-E", str(HERE / "TestPlayerWeightQueue.lua"),
+                                  str(old), str(new), "npc"], capture_output=True, check=True)
+            results["1.26.0"]["npc_weight_queue"] = run.stdout.decode("ascii").strip()
         run = subprocess.run(["lua", "-E", str(HERE / "TestScanNames.lua"), str(old), str(new), str(legacy.HERE.parents[1])],
                              capture_output=True)
         if run.returncode:
@@ -447,7 +452,8 @@ def replay_player_weights(legacy, previous, code, upstream, results):
             current = Path(tmp) / "custom"
             write_transformed(legacy, code, data.getvalue(), current)
             writer = (current / "ShapeKeySystem_Core.Writer.lua").read_bytes()
-            if b".can_queue_player(" in writer or b"local __wmp_sks_private_batch" not in writer:
+            if (b".can_queue_player(" in writer or b".can_queue_weights(" in writer
+                    or b"local __wmp_sks_private_batch" not in writer):
                 raise ValueError("custom Writer did not retain per-channel policy")
 
 
@@ -478,6 +484,21 @@ def reuse_reference(legacy, code: bytes) -> bytes:
     for before, after in edits:
         source = legacy.edit_helper(source, "SksAnimatedPoseBatch", before, after)
     result = source.encode("ascii")
+    legacy.build_sks.check_syntax(result)
+    return result
+
+
+def npc_weight_queue(legacy, code: bytes) -> bytes:
+    patch = code.decode("ascii")
+    # 只在 Writer 的纯数值批次里询问扩展接口。画外判断仍只能使用联机猎人接口。
+    patch = legacy.edit_helper(patch, 'SksCompanion', "    return b and native_admission(b) and type(b.can_queue_player_weights) == \"function\"\n        and b.can_queue_player_weights(owner)",
+                       "    if not b or not native_admission(b) then return false end\n    local ask = b.can_queue_batch_weights or b.can_queue_player_weights\n    return type(ask) == \"function\" and ask(owner)")
+    patch = legacy.edit_helper(patch, 'SksCompanion', "Unregistered meshes, custom policies and NPCs stay on SKS.",
+                        "Unknown owners and custom policies use the original queue.")
+    patch = legacy.edit_helper(patch, "SksCompanion", "function C.can_queue_player(mesh)", "function C.can_queue_weights(mesh)")
+    patch = legacy.once(patch, "__wmp_sks.can_queue_player(@mesh)", "__wmp_sks.can_queue_weights(@mesh)")
+    patch = legacy.once(patch, "type(__wmp_sks.can_queue_player)", "type(__wmp_sks.can_queue_weights)")
+    result = patch.encode("ascii")
     legacy.build_sks.check_syntax(result)
     return result
 
@@ -1208,7 +1229,7 @@ def build_pose_setter(legacy, destination: Path, *, fixed_channels=False, ordere
 
 def package(legacy, code, members, results, out, readme, version=VERSION):
     # Preserve the test23 compatibility chain without changing the old setter artifact.
-    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION) else version
+    compatibility = TEST23_VERSION if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION) else version
     if compatibility in (TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         dll = build_frame_companion(legacy, code, out / "native").read_bytes()
     else:
@@ -1225,7 +1246,7 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
     members[COMPANION] = dll
     if compatibility in (TEST12_VERSION, TEST13_VERSION, TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION):
         # The Lua-only successor keeps the same native setter and all of its entry points.
-        native = TEST37_VERSION if version in (TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION) else version
+        native = TEST37_VERSION if version in (TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION) else version
         members[SETTER] = build_pose_setter(legacy, out / "native", live_pose=native in (TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), direct_children=native in (TEST35_VERSION, TEST37_VERSION), channels=native in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), vectors=native in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), ordered=native in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION), fixed_channels=compatibility in (TEST14_VERSION, TEST15_VERSION, TEST16_VERSION, TEST17_VERSION, TEST18_VERSION, TEST19_VERSION, TEST20_VERSION, TEST21_VERSION, TEST22_VERSION, TEST23_VERSION))
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", version.encode("ascii"))
     if readme:
@@ -1362,85 +1383,91 @@ def package(legacy, code, members, results, out, readme, version=VERSION):
 - 减少检查 NPC 形态键部件时反复创建的调用对象。仍按原顺序检查全部子节点、网格和通道。
 
 ### {TEST22_VERSION}""")
-        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST24_VERSION, TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 合并读取已登记角色的部件顺序。外观变化、接口缺失和缓存更新时仍走原有完整检查。
 
 ### {TEST23_VERSION}""")
-        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST25_VERSION, TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 原生表情处理接管后释放重复的 Lua 姿态副本，保留当前动画、归还和调试读数。
 
 ### {TEST24_VERSION}""")
-        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST26_VERSION, TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 初次绑定表情时直接从关节分量生成校验数据，减少临时字符串。保留原来的关节读取与独立校验。
 
 ### {TEST25_VERSION}""")
-        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST27_VERSION, TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 表情第一次接管时，直接核对同帧读到的三个通道，保留源脸与目标的写入顺序。下次使用前复核当前关节。
 
 ### {TEST26_VERSION}""")
-        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST30_VERSION, TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 读取没有附加目标的中性表情时，复用同一份数据进行比较和首次写入，减少反复创建的位置、旋转和缩放对象。保留原来的诊断和恢复路径。
 
 ### {TEST27_VERSION}""")
-        if version in (TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST31_VERSION, TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 因单个角色换装需要重新检查表情时，保留内容没有变化的通道列表。打开面板、预览和手动刷新仍读取全部当前值。
 
 ### {TEST30_VERSION}""")
-        if version in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST33_VERSION, TEST34_VERSION, TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 同时开启极致性能模式和画外暂停时，已确认在画外的联机猎人减少重复的面部姿态写入。转回画内时复核当前帧，保留动画和表情权重。
 - 对支持的关节接口减少重复读取当前姿态的开销。缺少接口时沿用常规读取。
 
 ### {TEST31_VERSION}""")
-        if version in (TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST35_VERSION, TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 减少重复检查猎人外观部件的开销。部件增减、替换或顺序变化时仍按原流程刷新。
 
 ### {TEST34_VERSION}""")
-        if version in (TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST37_VERSION, TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 多人场景复用表情配置比较所需的临时数组。配置和表情修改仍在原来的检查时机生效。
 
 ### {TEST35_VERSION}""")
-        if version in (TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST38_VERSION, TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 同一个角色的表情绑定未变化时，重建只复用清空后的计算数组。新的权重仍按当前动作从头计算。
 
 ### {TEST37_VERSION}""")
-        if version in (TEST39_VERSION, TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST39_VERSION, TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 已有同款外观的联机猎人换装完毕时，只重新连接该角色的表情。首次出现的外观、换人、换场景和同时发生多项变化时沿用全场检查。
 
 ### {TEST38_VERSION}""")
-        if version in (TEST40_VERSION, TEST41_VERSION):
+        if version in (TEST40_VERSION, TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 刷新捏脸后没有基础权重的部件可以复用一张空表，其他部件仍保留自己的权重。
 
 ### {TEST39_VERSION}""")
-        if version == TEST41_VERSION:
+        if version in (TEST41_VERSION, TEST42_VERSION):
             text = legacy.once(text, f"### {version}", f"""### {version}
 
 - 批量读取表情配置时，已确认不存在的预设可跳过打开文件。保留原作者的缓存期限和主动刷新。
 
 ### {TEST40_VERSION}""")
+        if version == TEST42_VERSION:
+            text = legacy.once(text, f"### {version}", f"""### {version}
+
+- 同一角色批量更新多个形态键时，减少重复的写入权限检查。开始和提交时仍分别确认，其他角色的控制互不影响。
+
+### {TEST41_VERSION}""")
         members["README.md"] = text.encode("utf-8")
     archive = out / f"WMPSKSCompatibility_v{version}.zip"
     raw = legacy.build_sks.zip_members(members)
@@ -1475,6 +1502,7 @@ def main():
     controls.add_argument("--test33", action="store_true", help="limit unseen remote face writes during stable gameplay")
     controls.add_argument("--test37", action="store_true", help="reuse work arrays for actor configuration signatures")
     controls.add_argument("--test38", action="store_true", help="reuse cleared weight storage on matching receivers")
+    controls.add_argument("--test42", action="store_true", help="group known NPC permissions in the native weight batch")
     controls.add_argument("--test41", action="store_true", help="restore confirmed preset miss checks on batch-selected caches")
     controls.add_argument("--test40", action="store_true", help="reuse discarded, empty private base-weight storage")
     controls.add_argument("--test39", action="store_true", help="refresh a settled remote actor using a verified scene layout")
@@ -1506,6 +1534,8 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.test42:
+        args.test41 = True
     if args.test41:
         args.test40 = True
     if args.test40:
@@ -1830,6 +1860,12 @@ def main():
             results[tag].update(outcome)
         results["1.26.0"]["preset_cache_selection"] = checks
         version = TEST41_VERSION
+    if args.test42:
+        code = npc_weight_queue(legacy, code)
+        for tag, outcome in replay(legacy, baseline, code, upstream, args.expect_126).items():
+            results[tag].update(outcome)
+        replay_player_weights(legacy, control11, npc_weight_queue(legacy, control12), upstream, results)
+        version = TEST42_VERSION
     if args.match:
         report = results
     else:
