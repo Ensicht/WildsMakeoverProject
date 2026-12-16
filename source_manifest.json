@@ -879,7 +879,7 @@
       "source": "src/runtime/UbsSelectedOutfit.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsSkeleton.lua": {
-      "sha256": "46d2216af4110ba459d1b04f70f4638453794963b0bbe77654497679525dae87",
+      "sha256": "1ab6188127aa63d52428c47d58759477bb3f9d8bde2892ac344b7796810876cd",
       "source": "src/runtime/UbsSkeleton.lua"
     },
     "reframework/autorun/WildsMakeoverProject/VariantPass.lua": {
