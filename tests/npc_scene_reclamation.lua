@@ -479,4 +479,156 @@ do
     end
 end
 
+-- Exercise first-load scheduling separately from normal scene retirement.
+do
+    local function original()
+        local function failed() error("the new scene may not be dropped") end
+        local e,d,r,c=fixture({retire_loading_scene=failed,has_scene_references=function()return true end})
+        e.sks={begin=failed,drain=failed,cancel=failed,state=failed}
+        e.state,e.loading="app.IngameSetupState",true
+        assert(e.prepare()==nil)
+        e.drain()
+        r.last_scene_event="app.PlayerManager.evSceneLoadEnd"
+        r.event_loading=false
+        d.count=0
+        d.visibility.manager.entries={{generation=d.generation}}
+        e.mode=function() return e.current or "gameplay" end
+        local h={capturing=function()return e.staging==true end,active=function()return not e.idle end}
+        return e,d,r,c,h
+    end
+    local e,d,r,c,h=original()
+    assert(c:setup_ready(d,r,h,e.mode) and not c:setup_ready(d,r,h,e.mode))
+    for _=1,40 do assert(e.work()) end
+    for n=1,33 do d.count=n;assert(e.work()) end
+    e.current="unknown"
+    e.staging=true
+    for _=1,6 do assert(e.work()) end
+    e.staging=false
+    e.current="gameplay"
+    for _=1,5 do assert(e.work()) end
+    assert(e.calls==0)
+    e.staging=true
+    for _=1,10 do assert(e.work()) end
+    e.staging=false
+    d.static_inflight[1]=true
+    assert(e.work() and e.calls==0)
+    d.static_inflight[1]=nil
+    assert(not e.work() and e.calls==1)
+    assert(#d.visibility.manager.entries==1 and d.count==33)
+    assert(c:report().last.window=="game_setup" and c:report().coordinated_collections==0)
+    local n=e.reads
+    for _=1,1000 do assert(not e.work()) end
+    assert(e.reads==n and e.calls==1 and not c:setup_ready(d,r,h,e.mode))
+    for _,v in ipairs({"off","title","new","fast","busy","missing","left","fade","changed","input","guard","error","status","gone","moving","again","empty","exit","edge","inactive","unload","reset","cinematic","noinfo","throw"}) do
+        local x,a,b,g,s=original()
+        if v=="off"then x.loading=false
+        elseif v=="title"then x.state="app.TitleState"
+        elseif v=="new"then a.generation=a.generation+1
+        elseif v=="fast"then b.last_scene_event="app.PlayerManager.evSceneLoadEnd_FastTravel"
+        elseif v=="busy"then b.event_loading=true
+        elseif v=="missing"then s=nil
+        elseif v=="noinfo"then x.mode=nil end
+        if g:setup_ready(a,b,s,x.mode)then
+            x.staging=v~="inactive"
+            a.count=v=="empty" and 0 or 32
+            assert(x.work() and x.calls==0)
+            x.staging=false
+            if v=="left"then x.loading=false
+            elseif v=="fade"then b.last_scene_event="app.CameraManager.onSceneLoadFadeIn"
+            elseif v=="changed"then b.selection.generation=99
+            elseif v=="input"then x.state="app.IngameState"
+            elseif v=="guard"then s.active=function()error("gone")end
+            elseif v=="error"then s.capturing=function()error("gone")end
+            elseif v=="status"then s.capturing=function()return "pending"end
+            elseif v=="gone"then x.idle=true
+            elseif v=="moving"then a.count=9
+            elseif v=="again"then g:cancel("test");assert(not g:setup_ready(a,b,s,x.mode))
+            elseif v=="empty"or v=="inactive"then assert(x.work())
+            elseif v=="exit"then g:cancel("uninstall")
+            elseif v=="edge"then local i=0;x.read=function() i=i+1;if i==2 then x.loading=false end end
+            elseif v=="unload"then a.count=0
+            elseif v=="reset"then x.current="unknown";assert(x.work());x.current="gameplay"
+            elseif v=="cinematic"then x.current="cinematic"
+            elseif v=="throw"then x.mode=function()error("invalid context")end; g.pending.mode=x.mode
+            else error("unexpected setup "..v) end
+        end
+        for _=1,4 do x.work() end
+        x.loading=false
+        assert(not x.work() and x.calls==0,v)
+    end
+    -- An SDK callback or external provider may invalidate the active task before it returns.
+    for _, step in ipairs({"arm", "arm_during", "provider", "replace", "provider_error", "mode", "capturing", "active", "window","actors", "nested", "unloading"}) do
+        local x,a,b,g,s=original()
+        local function reenter()
+            if step=="arm" then g.generation=g.generation+1
+            elseif step=="arm_during" then assert(not g:setup_ready(a,b,s,x.mode))
+            elseif step=="nested" then assert(x.work())
+            elseif step=="actors"then a.count=2
+            else g:cancel("setup_left") end
+        end
+        if step=="arm" or step=="arm_during"then x.read=reenter end
+        local live=s
+        local function provider()
+            if not x.staging then
+                if step=="provider" then reenter()
+                elseif step=="provider_error" then error("sks exited")end
+            end
+            return live
+        end
+        if g:setup_ready(a,b,s,x.mode,provider)then
+            x.read=nil
+            x.staging=true
+            a.count=4
+            assert(x.work())
+            x.staging=false
+            if step=="replace"then live={}
+            elseif step=="mode"then g.pending.mode=function()reenter();return "gameplay" end
+            elseif step=="capturing"then s.capturing=function()reenter();return false end
+            elseif step=="active" or step=="actors"or step=="nested"then s.active=function()reenter();return true end
+            elseif step=="window"then local i=0;x.read=function()i=i+1;if i==2 then reenter()end end
+            elseif step=="unloading"then local i=0;x.read=function()i=i+1;if i==2 then b.event_loading=true end end end
+            assert(not x.work(),step)
+        else assert(step=="arm")end
+        assert(x.calls==((step=="nested"or step=="arm_during")and 1 or 0),step)
+        assert(not g.pending)
+    end
+end
+
+-- Title, active play and first world setup must remain distinct even under optional integration.
+do
+    local bridge=assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
+    local e,_,_,engine=fixture()
+    companion(e)
+    local key="__WMP_SksSceneLifetime_v1"
+    local saved=rawget(_G,key)
+    rawset(_G,key,e.sks)
+    bridge.observe_setup(engine)
+    assert(not bridge.loading_first_roster() and e.reads==0)
+    assert(bridge.install())
+    e.loading=true
+    for _,state in ipairs({"app.TitleState","app.IngameState","app.IngameSetupState"})do
+        e.state=state
+        assert(bridge.loading_first_roster()==(state=="app.IngameSetupState"))
+    end
+    e.loading=false
+    assert(not bridge.loading_first_roster())
+    e.loading="waiting"
+    assert(not bridge.loading_first_roster())
+    e.loading=true
+    local mod="ShapeKeySystem_Core.FaceHold"
+    local first=package.loaded[mod]
+    local second={}
+    package.loaded[mod]=second
+    assert(bridge.scene_face_hold()==second)
+    bridge.set_enabled(false)
+    assert(not bridge.loading_first_roster() and not bridge.scene_face_hold())
+    bridge.set_enabled(true)
+    assert(bridge.loading_first_roster())
+    assert(bridge.uninstall() and not bridge.loading_first_roster())
+    assert(bridge.install() and not bridge.loading_first_roster())
+    assert(bridge.uninstall())
+    rawset(_G,key,saved)
+    package.loaded[mod]=first
+end
+
 print("npc scene reclamation: load proof, WMP and SKS retirement, and once-only shared collection verified")

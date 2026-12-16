@@ -1,5 +1,5 @@
 #pragma once
-#include "PoseOwner.hpp"
+#include "ComponentRead.hpp"
 
 // 普通演员每次取实际的有效状态和 GameObject。只保存方法元数据，不保存角色。
 namespace wmp::actor_root {
@@ -36,10 +36,11 @@ inline bool compare(const Api* a,Object character,Object root) {
     const auto m=latest;
     const auto count=mo->get_ref_count(character);
     if (!count || count>INT32_MAX) return false;
-    std::uint8_t valid{};
+    component_read::Current step(a);
+    bool valid{};
     Object actual{};
-    return pose_owner::read(a,m.valid,character,valid) && valid
-        && pose_owner::read(a,m.object,character,actual) && actual==root
+    return step.query(m.valid,character,valid) && valid
+        && step.query(m.object,character,actual) && actual==root
         && !invalid(a,actual,m.root) && m.db==a->functions->get_tdb();
 }
 inline int inspect(lua_State* l,const Api* a) {

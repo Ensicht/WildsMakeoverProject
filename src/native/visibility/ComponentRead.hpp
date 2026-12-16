@@ -26,4 +26,37 @@ inline bool get(const Api* a,Method m,Object obj,void* arg,Object& out) {
     std::memcpy(&out,result.bytes.data(),sizeof(out));
     return true;
 }
+
+// 只在这次归属复查中使用当前线程上下文。方法已由对应的 getter 或 method
+// 确认所属类型和返回值。没有当前接口则仍然逐项反射，读取失败不重复调用。
+struct Current {
+    using Context=REFrameworkVMContextHandle;
+    const Api* api{};
+    Context context{};
+    explicit Current(const Api* a) : api(a) {
+        if (!a->method->get_function || !a->functions->get_vm_context || !a->vm_context ||
+            !a->vm_context->has_exception) return;
+        auto ctx=a->functions->get_vm_context();
+        if (ctx && !a->vm_context->has_exception(ctx)) context=ctx;
+    }
+    template<class R,class... Args>
+    bool query(Method m,Object owner,R& result,Args... args) const {
+        if (context) {
+            const auto p=api->method->get_function(m);
+            if (p) {
+                R (*f)(Context,Object,Args...) {};
+                static_assert(sizeof(p)==sizeof(f));
+                std::memcpy(&f,&p,sizeof(f));
+                const auto value=f(context,owner,args...);
+                if (api->vm_context->has_exception(context)) return false;
+                result=value;
+                return true;
+            }
+        }
+        if constexpr(sizeof...(Args)==0) return pose_owner::read(api,m,owner,result);
+        else return get(api,m,owner,parameter(args)...,result);
+    }
+    static void* parameter(void* v) { return v; }
+    static void* parameter(std::uint32_t v) { return reinterpret_cast<void*>(static_cast<std::uintptr_t>(v)); }
+};
 }

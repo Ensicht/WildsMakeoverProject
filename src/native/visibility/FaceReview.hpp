@@ -53,23 +53,24 @@ struct Check {
         if (!last.load(a,a->functions->get_tdb())) return false;
         const auto m=last;
         if (invalid(a,root,m.root)) return false;
-        std::uint8_t valid{};
-        if (!pose_owner::read(a,m.valid,root,valid) || !valid) return false;
+        component_read::Current step(a);
+        bool valid{};
+        if (!step.query(m.valid,root,valid) || !valid) return false;
         auto component=[&](Object owner,Type kind,Object& value) {
             if (!kind) return false;
             const auto type=a->type_definition->get_runtime_type(kind);
-            return type && component_read::get(a,m.component,owner,type,value);
+            return type && step.query(m.component,owner,value,static_cast<void*>(type));
         };
         Object edit{}, face{}, part{}, driver{};
         if (!component(root,m.region,edit) || !take(a,edit,m.region)) return false;
-        if (!component_read::get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(935285574)),face) || !take(a,face,m.root)
-            || !component_read::get(a,m.part,edit,reinterpret_cast<void*>(std::uintptr_t(hash)),part) || !take(a,part,m.root)
+        if (!step.query(m.part,edit,face,std::uint32_t(935285574)) || !take(a,face,m.root)
+            || !step.query(m.part,edit,part,hash) || !take(a,part,m.root)
             || part==face || !component(part,m.motion,driver)) return false;
         if (!driver && !component(part,m.secondary,driver)) return false;
         if (reinterpret_cast<std::uintptr_t>(driver)!=receiver) return false;
         if (source) {
             Object tr{}, target{};
-            if (!m.source || !pose_owner::read(a,m.source,face,tr) || reinterpret_cast<std::uintptr_t>(tr)!=source
+            if (!m.source || !step.query(m.source,face,tr) || reinterpret_cast<std::uintptr_t>(tr)!=source
                 || !component(part,m.mesh,target) || reinterpret_cast<std::uintptr_t>(target)!=mesh) return false;
         }
         return m.db==a->functions->get_tdb();
