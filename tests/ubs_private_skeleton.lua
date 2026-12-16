@@ -5,10 +5,11 @@ stub("VariantPass", {new=function() end})
 stub("FaceData", {})
 stub("NpcNeckResource", {game_path=function(path) return path end})
 stub("NpcFaceReceiver", {})
-stub("UbsExpressions", {new=function() return {} end})
+stub("UbsExpressions", {new=function() return {snapshot=function() return {} end, close=function() end} end})
 stub("UbsHunterFaceGate", {})
 stub("UbsSelectedOutfit", {new=function() return {
     close=function() end,
+    original=function(root) return root.owner end,
     native_outfit_source=function(_,chest) return chest.expected end,
 } end})
 
@@ -83,7 +84,12 @@ local function fixture(options)
             error("unexpected operation " .. method)
         end
     end
-    return Adapter.new({sdk=sdk,re={},ubs_native={scan=function() end}}), actor, tests
+    function actor:get_address() return 500 end
+    local re = {on_application_entry=function(name, f)
+        assert(name == "UpdateMotion" and not tests.motion)
+        tests.motion=f
+    end, on_script_reset=function(f) tests.reset=f end}
+    return Adapter.new({sdk=sdk,re=re,ubs_native={scan=function() end}}), actor, tests
 end
 
 local function verify(options, accepted, reason, counts, wanted)
@@ -140,4 +146,49 @@ stock.initialize_skeleton({measure_root=function(_, callback, ...) return pcall(
 local ready, why=stock.apply_skeleton(nil,nil,receiver,{stock_fallback={}}, {FbxPath=private}, body,nil,{})
 assert(ready and why=='wmp_special_skeleton_applied' and receiver.address==64
     and counts.sets==1 and counts.applied==1, 'ordinary stock target waited for a nonexistent author skeleton')
+-- 只有刚刚挂上的同一个实例需要换关节。UBS 在本帧重填缓存、换装或重置的情况独立验证。
+for _, scenario in ipairs({"active", "late", "replaced", "absent", "no_owner", "new_actor",
+    "new_chest", "new_component", "wrong_component", "reuse", "wrong_source", "uninstall", "reset"}) do
+    local backend, component, events = fixture({native_resource=scenario=="wrong_source" and 128 or 32})
+    backend.initialize_skeleton({measure_root=function(_, callback, ...) return pcall(callback, ...) end})
+    local offsets, joints, result = {}, {COG={1}, L={2}, R={3}}, {}
+    local owner = {cs=component, ngen=7, feet=offsets, feet_j=joints, feet_vec=result}
+    local foreign = {get_address=function() return 501 end}
+    local target = {obj={owner=owner}}
+    if scenario=="late" then owner.feet_j=nil end
+    if scenario=="absent" then owner.feet=nil end
+    if scenario=="no_owner" then target.obj.owner=nil end
+    if scenario=="wrong_component" then owner.cs=foreign end
+    local function install()
+        return backend.apply_skeleton(target,nil,component,{}, {FbxPath=private},body,nil,{})
+    end
+    local ok=install()
+    assert(ok==(scenario~="wrong_source"))
+    assert(owner.feet_j==joints or scenario=="late", "invalidated the current frame")
+    if scenario=="late" then owner.feet_j=joints end
+    if scenario=="replaced" then owner.feet_j={COG={4}} end
+    if scenario=="new_actor" then owner.ngen=8 end
+    if scenario=="new_chest" then owner.feet={} end
+    if scenario=="new_component" then owner.cs=foreign end
+    if scenario=="reuse" then
+        events.motion()
+        assert(not owner.feet_j)
+        owner.feet_j={COG={5}}
+        assert(select(2,install())=="outfit_skeleton_ready")
+    end
+    if scenario=="reset" then events.reset() end
+    if scenario=="uninstall" then backend.stop_for_uninstall() end
+    local before=owner.feet_j
+    events.motion()
+    if scenario=="active" or scenario=="late" then
+        assert(not owner.feet_j and backend.snapshot().foot_ik_refreshed==1,scenario)
+        assert(owner.feet==offsets and owner.feet_vec==result)
+        owner.feet_j=joints
+    else
+        assert(owner.feet_j==before, scenario)
+    end
+    local once=owner.feet_j
+    events.motion()
+    assert(owner.feet_j==once, "a queued refresh repeated")
+end
 print("PASS UBS private skeleton identity, stale assignment, source, layout, fallback, and ordinary outfit")
