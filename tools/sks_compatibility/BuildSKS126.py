@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test47"
+CURRENT_VERSION = "1.1.1-test48"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1335,6 +1335,7 @@ for name, bytes in pairs(delivered) do
 end
 """
     if with_adapter:
+        tail = tail.replace('"ShapeKeySystem_Core.FaceHold"}', '"ShapeKeySystem_Core.FaceHold", "ShapeKeySystem_Core.BoneReads"}')
         tail = tail.replace('"ShapeKeySystem_Core.API",',
                             '"ShapeKeySystem_Core.API", "ShapeKeySystem_Games.Wilds.Adapter",', 1)
     scenario = {"name": "SKS transformed modules", "features": {"native_expression_policy": "matched"}}
@@ -1400,6 +1401,26 @@ assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t
         if trial.returncode:
             raise ValueError("TestLiveNativeKeys: " + trial.stderr.decode("utf-8", errors="replace"))
         proofs["TestLiveNativeKeys"] = trial.stdout.decode("utf-8", errors="replace").strip()
+        if after["held_signal_rows"]["state"] != "matched":
+            raise ValueError("missing private signal path")
+        reads = "ShapeKeySystem_Core/BoneReads.lua"
+        altered = sources[reads].replace(b"return p, q, s or", b"return modified, q, s or", 1)
+        assert altered != sources[reads]
+        probe = legacy.decisions(code, dict(sources, **{reads: altered}), "altered held pose consumer")
+        assert probe["held_signal_rows"]["state"] != "matched"
+        assert probe["expired_source_joints"]["state"] == "matched"
+        signals = f"""
+assert(load({lit((HERE/'TestNativeFaceHold.lua').read_bytes())}, "=held-signals", "t"))({{
+    original={lit(sources['ShapeKeySystem_Core/FaceHold.lua'])},
+    authored={lit(sources[reads])},
+    readers={lit((root/'ShapeKeySystem_Core.BoneReads.lua').read_bytes())},
+    transformed={lit((root/'ShapeKeySystem_Core.FaceHold.lua').read_bytes())},
+    helper={lit((root/'WMPDependencyCompatibility.SksAnimatedPoseBatch.lua').read_bytes())}
+}})"""
+        result = subprocess.run(["lua", "-E", "-"], input=signals.encode("ascii"), capture_output=True)
+        if result.returncode:
+            raise ValueError("HeldSignals: " + result.stderr.decode("utf-8", errors="replace"))
+        proofs["TestHeldSignals"] = result.stdout.decode("utf-8", errors="replace").strip()
         if before_retirement is not None:
             if after.get("expired_source_joints", {}).get("state") != "matched":
                 raise ValueError("missing FaceHold retirement support")
@@ -1435,6 +1456,26 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
 
 
 
+def split_signals(legacy, source, here):
+    """Share existing validation and snapshot logic without altering old replay inputs."""
+    head = 'local function watched_bone_reads(get, plan)'
+    left = source.index('    local function check_helper(name, pattern)', source.index(head))
+    right = source.index('    local pos = find(d, "@holder.pose', left)
+    checks = source[left:right].rstrip()
+    common = legacy.once(checks, 'name == "qrot" and 3 or 2', 'name == "qrot" and rotations or twists')
+    source = legacy.once(source, checks, '    check_signal_math(d, v, 3, 2)')
+    source = legacy.once(source, head, 'local function check_signal_math(d, v, rotations, twists)\n' + common + '\nend\n' + head)
+    start = 'local function deferred_watched_pose(get, plan)'
+    end = '    local require_batch = \'local __wmp_scalar_pose'
+    source = legacy.once(source, start, 'local function defer_three_channels(get, plan)')
+    source = legacy.once(source, end, 'end\n\n' + start + '\n    defer_three_channels(get, plan)\n' + end)
+    marker = '    patch = deferred_watched_pose,\n}'
+    source = legacy.once(source, marker, marker + '\n' + (here/'HeldSignals.lua').read_text('ascii').rstrip())
+    slot = 'function M.materialize(row)'
+    source = legacy.edit_helper(source, 'SksAnimatedPoseBatch', slot, (here/'SignalPose.lua').read_text('ascii').rstrip()+'\n\n'+slot)
+    return source
+
+
 def merge_channels(legacy, code, upstream, channels, results, required):
     """Fold source controls into the common payload, keeping author-owned operations native."""
     from SksActorChannels import actors_and_channels
@@ -1458,6 +1499,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
     source = legacy.once(source, scope, scope + "\n" +
                          '''        local expiry=d:func("local function __wmp_expired(")
         consumers[#consumers+1]=find(d,"@entry.resume=nil",{},expiry)''')
+    source = split_signals(legacy, source, HERE)
     combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]

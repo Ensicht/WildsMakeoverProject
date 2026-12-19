@@ -113,15 +113,83 @@ local function trial(source, fail_capture, neutral_start, rebuild, discard)
     if source ~= original then
         env.sks_void_setter = {bind_animated_pose_batch=function() return N end}
     end
+    local batch, read_signals, sample
     env.require = function(name)
         if name == "ShapeKeySystem_Core.I18n" then return {f=string.format} end
         if name == "WMPDependencyCompatibility.SksCompanion" then return {} end
         assert(name=="WMPDependencyCompatibility.SksAnimatedPoseBatch",name)
-        return assert(load(batch_helper,"@native-helper","t",env))()
+        if not batch then batch=assert(load(batch_helper,"@native-helper","t",env))() end
+        return batch
     end
     local hold = assert(load(source,"@pose-fixture","t",env))()
     hold.watch({"Jaw"})
+    if supplied and supplied.readers then
+        local get = env.require
+        local cache = {["ShapeKeySystem_Core.FaceHold"]=hold}
+        env.require=function(name)
+            if not cache[name] then cache[name]=get(name) end
+            return cache[name]
+        end
+        -- Use the same module instance as the producer, including its private
+        -- scratch storage. A separate require() per module would hide mistakes.
+        cache["WMPDependencyCompatibility.SksAnimatedPoseBatch"]=batch
+        if batch then
+            local original_read = batch.signal_pose
+            function batch.signal_pose(holder, addr, name)
+                local p, q, s = original_read(holder, addr, name)
+                if p and q and s then calls.numeric=(calls.numeric or 0)+1 end
+                return p, q, s
+            end
+        end
+        local chosen = source == original and supplied.authored or supplied.readers
+        read_signals=assert(load(chosen, "@read-signals", "t", env))()
+        sample={addr=face,head=source_joint,list={}}
+        for axis=1,3 do
+            sample.list[#sample.list+1]={
+                key=axis,j=source_joint,rest={0,0,0,1},
+                sig={kind="rot",bone="Jaw",axis=axis,rest=.1,sign=1,full=90,deadzone=.01}
+            }
+            sample.list[#sample.list+1]={
+                key=axis+3,j=second,rest={.01,.5,.3},
+                chain={{name="Brow",joint=second},{name="Jaw",joint=source_joint}},
+                sig={kind="pos",bone="Brow",axis=axis,rest=.1,sign=1,full=24,deadzone=0}
+            }
+        end
+    end
+    local retained, previous, scratch = {}, {}, {}
+    local function measure(stage)
+        if not read_signals or stage~="update" or calls.frames<7 then return end
+        local function signal()
+            read_signals.read(sample,scratch)
+            for i=1,6 do line[#line+1]=string.pack("<d",scratch[i] or -99) end
+        end
+        if calls.frames==12 then read_signals.off=true;signal();read_signals.off=false end
+        local old=hold.pose
+        if calls.frames==14 then
+            hold.pose=function(addr,name)
+                if name=="Jaw" then return vector(.5,.2,.1),quat(.8,.4,.2,.1),vector(2,1,1) end
+                return old(addr,name)
+            end
+        end
+        signal()
+        hold.pose=old
+        -- A public caller can retain and mutate exposed vectors. A later
+        -- internal read must observe that same value even after scratch reuse.
+        if calls.frames==15 then
+            local p=hold.pose(face,"Jaw")
+            if p then local x=p.x; p.x=.125; signal(); p.x=x end
+        end
+        for i,row in ipairs(retained) do assert(serialize(row)==previous[i]) end
+        local p,q,s=hold.pose(face,"Jaw")
+        if p then
+            local p2,q2,s2=hold.pose(face,"Jaw")
+            assert(p2==p and q2==q and s2==s)
+            retained[#retained+1]={p,q,s}
+            previous[#previous+1]=serialize(retained[#retained])
+        end
+    end
     local function state(stage)
+        measure(stage)
         line[#line+1] = stage..serialize(source_joint.pose)..serialize(second.pose)
             ..serialize(target_joint.pose)..serialize(target_extra.pose)
             ..serialize(fresh_joint.pose)..serialize(fresh_extra.pose)..string.pack("<f", layer.rate)
@@ -195,3 +263,7 @@ local g=trial(original,false,false,true,true)
 local h=trial(transformed,false,false,true,true)
 assert(g==h,"retiring the rig touched its replacement or retained old watched data")
 print("PASS target rebuild, consumed restore, exact forgot-rig ownership")
+if supplied and supplied.readers then
+    assert((after.numeric or 0)>60)
+    print("PASS watched rot + scale chain, public pose, disabled channel and capture renewal", after.numeric)
+end
