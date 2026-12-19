@@ -245,6 +245,7 @@ function Main:install(entry_us)
         local reclamation = SceneReclamation.new(env.sdk, env.collectgarbage, SksCompatibility.scene_lifetime,
             skeleton_lifetime)
         self.scene_reclamation = reclamation
+        if SksCompatibility.observe_setup then SksCompatibility.observe_setup(reclamation) end
         local function retire_scene(generation)
             if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end

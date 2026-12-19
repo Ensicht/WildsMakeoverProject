@@ -729,11 +729,14 @@ function API.has_scene_references()
 end
 
 -- 主 Lua 调度器确认正在加载后才撤销已停用的包装引用。这里不执行骨架操作，也不提前恢复登记。
-function API.retire_loading_scene()
+function API.retire_loading_scene(window)
     if not scene_transition.active then return not API.has_scene_references() end
     local generation = scene_generation
+    -- 仅释放已经隔离的旧登记。快速移动还须处于本套骨架实际观察到的装载段。
+    local travel = window == "fast_travel" and scene_transition.requires_fade_in
+        and not scene_transition.fast_travel_end and not scene_transition.end_seen
     if scene_transition.pending_quarantine or scene_transition.detached_generation ~= generation
-        or scene_transition.read_loading() ~= true
+        or (not travel and scene_transition.read_loading() ~= true)
         or not scene_transition.active or scene_generation ~= generation then return false end
     API.retire_npc_reload_generation()
     if scene_transition.drop_quarantine() > 0 then
@@ -2281,29 +2284,30 @@ local function npc_is_auto_blocked(npc_id)
 end
 
 -- 空 Chest 的未命中键包含根对象，避免艺术馆中的空模型污染正常场景的同名 NPC。
-local function make_session_unmatched_key(npc_id, chest_state, root_obj, allow_empty)
-    chest_state = chest_state or {}
+local function make_session_unmatched_key(npc_id, chest_state, root_obj, entry)
     local identity = tostring(npc_id or "")
-    if identity == "" then
-        identity = tostring(root_obj or "")
-    end
-    if identity == "" then
-        return nil
-    end
-    local chest_body_id = tostring(chest_state.chest_body_id or "")
-    local chest_name = tostring(chest_state.chest_name or "")
-    if chest_body_id == "" and chest_name == "" then
-        if not allow_empty then
-            return nil
+    local body = tostring(chest_state.chest_body_id or "")
+    local name = tostring(chest_state.chest_name or "")
+    if body == "" and name == "" then
+        -- 同一根物体可能被 REF 重新包装。空槽的未命中只属于本次登记。
+        local root = scene_object_key(root_obj)
+        if not root or root == "" then return nil end
+        local last = entry.empty_chest
+        if not last or last.root ~= root or last.id ~= identity or last.generation ~= dictionary_generation then
+            entry.empty_chest = { root = root, id = identity, generation = dictionary_generation }
+            entry.unmatched_attempts = 0
         end
-        chest_name = "<not_loaded>"
-        -- An empty Chest is a loading state; keep its miss local to this model object.
-        local root_identity = tostring(root_obj or "")
-        if root_identity ~= "" and root_identity ~= identity then
-            identity = identity .. "@" .. root_identity
-        end
+        return entry.empty_chest
     end
-    return table.concat({ tostring(dictionary_generation), identity, chest_body_id, chest_name }, "|")
+    entry.empty_chest = nil
+    if identity == "" then identity = scene_object_key(root_obj) end
+    if not identity or identity == "" then return nil end
+    return table.concat({ tostring(dictionary_generation), identity, body, name }, "|")
+end
+
+function API.unmatched_cached(entry, key)
+    if type(key) == "table" then return key == entry.empty_chest and key == entry.session_unmatched_key end
+    return session_unmatched_cache[key]
 end
 
 function API.owned_wyverian(character, root, entry)
@@ -2500,8 +2504,10 @@ local function resolve_target(character, root_obj, entry, options)
             chest_state = hot_chest, cache_changed = changed, match_source = source}
     end
 
-    local existing_session_key = make_session_unmatched_key(npc_id, chest_state, root_obj, true)
-    if options.disable_session_cache ~= true and existing_session_key and session_unmatched_cache[existing_session_key] then
+    -- 胸甲、作者配置、热切换和 WMP 接管已在上方复核。这里只复用子树搜索结果。
+    local existing_session_key = not options.disable_session_cache
+        and make_session_unmatched_key(npc_id, chest_state, root_obj, entry)
+    if existing_session_key and API.unmatched_cached(entry, existing_session_key) then
         update_resolution_cache(entry, npc_id, chest_state)
         entry.session_unmatched_key = existing_session_key
         entry.session_unmatched_generation = dictionary_generation
@@ -2553,10 +2559,9 @@ local function resolve_target(character, root_obj, entry, options)
         remember_unmatched(npc_id, effective_state, "event_model_unmatched")
         return nil, "event_model_unmatched"
     end
-    local allow_empty = entry.unmatched_attempts >= 3
-    local session_key = make_session_unmatched_key(npc_id, chest_state, root_obj, allow_empty)
-    if session_key then
-        session_unmatched_cache[session_key] = true
+    local session_key = existing_session_key
+    if session_key and (session_key ~= entry.empty_chest or entry.unmatched_attempts >= 3) then
+        if session_key ~= entry.empty_chest then session_unmatched_cache[session_key] = true end
         entry.session_unmatched_key = session_key
         entry.session_unmatched_generation = dictionary_generation
         performance.session_unmatched_cached = performance.session_unmatched_cached + 1
@@ -7073,7 +7078,7 @@ local function update_registered()
                     local same_generation = entry.dictionary_generation == dictionary_generation
                     local session_cached = entry.session_unmatched_key
                         and entry.session_unmatched_generation == dictionary_generation
-                        and session_unmatched_cache[entry.session_unmatched_key]
+                        and API.unmatched_cached(entry, entry.session_unmatched_key)
                     -- Refresh established bone ownership at the existing inspection cadence.
                     local family = entry.applied and entry.nonhuman_family
                     local bound_root = entry.adult_head_root or (family and family.ik_asset and family.root)

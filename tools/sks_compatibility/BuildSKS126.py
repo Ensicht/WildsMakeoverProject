@@ -12,7 +12,7 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test23"
+VERSION = "1.1.1-test44"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
@@ -188,7 +188,9 @@ def candidate(legacy, baseline: bytes) -> bytes:
     source = legacy.install_extra(source, retirement, {
         "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
     })
-    code = actors_and_channels(legacy, source).encode("ascii")
+    source = actors_and_channels(legacy, source)
+    roster = (HERE / "LoadingRoster.lua").read_text(encoding="ascii").rstrip()
+    code = legacy.once(source, boundary, "\n" + roster + "\n" + boundary).encode("ascii")
     legacy.build_sks.check_syntax(code)
     return code
 
@@ -250,7 +252,19 @@ def replay(legacy, baseline, code, upstream, required):
     missing = [name for name in required if new_states.get(name, {}).get("state") != "matched"]
     if missing:
         raise ValueError(f"SKS 1.26 mechanisms did not match: {', '.join(missing)}")
+    import tempfile
+    with tempfile.TemporaryDirectory() as work:
+        write_transformed(legacy, code, upstream, Path(work))
+        results["1.26.0"]["initial_roster"] = test_loading_roster(Path(work))
     return results
+
+
+def test_loading_roster(root):
+    proof = subprocess.run(["lua", "-E", str(HERE / "TestLoadingRoster.lua"),
+                            str(root / "ShapeKeySystem_Core.API.lua")], capture_output=True)
+    if proof.returncode:
+        raise ValueError("TestLoadingRoster: " + proof.stderr.decode("utf-8", errors="replace"))
+    return proof.stdout.decode("utf-8", errors="replace").strip()
 
 
 def write_transformed(legacy, code, upstream, destination):
@@ -312,7 +326,7 @@ def check_channels(legacy, code, upstream, results):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         write_transformed(legacy, code, upstream, root)
-        proofs = {}
+        proofs = {"TestLoadingRoster": test_loading_roster(root)}
         for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
                              ("TestActorPolicy", None),
                              ("TestChannels", "Expression")):

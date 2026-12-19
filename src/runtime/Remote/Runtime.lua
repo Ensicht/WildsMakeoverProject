@@ -432,8 +432,19 @@ end
 
 function Runtime:scene_event(kind, label)
     if not self.ready then return end
+    if kind == "travel_load" then
+        -- 仅承接本轮已开始的快速移动，重复通知不推进场景代次。
+        if self.wait_fade and self.event_loading and not self.travel_load_ended then
+            self.travel_load_generation = self.selection.generation
+        end
+        return
+    end
+    if kind == "fade_end" or (kind == "end" and label == "app.PlayerManager.evSceneLoadEnd_FastTravel") then
+        self.travel_load_generation, self.travel_load_ended = nil, true
+    end
     if kind == "start" or kind == "black_start" then
         if not self.event_loading then
+            self.travel_load_generation, self.travel_load_ended = nil, false
             self:cancel_catalog_warmup("scene_changed")
             self.state:reset_generation()
             self.live_reload:scene(self.selection.generation)

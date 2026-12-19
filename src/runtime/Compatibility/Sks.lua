@@ -120,6 +120,16 @@ function M.scene_lifetime()
         and type(rawget(lifetime, "cancel")) == "function" then return lifetime end
 end
 
+local startup
+function M.observe_setup(runtime)
+    startup = runtime
+end
+
+-- 菜单里仅在原生首次读档时延后一次空名单查询，主角和现有接收者仍沿用原流程。
+function M.loading_first_roster()
+    return startup and M.scene_lifetime() and startup:loading_first_roster() == true
+end
+
 function M.feature(name) return installed and enabled and features[name] == true end
 
 function M.game_context(stable, kind)
@@ -160,7 +170,7 @@ function M.uninstall()
     parked_query, epoch_query, policy_binding = nil, nil, policy_binding + 1
     context_query, context_failed = nil, false
     native_admission, native_mode = nil, nil
-    face_revision, face_list = nil, nil
+    face_revision, face_list, startup = nil, nil, nil
     reconcile()
     return true
 end
