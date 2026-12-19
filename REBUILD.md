@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.3.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.3` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.4.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.4` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -22,6 +22,8 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 ### 会话清理器与静态装配模块
 
 `WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。
+
+1.3.4 起使用 Windows 命名互斥量和活动事件保护会话。目录编号可用时同时兼容旧清理器。若同一台电脑上还有其他活动 WMP 会话，退出清理会暂缓。启动时的接口查询结果保存在原有的 `Startup.json` 中。
 
 上述两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
 
