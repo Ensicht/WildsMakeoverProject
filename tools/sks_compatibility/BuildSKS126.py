@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test46"
+CURRENT_VERSION = "1.1.1-test47"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1317,7 +1317,7 @@ def test_loading_roster(root):
     return proof.stdout.decode("utf-8", errors="replace").strip()
 
 
-def write_channel_sources(legacy, code, upstream, destination):
+def write_channel_sources(legacy, code, upstream, destination, *, with_adapter=True):
     from sks_motion_face_readers import source_replay
 
     tail = """
@@ -1334,6 +1334,9 @@ for name, bytes in pairs(delivered) do
     print("module", name, (bytes:gsub(".", function(ch) return string.format("%02x", ch:byte()) end)))
 end
 """
+    if with_adapter:
+        tail = tail.replace('"ShapeKeySystem_Core.API",',
+                            '"ShapeKeySystem_Core.API", "ShapeKeySystem_Games.Wilds.Adapter",', 1)
     scenario = {"name": "SKS transformed modules", "features": {"native_expression_policy": "matched"}}
     script = source_replay(code, official_sources(upstream), scenario, tail)
     # The replay loads everything through the actual compatibility preload. Capture
@@ -1377,12 +1380,32 @@ def check_channels(legacy, code, upstream, results, before_retirement=None):
         root = Path(work)
         write_channel_sources(legacy, code, upstream, root)
         proofs = {"TestLoadingRoster": test_loading_roster(root)}
+        # Refresh the actor's own signature only. Even a changed SKS adapter
+        # must leave independent features such as face retirement available.
+        key = "ShapeKeySystem_Games/Wilds/Adapter.lua"
+        if after["native_child_cast_signature"]["state"] != "matched":
+            raise ValueError("original child-key contract not recognized in the reference adapter")
+        changed = sources[key].replace(b"native.child_key(", b"native.some_other_key(", 1)
+        assert changed != sources[key]
+        probe = legacy.decisions(code, dict(sources, **{key: changed}), "changed child key")
+        assert probe["native_child_cast_signature"]["state"] != "matched"
+        assert probe["expired_source_joints"]["state"] == "matched"
+        lit = legacy.build_sks.lua
+        active = f"""
+assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t"))({{
+    old={lit(sources[key])},
+    current={lit((root / 'ShapeKeySystem_Games.Wilds.Adapter.lua').read_bytes())}
+}})"""
+        trial = subprocess.run(["lua", "-E", "-"], input=active.encode("ascii"), capture_output=True)
+        if trial.returncode:
+            raise ValueError("TestLiveNativeKeys: " + trial.stderr.decode("utf-8", errors="replace"))
+        proofs["TestLiveNativeKeys"] = trial.stdout.decode("utf-8", errors="replace").strip()
         if before_retirement is not None:
             if after.get("expired_source_joints", {}).get("state") != "matched":
                 raise ValueError("missing FaceHold retirement support")
             before = root / "prior"
             before.mkdir()
-            write_channel_sources(legacy, before_retirement, upstream, before)
+            write_channel_sources(legacy, before_retirement, upstream, before, with_adapter=False)
             lit = legacy.build_sks.lua
             name = "ShapeKeySystem_Core.FaceHold.lua"
             check = f"""
@@ -1435,7 +1458,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
     source = legacy.once(source, scope, scope + "\n" +
                          '''        local expiry=d:func("local function __wmp_expired(")
         consumers[#consumers+1]=find(d,"@entry.resume=nil",{},expiry)''')
-    combined = source.encode("ascii")
+    combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]
         missing = [key for key, row in old.items() if row["state"]=="matched"
