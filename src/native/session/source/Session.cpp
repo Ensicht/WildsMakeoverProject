@@ -128,6 +128,7 @@ constexpr const char* stages[] = {"empty", "selected", "frozen", "active", "fail
 };
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
 std::atomic_bool initial_lua_seen = false;
+static uninstall::SessionGuard* active_installation{};
 #endif
 
 int error_result(lua_State* state, const char* code) {
@@ -158,6 +159,10 @@ const char* select_mode(const char* requested, const char*& effective, uint32_t&
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                 reinterpret_cast<LPCWSTR>(&session), &retained)) return "owner_unavailable";
         session.mode = requested;
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+        // 仅在卷明确不支持静态入口时沿用运行时装配。保持用户原有的选择和配置。
+        if (active_installation && active_installation->diagnosis().runtime_only) session.mode = "dynamic";
+#endif
         session.seed = random;
         session.stage = Stage::selected;
     }
@@ -2744,7 +2749,6 @@ int with_global_frame(lua_State* state) {
 }
 
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
-static uninstall::SessionGuard* active_installation{};
 static bool cleanup_capable = false;
 int uninstall_pending(lua_State* state) {
     lua_pushboolean(state, uninstall::pending.load());
@@ -2833,6 +2837,25 @@ int open_library(lua_State* state) {
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
     lua_pushboolean(state, true);
     lua_setfield(state, -2, "live_face_types");
+    if (active_installation) {
+        const auto& detail = active_installation->diagnosis();
+        lua_createtable(state, 0, 7);
+        lua_pushstring(state, detail.filesystem);
+        lua_setfield(state, -2, "filesystem");
+        lua_pushinteger(state, detail.directory_error);
+        lua_setfield(state, -2, "directory_error");
+        lua_pushinteger(state, detail.standard_error);
+        lua_setfield(state, -2, "standard_info_error");
+        lua_pushstring(state, detail.step);
+        lua_setfield(state, -2, "step");
+        lua_pushinteger(state, detail.legacy_error);
+        lua_setfield(state, -2, "legacy_id_error");
+        lua_pushinteger(state, detail.volume_error);
+        lua_setfield(state, -2, "volume_error");
+        lua_pushboolean(state, detail.runtime_only);
+        lua_setfield(state, -2, "runtime_only");
+        lua_setfield(state, -2, "session_registration");
+    }
 #endif
     return 1;
 }
@@ -3022,11 +3045,17 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
     if (const auto root = personal_face::current_game_root()) {
         static uninstall::SessionGuard active_session(*root);
         active_installation = &active_session;
-        if (!active_session) {
-            if (init->functions->log_info)
-                init->functions->log_info("[WMPStaticSession] Could not register session (%lu)",active_session.error());
-            return false;
+        const auto& detail = active_session.diagnosis();
+        if (init->functions->log_info) {
+            if (!active_session)
+                init->functions->log_info("[WMPStaticSession] Could not register session (%lu) step=%s",
+                                          active_session.error(), detail.step);
+            init->functions->log_info("[WMPStaticSession] session=%s filesystem=%s OpenDirectory=%lu FileStandardInfo=%lu "
+                                      "FileIdInfo=%lu VolumeInfo=%lu runtime_only=%d", detail.step, detail.filesystem,
+                                      detail.directory_error, detail.standard_error, detail.legacy_error,
+                                      detail.volume_error, int(detail.runtime_only));
         }
+        if (!active_session) return false;
         cleanup_capable = static_cast<bool>(active_session);
     }
 #endif
@@ -3050,7 +3079,8 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
                 ref->log_info("[WMPStaticSession] Archived %llu retired payloads before autorun in %lld us",
                               static_cast<unsigned long long>(moved), static_cast<long long>(elapsed));
             }
-            try_stock_ref_startup(*root, init->sdk);
+            if (!active_installation || !active_installation->diagnosis().runtime_only)
+                try_stock_ref_startup(*root, init->sdk);
             // 本轮首批装配优先。慢速清理异步运行，缺少工具不能妨碍正常换装。
             if (cleanup_capable && uses_game_plugin_directory(*root) &&
                 !uninstall::schedule(*root, recovered.blocked==0) && ref->log_info)

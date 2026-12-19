@@ -11,11 +11,11 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "7ffc0c3b61cb2098bf388a11adb61c58c35d4aa38d7b8bfff605b8a89592da99",
+      "sha256": "4f17f7500ffa96381b478329d2f37a7fe241eb24978c3a2b8eceba522e1584b1",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
-      "sha256": "c0f6c0a3b000e04157a90e66431de6e95ca37800bce7fa9d01761fe604eb8f45",
+      "sha256": "74ac330311b5c8a62001efb371211931e90410c1b57a1d2e7123b6e29600e656",
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "0cc34ea0fff5789be431e9e1a0b374284ae62ad0b85f8ef47f7fddf87d62f00d",
+      "sha256": "beff80c532b922c1985448ce49b924982e089268989d1df1f132bf9fc39eb61c",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -439,7 +439,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "5ef064a90e7e3fd4861e32eb02bf7e2baf28b84e28d0fdf16610b6e81deb8baa",
+      "sha256": "bc321467dc4537012547a655bce644ecc0eb1b89f9222b49f5eaf6d368389069",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -911,7 +911,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "c7a59769787c1608d388006adbca38bbcb11d5b01210cc9a3d418c4414494be6",
+      "sha256": "3c4d3f5de1c2625f00a69e6337b56a34591dcae03ec9fd3431c5baef0052d07f",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
@@ -919,7 +919,7 @@
       "source": "assets/runtime/reframework/plugins/WMPStockFaceGate.dll"
     },
     "reframework/plugins/WMPUninstall.exe": {
-      "sha256": "4b65c361e10bbe85701b3f3278c56346ec5305bf5ea30dd1e1135bc0a35e2790",
+      "sha256": "3e0cd8e278d86dd8c0b6c2c36cf25291d26872ddea56bd716081f9bafca2bcdb",
       "source": "artifacts/native/WMPUninstall.exe"
     },
     "reframework/plugins/WMPVisibility.dll": {
@@ -944,5 +944,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.3"
+  "version": "1.3.3-session1"
 }

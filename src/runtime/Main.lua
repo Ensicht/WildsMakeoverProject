@@ -16,7 +16,7 @@ local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.3"
+Main.VERSION = "1.3.3-session1"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -507,6 +507,7 @@ local function write_startup_receipt(self, timing, waiting, late)
     if self.options.startup_receipt ~= false and not keep_initial then
         if timing then timing:advance(late and "late_startup_receipt_snapshot" or "startup_receipt_snapshot") end
         local value = self:snapshot(false, true)
+        if native and native.session_registration then value.session_registration = native.session_registration end
         if timing then timing:advance(late and "late_startup_receipt_dump" or "startup_receipt_dump") end
         local ok, failure = write_report(self.env.json.dump_file, "WildsMakeoverProject/Startup.json", value)
         if not ok or failure == false then

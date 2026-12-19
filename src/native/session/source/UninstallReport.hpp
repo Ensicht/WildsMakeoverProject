@@ -1,5 +1,6 @@
 #pragma once
 #include "ProcessResourcePublisher.hpp"
+#include "FileIdentity.hpp"
 
 // One instance per helper. A filename is never proof of report ownership.
 namespace wmp::static_npc::uninstall {
@@ -7,7 +8,7 @@ class FailureReport {
     using File = publication::detail::Handle;
     std::wstring name_;
     std::string bytes_;
-    FILE_ID_INFO id_{}, parent_{};
+    file_identity::Identity id_{}, parent_{};
 
     static bool valid_number(std::wstring_view digits, std::uint64_t limit) {
         if (digits.empty() || digits.front() == L'0') return false;
@@ -24,7 +25,7 @@ class FailureReport {
     struct Folder {
         publication::detail::Open call = publication::detail::opener();
         File base, ref;
-        FILE_ID_INFO id{};
+        file_identity::Identity id{};
 
         bool locate(const std::filesystem::path& root) {
             using namespace publication::detail;
@@ -37,19 +38,15 @@ class FailureReport {
             NTSTATUS status{};
             ref = open(call, base.value, L"reframework", read_directory, share, open_existing, directory, status);
             return ref && ordinary(ref.value) &&
-                GetFileInformationByHandleEx(ref.value, FileIdInfo, &id, sizeof(id));
+                file_identity::read(ref.value, id) == ERROR_SUCCESS;
         }
     };
 
-    static bool same(const FILE_ID_INFO& a, const FILE_ID_INFO& b) {
-        return a.VolumeSerialNumber == b.VolumeSerialNumber &&
-            std::memcmp(&a.FileId, &b.FileId, sizeof(a.FileId)) == 0;
-    }
-    static bool identify(HANDLE file, FILE_ID_INFO& id) {
+    static bool identify(HANDLE file, file_identity::Identity& id) {
         BY_HANDLE_FILE_INFORMATION info{};
         return GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
             !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) &&
-            GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id));
+            file_identity::read(file, id, &info) == ERROR_SUCCESS;
     }
     static bool matches(HANDLE file, std::string_view data) {
         LARGE_INTEGER size{};
@@ -69,15 +66,15 @@ class FailureReport {
     bool erase_previous(const Folder& folder) {
         using namespace publication::detail;
         if (name_.empty()) return true;
-        if (!same(parent_, folder.id)) return false;
+        if (!(parent_ == folder.id)) return false;
         NTSTATUS status{};
         const auto file = open(folder.call, folder.ref.value, name_, GENERIC_READ | DELETE,
                                0, open_existing, non_directory, status);
         if (!file) {
             if (!missing(status)) return false;
         } else {
-            FILE_ID_INFO current{};
-            if (!identify(file.value, current) || !same(id_, current) || !matches(file.value, bytes_) ||
+            file_identity::Identity current{};
+            if (!identify(file.value, current) || !(id_ == current) || !matches(file.value, bytes_) ||
                 !publication::recovery::discard(file.value)) return false;
         }
         name_.clear();

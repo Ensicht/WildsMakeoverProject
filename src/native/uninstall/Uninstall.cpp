@@ -75,8 +75,8 @@ int run(int argc,wchar_t** argv) {
                 job.report(errors ? 0 : 100);
                 notes=std::move(job.notes);
             } else if (full) {
-                notes="未取得独占权，未清理。请退出同目录的其他游戏进程后重试。\r\n"
-                      "Another session may still be using this installation. No files were removed.\r\n";
+                notes="未取得独占权，未清理。请退出其他正在使用 WMP 的游戏进程后重试。\r\n"
+                      "Another session may still be using WMP. No files were removed.\r\n";
             }
         } catch (...) {
             notes="目录核对中断，以下范围可能尚未处理。请排除占用后重试。\r\n"
