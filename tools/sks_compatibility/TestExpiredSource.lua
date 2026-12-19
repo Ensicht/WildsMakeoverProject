@@ -29,7 +29,10 @@ local function run(code, mode)
     local layer=current.layer
     local other=face(202)
     local adapter={id=mode=="other" and "other" or "mhwilds",
-        expression_joints=function(f) return f.list end,
+        expression_joints=function(f)
+            if f.id==101 then count.scans=(count.scans or 0)+1 end
+            return f.list
+        end,
         face_layers=function(f) return {f.layer} end}
     local target=joint()
     local target_mesh={get_address=function() return 303 end}
@@ -104,6 +107,17 @@ local function run(code, mode)
     end
     step()
     assert(layer.rate==0 and other.layer.rate==0)
+    if mode=="early" or mode=="early_unload" then
+        for _,item in ipairs(current.list) do item.joint.valid=false end
+        current.list={}
+        if mode=="early" then
+            h.update(adapter,{current,other},targets)
+            assert(layer.rate==.75 and other.layer.rate==0)
+        end
+        h.release(true)
+        assert(count.reads==0 and count.writes==0 and layer.rate==.75 and other.layer.rate==.75)
+        return count
+    end
     if mode=="capture" then
         h.release(true)
         assert(layer.rate==.75 and other.layer.rate==.75 and not h.active() and count.retired==0)
@@ -113,9 +127,34 @@ local function run(code, mode)
     assert(h.pose(101,"J1") and h.pose(202,"J1") and layer.rate==.75 and count.batched>0)
     local prior=count.valid
     step()
-    if mode=="dead" or mode=="renew" then assert(count.valid-prior==2,"one check per held face") end
+    if mode=="dead" or mode=="renew" then assert(count.valid-prior==(supplied.interphase and 4 or 2),"one lead check per guarded phase and held face") end
+    local between=mode=="between" or mode=="empty" or mode=="unload" or mode=="removed"
+    if between then h.prepare() end
     count.target=0
     for _,r in ipairs(current.list) do r.joint.valid=false end
+    if between then
+        if mode=="unload" then
+            h.release(true)
+            assert(not h.active() and count.writes==0 and count.reads==0)
+            return count
+        end
+        if mode=="empty" then current.list={} end
+        local scans=count.scans
+        h.update(adapter,mode=="removed" and {other} or {current,other},targets)
+        h.reapply()
+        assert(not h.pose(101,"J1") and h.pose(202,"J1"),"retired face must be isolated")
+        if mode=="empty" then
+            for _=1,16 do step() end
+            assert(count.scans==scans+1,"a missing skeleton was fully enumerated every frame")
+            current=face(101)
+            for _=1,44 do step() end
+            assert(h.pose(101,"J1") and count.scans==scans+2 and current.layer.rate==.75,
+                   "fresh face at the same address did not rebind exactly once")
+        end
+        h.release(true)
+        assert(not h.active() and count.writes==0 and count.reads==0)
+        return count
+    end
     if mode=="partial" then current.list[157].joint.valid=true end
     if mode=="unknown" then current.list[1].joint.probe="unknown" end
     if mode=="throws" then current.list[128].joint.probe="throws" end
@@ -159,4 +198,11 @@ print("BASELINE native restore + two Lua retries: "..base.reads.." failed reads,
 for _,mode in ipairs({"dead","renew","unseen","forget","partial","unknown","throws","probe_late","missing","other","target","capture"}) do
     local t=run(supplied.transformed,mode)
     print(("PASS %s invalid reads/writes %d/%d retired=%d"):format(mode,t.reads,t.writes,t.retired))
+end
+
+if supplied.interphase then
+    for _,mode in ipairs({"between","empty","unload","removed","early","early_unload"}) do
+        local t=run(supplied.transformed,mode)
+        print(("PASS %s invalid reads/writes %d/%d"):format(mode,t.reads,t.writes))
+    end
 end

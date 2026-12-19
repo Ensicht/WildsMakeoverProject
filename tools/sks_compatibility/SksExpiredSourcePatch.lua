@@ -27,11 +27,20 @@ local function expired_source_joints(get, plan)
     find(d, "local @addr = @face:get_address()", v, list)
     find(d, "pcall(update_face, @adapter, @face, @addr, @targets)", v, list)
     local release = member(d, "release", v)
-    find(d, "if @cleanup(@entry) or @discard then @faces[@addr] = nil end", v, release)
+    local captured = find(d, '@entry.phase = "capture"', v, start)
+    find(d, "@restore_rates(@entry, false, true)", v, capture_fn("cleanup"))
+    local end_release = find(d, "if @cleanup(@entry) or @discard then @faces[@addr] = nil end", v, release)
+    local mark_release = find(d, '@entry.phase = "release"', v, release)
+    local unseen = find(d, "if not @seen[@addr] then", v, list)
+    local clear = find(d, "@faces[@addr], @pre[@addr] = nil, nil", v, list)
+    find(d, '@entry.retry = @entry.retry - 1', v, update)
+    find(d, 'else @entry.retry = @delay end', v, update)
+    assert(mark_release.last < end_release.first and unseen.last < clear.first, "unexpected release order")
 
     add(plan, key, d, "before", start.header, [=[
 -- A missing API, thrown query, or non-boolean result is not evidence of retirement.
--- A normal completed hold needs one protected call per face, not per joint.
+-- The engine can swap the joint array between prepare and update. Inspect the
+-- lead joint at each write phase; scan the list only after explicit retirement.
 local __wmp_valid
 local function __wmp_resolve_valid()
     local joint = sdk.find_type_definition("via.Joint")
@@ -47,9 +56,10 @@ local function __wmp_all_valid(rows, want, first)
     return true
 end
 local function __wmp_expired(e)
-    if not e.__wmp_wilds or e.phase ~= "hold" or e.target_sig ~= ""
+    if not e.__wmp_wilds or (e.phase ~= "hold" and e.phase ~= "capture" and e.phase ~= "await")
+        or e.target_sig ~= ""
         or e.targets or e.tpose or e.tanimated or e.tanimated_buf
-        or e.layers or e.rates or not e.joints or not e.joints[1] then return false end
+        or not e.joints or not e.joints[1] then return false end
     if __wmp_valid == nil then
         local ok, method = pcall(__wmp_resolve_valid)
         __wmp_valid = ok and method or false
@@ -65,6 +75,15 @@ local function __wmp_expired(e)
         -- A single missing joint is insufficient. Confirm the original list
         -- only on this cold path. Never infer actor or mesh ownership here.
         local checked, gone = pcall(__wmp_all_valid, e.joints, false, 2)
+        -- During capture only, animation layers can still be muted. Let
+        -- SKS restore their rates. Retain its retry if a layer is still busy.
+        if checked and gone and e.layers then
+            e.resume = nil
+            if not @restore_rates(e, false, true) then
+                e.phase, e.retry = "failed", @delay
+                return false
+            end
+        end
         if checked and gone then return true end
     end
     return false
@@ -78,9 +97,28 @@ if __wmp_expired(@entry) then
 elseif
 ]=], v)
     add(plan, key, d, "after", entry, [=[
+if @entry and __wmp_expired(@entry) then
+    @entry = {phase="wmp_check_new_joints"}
+    @faces[@addr], @pre[@addr] = @entry, nil
+end
 local __wmp_recheck = @entry and @entry.phase == "wmp_check_new_joints" and @entry
-if __wmp_recheck then @entry = nil end
+if __wmp_recheck then
+    -- A detached face can stay in the author's roster after its last joint
+    -- disappears. Retry at the author's existing failed-face cadence.
+    if @entry.retry and @entry.retry > 0 then
+        @entry.retry = @entry.retry - 1
+        if @entry.retry > 0 then return end
+    end
+    @entry = nil
+end
 ]=], v)
+    -- A completed source-only hold has no animation layers left to unmute.
+    -- Do not restore an already retired array while unloading or dropping a face.
+    add(plan, key, d, "after", unseen, "if not __wmp_expired(@entry) then", v)
+    add(plan, key, d, "before", at(clear.first), "end", v)
+    add(plan, key, d, "before", at(mark_release.first), "if __wmp_expired(@entry) then @faces[@addr] = nil else", v)
+    add(plan, key, d, "after", end_release, "end", v)
+    add(plan, key, d, "after", captured, "__wmp_expired(@entry)", v)
     add(plan, key, d, "after", assign, '@entry.__wmp_wilds = @adapter.id == "mhwilds"', v)
     add(plan, key, d, "before", at(renew.last), ", __wmp_recheck", v)
     add(plan, key, d, "before", at(start.args_end), ", __wmp_recheck", v)
@@ -88,7 +126,10 @@ if __wmp_recheck then @entry = nil end
 if __wmp_recheck then
     -- The address can legitimately be reused. Resume the author's ordinary
     -- acquisition with the exact list it just enumerated, without a second scan.
-    if not @ok or type(@joints) ~= "table" or #@joints == 0 then return __wmp_recheck end
+    if not @ok or type(@joints) ~= "table" or #@joints == 0 then
+        __wmp_recheck.retry = @delay
+        return __wmp_recheck
+    end
     local checked, fresh = pcall(__wmp_all_valid, @joints, true, 1)
     if not checked or not fresh then return __wmp_recheck end
 end
@@ -97,6 +138,6 @@ end
 
 M.features[#M.features+1] = {
     id = "expired_source_joints", modules = {names.hold},
-    requires = {"deferred_watched_pose", "same_scene_actor_retirement"},
+    requires = {"native_facehold_animated_pose_batch"},
     after_patches = true, patch = expired_source_joints,
 }

@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test45"
+CURRENT_VERSION = "1.1.1-test46"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -437,7 +437,7 @@ def ordered_walk(legacy, code: bytes) -> bytes:
 def expired_sources(legacy, code: bytes) -> bytes:
     """Only retire a verified obsolete FaceHold source. Do not retire the actor."""
     boundary = "\nreturn M\n\nend)()\nlocal Loader = (function()"
-    patch = (HERE / "SksExpiredSourcePatch.lua").read_text(encoding="ascii")
+    patch = (HERE / "PolicyBeforeRetirement.lua").read_text(encoding="ascii")
     result = legacy.once(code.decode("ascii"), boundary, "\n" + patch + boundary).encode("ascii")
     legacy.build_sks.check_syntax(result)
     return result
@@ -1361,7 +1361,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results):
+def check_channels(legacy, code, upstream, results, before_retirement=None):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1377,6 +1377,24 @@ def check_channels(legacy, code, upstream, results):
         root = Path(work)
         write_channel_sources(legacy, code, upstream, root)
         proofs = {"TestLoadingRoster": test_loading_roster(root)}
+        if before_retirement is not None:
+            if after.get("expired_source_joints", {}).get("state") != "matched":
+                raise ValueError("missing FaceHold retirement support")
+            before = root / "prior"
+            before.mkdir()
+            write_channel_sources(legacy, before_retirement, upstream, before)
+            lit = legacy.build_sks.lua
+            name = "ShapeKeySystem_Core.FaceHold.lua"
+            check = f"""
+assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew", "t"))({{
+    previous={lit((before / name).read_bytes())}, transformed={lit((root / name).read_bytes())},
+    helper={lit((root / 'WMPDependencyCompatibility.SksAnimatedPoseBatch.lua').read_bytes())},
+    interphase=true
+}})"""
+            test_run = subprocess.run(["lua", "-E", "-"], input=check.encode("ascii"), capture_output=True)
+            if test_run.returncode:
+                raise ValueError("TestExpiredSource: " + test_run.stderr.decode("utf-8", errors="replace"))
+            proofs["TestExpiredSource"] = test_run.stdout.decode("utf-8", errors="replace").strip()
         for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
                              ("TestActorPolicy", None),
                              ("TestChannels", "Expression")):
@@ -1400,7 +1418,24 @@ def merge_channels(legacy, code, upstream, channels, results, required):
     previous = (HERE / "PolicyBeforeChannels.lua").read_text(encoding="ascii").rstrip()
     current = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii").rstrip()
     source = legacy.once(code.decode("ascii"), previous, current)
-    combined = actors_and_channels(legacy, source).encode("ascii")
+    source = actors_and_channels(legacy, source)
+    before_retirement = source.encode("ascii")
+    # Keep the test43 reconstruction and fingerprints unchanged. Newer SKS
+    # owns roster retirement, but an unchanged face can lose all its joints.
+    source = legacy.once(source, (HERE / "PolicyBeforeRetirement.lua").read_text(encoding="ascii").rstrip(),
+                         (HERE / "SksExpiredSourcePatch.lua").read_text(encoding="ascii").rstrip())
+    # The older three-argument list adapter also verifies this cleanup
+    # block. Match the protected shape after the retirement patch.
+    stale = "        @restore(@e)\n        @reset(@e)\n        @rates(@e, false)"
+    guarded = "        if not __wmp_expired(@e) then\n" + stale + "\n        end"
+    source = legacy.once(source, stale, guarded)
+    # Compact source capture checks each access to the initial sample.
+    # The retirement path is an extra writer, never a consumer of its values.
+    scope = "        local consumers={initial,restore,done,active,release,verify}"
+    source = legacy.once(source, scope, scope + "\n" +
+                         '''        local expiry=d:func("local function __wmp_expired(")
+        consumers[#consumers+1]=find(d,"@entry.resume=nil",{},expiry)''')
+    combined = source.encode("ascii")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]
         missing = [key for key, row in old.items() if row["state"]=="matched"
@@ -1408,7 +1443,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
         if missing:
             raise ValueError(f"channel merge lost {missing} on {label}")
         results[label].update(summary)
-    check_channels(legacy, combined, channels, results)
+    check_channels(legacy, combined, channels, results, before_retirement)
     return combined
 
 
