@@ -62,11 +62,11 @@ function Client:has_scene_references()
     return runtime.has_scene_references()
 end
 
-function Client:retire_loading_scene()
+function Client:retire_loading_scene(window)
     if self.busy then return false end
     local runtime = self.scope and rawget(self.scope, "WMPSkeleton")
     if not runtime then return self.api == nil end
-    return runtime.retire_loading_scene()
+    return runtime.retire_loading_scene(window)
 end
 
 function Client:stop_for_uninstall()

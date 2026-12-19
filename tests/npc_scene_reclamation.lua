@@ -392,4 +392,122 @@ do
     assert(env.work() == false and env.calls == 1 and reclaim:report().last.skeleton_retired == true)
 end
 
+-- ST502 与 ST404 实测时，正常的快速移动不一定设置通用 Loading。
+-- 测试同时覆盖可选接口、重复准备、关闭、迟到事件以及 SKS 回调中的重入。
+do
+    table.insert(package.searchers, 1, function(name)
+        local path = name:match("^WildsMakeoverProject%.(.+)$")
+        if path then return assert(loadfile("src/runtime/" .. path:gsub("%.", "/") .. ".lua")) end
+    end)
+    local Hooks = require("WildsMakeoverProject.Remote.SceneHooks")
+    local Runtime = require("WildsMakeoverProject.Remote.Runtime")
+    local before = "app.PlayerManager.evLoadBefore_FastTravel"
+    local after = "app.PlayerManager.evSceneLoadEnd_FastTravel"
+    for _,kind in ipairs({"present", "missing", "shape", "throw", "refused"}) do
+        local events, callback = {}, {}
+        local sdk = {}
+        function sdk.find_type_definition()
+            return {get_method=function(_,name)
+                local special = name=="evLoadBefore_FastTravel"
+                if special and kind=="missing" then return end
+                return {name=name, special=special,
+                    get_num_params=function() return (name=="setupLoadingEvent" or special and kind=="shape") and 1 or 0 end,
+                    get_return_type=function() return {get_full_name=function() return "System.Void" end} end}
+            end}
+        end
+        function sdk.hook(method, pre, post)
+            if method.special then
+                if kind=="refused" then return false end
+                if kind=="throw" then error("no hook") end
+            end
+            callback[method.name]={pre,post}
+        end
+        local count=Hooks.install(sdk,function(k,id) events[#events+1]=k.."/"..id end)
+        assert(count==(kind=="present" and 6 or 5))
+        callback.setupLoadingEvent[1]()
+        if kind=="present" then
+            assert(callback.evLoadBefore_FastTravel[2](673)==673)
+            assert(events[2]=="travel_load/"..before)
+        end
+        assert(callback.evSceneLoadEnd_FastTravel[2](531)==531)
+        assert(events[1]=="black_start/"..warp and events[#events]=="end/"..after)
+    end
+    for _,case in ipairs({"ready","rig","no_sks","no_begin","prior","ordinary","title","late","cancel","reentrant","empty","repeated"}) do
+        local count=0
+        local api={
+            has_scene_references=function() return true end,
+            retire_loading_scene=function(_,window)
+                count=count+1
+                assert(window=="fast_travel")
+                return case~="rig" or count>1
+            end,
+        }
+        local env,_,remote,reclaim=fixture(api)
+        remote.ready=true
+        remote.state,remote.live_reload={}, {summary={}}
+        local event=function(k,l) Runtime.scene_event(remote,k,l) end
+        local sks
+        if case~="no_sks" then
+            sks=companion(env)
+            sks.on_drain=function()
+                sks.status="drained"
+                if case=="reentrant" then event("end",after) end
+            end
+            if case=="empty" then sks.ticket=0 end
+        end
+        if case=="prior" then event("travel_load",before) end
+        assert(reclaim:arm(env.prepare(case=="ordinary" and "start" or "black_start",case=="ordinary" and start or warp)))
+        env.drain()
+        remote.wait_fade=true
+        env.loading=false
+        for i=1,4 do event("black_start",warp);assert(env.work() and env.calls==0) end
+        if case=="late" then event("end",after) end
+        if case~="prior" and case~="no_begin" then event("travel_load",before) end
+        if case=="cancel" then event("fade_end","app.CameraManager.onSceneLoadFadeIn") end
+        if case=="title" then env.state="app.TitleState" end
+        if case=="rig" then assert(env.work() and count==1 and sks.drain==0) end
+        if case=="repeated" then event("black_start",warp);event("travel_load",before) end
+        env.work()
+        local success=case=="ready" or case=="rig" or case=="no_sks" or case=="empty" or case=="repeated"
+        assert(env.calls==(success and 1 or 0),case)
+        if success then assert(reclaim:report().last.window=="fast_travel") end
+        if case=="reentrant" then assert(sks.drain==1 and not reclaim.pending) end
+        event("end",after);event("travel_load",before);event("fade_end","app.CameraManager.onSceneLoadFadeIn")
+        assert(not env.work() and env.calls==(success and 1 or 0))
+        if sks and case~="empty" then assert(sks.cancel==1) end
+        assert(not remote.travel_load_generation)
+    end
+end
+
+-- Title, active play and first world setup must remain distinct even under optional integration.
+do
+    local bridge=assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
+    local e,_,_,engine=fixture()
+    companion(e)
+    local key="__WMP_SksSceneLifetime_v1"
+    local saved=rawget(_G,key)
+    rawset(_G,key,e.sks)
+    bridge.observe_setup(engine)
+    assert(not bridge.loading_first_roster() and e.reads==0)
+    assert(bridge.install())
+    e.loading=true
+    for _,state in ipairs({"app.TitleState","app.IngameState","app.IngameSetupState"})do
+        e.state=state
+        assert(bridge.loading_first_roster()==(state=="app.IngameSetupState"))
+    end
+    e.loading=false
+    assert(not bridge.loading_first_roster())
+    e.loading="waiting"
+    assert(not bridge.loading_first_roster())
+    e.loading=true
+    bridge.set_enabled(false)
+    assert(not bridge.loading_first_roster())
+    bridge.set_enabled(true)
+    assert(bridge.loading_first_roster())
+    assert(bridge.uninstall() and not bridge.loading_first_roster())
+    assert(bridge.install() and not bridge.loading_first_roster())
+    assert(bridge.uninstall())
+    rawset(_G,key,saved)
+end
+
 print("npc scene reclamation: load proof, WMP and SKS retirement, and once-only shared collection verified")

@@ -8,10 +8,11 @@ local function bind_loading_state(sdk)
         local current = definition:get_field("_CurrentGameState")
         local get_loading = definition:get_method("get_Loading")
         if not current or not get_loading then return end
-        return function()
+        return function(setup)
             local flow = sdk.get_managed_singleton("app.GameFlowManager")
             local state = flow and current:get_data(flow)
-            if state and state:get_type_definition():get_full_name() == "app.IngameState" then
+            local phase = setup and "app.IngameSetupState" or "app.IngameState"
+            if state and state:get_type_definition():get_full_name() == phase then
                 return get_loading:call(flow)
             end
         end
@@ -19,11 +20,15 @@ local function bind_loading_state(sdk)
     return ok and read or false
 end
 
-local function loading_state(self)
+local function loading_state(self, setup)
     if self.read_loading == nil then self.read_loading = bind_loading_state(self.sdk) or false end
     if not self.read_loading then return nil end
-    local ok, loading = pcall(self.read_loading)
+    local ok, loading = pcall(self.read_loading, setup)
     if ok and type(loading) == "boolean" then return loading end
+end
+
+function Reclamation:loading_first_roster()
+    return loading_state(self, true) == true
 end
 
 local function native_transition(kind, label)
@@ -46,7 +51,7 @@ local function finish(self, task, status, reason)
     if self.pending == task then self.pending = nil end
     if not self.last or self.last.generation <= task.generation then
         self.last = {generation = task.generation, trigger = task.trigger,
-            old_visibility_refs = task.old_visibility_refs, status = status, reason = reason,
+            old_visibility_refs = task.old_visibility_refs, status = status, reason = reason, window = task.window,
             sks_status = task.sks_status, sks_ticket = task.sks_ticket,
             sks_drain_requested = task.sks_drain_requested, skeleton_retired = task.skeleton_retired}
     end
@@ -141,6 +146,24 @@ local function sks_state(self, task)
     return "unavailable"
 end
 
+-- 快速移动时 GameFlowManager.Loading 可一直为 false。只在原生装载前后两个
+-- 事件之间接受同一代次的快速移动，不用黑屏请求、经过时长或地图编号推断。
+local function in_window(self, task, remote)
+    local loading = loading_state(self)
+    if loading == nil then return end
+    if loading then
+        task.window = "game_loading"
+        return true
+    end
+    if task.trigger == "app.mcFastTravel.setupLoadingEvent"
+        and remote.event_loading and remote.wait_fade
+        and remote.travel_load_generation == task.generation then
+        task.window = "fast_travel"
+        return true
+    end
+    return false
+end
+
 function Reclamation:work(driver, remote)
     local task = self.pending
     if not task or not task.armed or self.collecting then return false end
@@ -149,7 +172,7 @@ function Reclamation:work(driver, remote)
         finish(self, task, "skipped", "native_scene_changed")
         return false
     end
-    local loading = loading_state(self)
+    local loading = in_window(self, task, remote)
     if self.pending ~= task then return self.pending and self.pending.armed == true or false end
     if loading == nil then
         finish(self, task, "skipped", "gameplay_loading_unverified")
@@ -165,7 +188,7 @@ function Reclamation:work(driver, remote)
     local skeleton = self.skeleton_lifetime
     if skeleton and not task.skeleton_retired then
         -- UBS 的 WMP 实例修正在主 Lua。仅在其旧登记已隔离后释放这批引用。
-        local ok, retired = pcall(skeleton.retire_loading_scene, skeleton)
+        local ok, retired = pcall(skeleton.retire_loading_scene, skeleton, task.window)
         if self.pending ~= task then return self.pending and self.pending.armed == true or false end
         if not ok then
             finish(self, task, "skipped", "skeleton_scene_cleanup_failed")
@@ -173,7 +196,7 @@ function Reclamation:work(driver, remote)
         end
         if retired ~= true then return true end
         task.skeleton_retired = true
-        loading = loading_state(self)
+        loading = in_window(self, task, remote)
         if self.pending ~= task then return self.pending and self.pending.armed == true or false end
         if loading ~= true then
             finish(self, task, "skipped", loading == false and "loading_ended" or "gameplay_loading_unverified")
@@ -203,7 +226,7 @@ function Reclamation:work(driver, remote)
             return false
         end
         -- 确认对端之后再次读取原生窗口，迟到的确认不能触发游玩中的全量回收。
-        loading = loading_state(self)
+        loading = in_window(self, task, remote)
         if self.pending ~= task then return self.pending and self.pending.armed == true or false end
         if loading ~= true then
             finish(self, task, "skipped", loading == false and "loading_ended" or "gameplay_loading_unverified")
