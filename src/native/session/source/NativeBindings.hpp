@@ -70,7 +70,13 @@ inline Dispatch bridge() noexcept {
     return dispatch;
 }
 
-inline void main_table(lua_State* state, lua_CFunction bootstrap) {
+using CheckedDispatch = const char* (*)(lua_State*, Prepare);
+inline CheckedDispatch checked_bridge() noexcept {
+    static const auto fn = entry<CheckedDispatch>(sibling(L"WMPBoneSystemBridge.dll"), "wmp_bonesystem_dispatch_checked");
+    return fn;
+}
+
+inline void main_table(lua_State* state, lua_CFunction bootstrap, lua_CFunction exchange) {
     lua_createtable(state, 0, 25);
     skeleton(state);
     group(state, L"WMPNpcFace.dll", "wmp_npc_face_validate", "wmp_npc_face_copy");
@@ -80,6 +86,13 @@ inline void main_table(lua_State* state, lua_CFunction bootstrap) {
     if (bridge()) {
         lua_pushcfunction(state, bootstrap);
         lua_setfield(state, -2, "wmp_bonesystem_bootstrap");
+        if (checked_bridge()) {
+            lua_pushcfunction(state, exchange);
+            lua_setfield(state, -2, "wmp_bonesystem_exchange");
+        }
+    } else if (sibling(L"WMPBoneSystemBridge.dll")) {
+        lua_pushboolean(state, true);
+        lua_setfield(state, -2, "bonesystem_bridge_incompatible");
     }
     lua_setfield(state, -2, "bindings");
 }

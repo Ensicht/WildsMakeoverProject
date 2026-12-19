@@ -109,6 +109,52 @@ assert(missing==nil and reason:find("skeleton_response_missing",1,true),"old com
 stale_id=false
 print("PASS private NPC reload delivery, state receipts, failures and stale request rejection")
 
+-- Exercise both sides of the new transport without making the JSON assets writable.
+do
+    local old_json,old_session=env.json,env.WMPStaticSession
+    local cache, pending, reply={},nil,nil
+    local function forbidden() error("unexpected disk handshake") end
+    local count=0
+    env.json={dump_file=forbidden,load_file=forbidden,
+        dump_string=function(value)
+            count=count+1
+            local key=tostring(count)
+            cache[key]=value
+            return key
+        end,
+        load_string=function(key) return cache[key] end}
+    env.WMPStaticSession={
+        skeleton_command=function() return pending end,
+        skeleton_response=function(raw) assert(not reply);reply=raw;return true end,
+    }
+    local function exchange(raw)
+        pending,reply=raw,nil
+        if count==1 then
+            local cmd, send=Bridge.read_command(env)
+            bridge:dispatch(cmd,send)
+        else
+            bridge:dispatch()
+        end
+        pending=nil
+        return reply
+    end
+    local session={bindings={wmp_bonesystem_bootstrap=forbidden,wmp_bonesystem_exchange=exchange}}
+    local c=Client.new({json=env.json,WMPStaticSession=session})
+    phase="queued"
+    local old_calls=calls
+    local first=assert(c:request("npc_reload",request))
+    assert(first.npc_reload.status=="queued" and c.transport=="memory" and calls==old_calls+1)
+    assert(cache[exchange("1")].id==first.id and calls==old_calls+1)
+    phase="ready"
+    local next_reply=assert(c:request("npc_reload_status",request))
+    assert(next_reply.id~=first.id and next_reply.npc_reload.status=="ready")
+    phase="stale"
+    local bad=assert(c:request("npc_reload_status",request))
+    assert(not bad.ok and bad.reason=="npc_reload_receipt_mismatch")
+    env.json,env.WMPStaticSession=old_json,old_session
+end
+print("PASS embedded bootstrap and private command exchange without disk IO")
+
 -- UBS uses the same Host contract in-process; it must not bypass receipt checks.
 modules["WildsMakeoverProject.Config.FileStorage"]={}
 modules["WildsMakeoverProject.UbsSkeleton"]={}

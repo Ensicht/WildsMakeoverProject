@@ -91,7 +91,14 @@ def mingw(component, target, bin_dir, framework):
     source = NATIVE / component
     if component == "stock-bridge":
         flags = ["-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-static"]
-        return [compiler, *flags, f"-I{source}", *SHARED, source / "bridge.cpp",
+        # The private entry runs inside BoneSystem. Ship the same source as part of
+        # our bridge, independent of working directory, loose-file reads and locks.
+        bootstrap = (ROOT / "src/bootstrap/WMPBoneSystemBridge.lua").read_bytes()
+        if not bootstrap or b"\0" in bootstrap:
+            raise ValueError("Invalid private bootstrap")
+        (target.parent / "WMPPrivateBootstrap.inc").write_bytes(
+            b"".join((str(c) + ",").encode("ascii") for c in bootstrap))
+        return [compiler, *flags, f"-I{source}", f"-I{target.parent}", *SHARED, source / "bridge.cpp",
                 "-lbcrypt", "-o", target]
     if component == "npc-face":
         sdk = framework / "REFramework"

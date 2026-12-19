@@ -577,6 +577,7 @@ function Main:snapshot(full, startup)
         model_lifetime = { available = false, reason = "simple_load" },
         scene_reclamation = full and self.scene_reclamation and self.scene_reclamation:report() or nil,
         skeleton = self.skeleton and self.skeleton.response or nil, errors = self.errors,
+        skeleton_transport = self.skeleton and self.skeleton.transport or nil,
         compatibility = self.compatibility and self.compatibility:snapshot(full == true) or nil,
         expression_policy = self.expression_policy and self.expression_policy:snapshot() or nil,
         performance_configuration = self.performance_configuration,

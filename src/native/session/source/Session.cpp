@@ -2838,6 +2838,32 @@ int open_library(lua_State* state) {
 }
 
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
+// 同步调用只传 JSON 字节，不在两个 Lua 状态间借用对象，也不持有上一条命令。
+// 主状态的实参在同步调用期间由 Lua 栈保活。离开作用域后立即撤销私有端的读写入口。
+struct SkeletonExchange {
+    std::string_view command;
+    std::string reply;
+};
+thread_local SkeletonExchange* current_exchange = nullptr;
+
+int read_skeleton_command(lua_State* state) {
+    if (!current_exchange) return 0;
+    const auto command = current_exchange->command;
+    lua_pushlstring(state, command.data(), command.size());
+    return 1;
+}
+
+int send_skeleton_response(lua_State* state) {
+    if (!current_exchange || !current_exchange->reply.empty()) return error_result(state, "skeleton_request_inactive");
+    const auto bytes = argument(state, 1);
+    if (bytes.empty()) return error_result(state, "skeleton_response_empty");
+    try {
+        current_exchange->reply.assign(bytes);
+    } catch (...) { return error_result(state, "skeleton_response_copy_failed"); }
+    lua_pushboolean(state, true);
+    return 1;
+}
+
 // 只有经过原桥接校验、持有宿主锁的私有状态才能到这里。它可能跨主脚本
 // 重置继续生存，故按该状态的注册结果复用，不在进程中保存 lua_State*。
 int install_private(lua_State* state) {
@@ -2852,6 +2878,7 @@ int install_private(lua_State* state) {
     static const luaL_Reg api[] = {
         {"uninstall_pending", uninstall_pending}, {"with_global_frame", with_global_frame},
         {"scan_startup_paths", scan_startup_paths}, {"packed_foot_mesh", packed_foot_mesh},
+        {"skeleton_command", read_skeleton_command}, {"skeleton_response", send_skeleton_response},
         {nullptr, nullptr}};
     luaL_newlib(state, api);
     lua_createtable(state, 0, 20);
@@ -2870,7 +2897,28 @@ bool prepare_private(lua_State* state) {
     return status == LUA_OK;
 }
 
+int exchange_private(lua_State* state) {
+    if (current_exchange) return error_result(state, "skeleton_busy");
+    const auto dispatch = wmp::bindings::checked_bridge();
+    if (!dispatch) return error_result(state, "bonesystem_bridge_unavailable");
+    const auto request = argument(state, 1);
+    if (request.empty()) return error_result(state, "skeleton_command_invalid");
+    SkeletonExchange transfer{request, {}};
+    current_exchange = &transfer;
+    const auto reason = dispatch(state, prepare_private);
+    current_exchange = nullptr;
+    if (reason) return error_result(state, reason);
+    if (transfer.reply.empty()) return error_result(state, "skeleton_response_missing");
+    lua_pushlstring(state, transfer.reply.data(), transfer.reply.size());
+    return 1;
+}
+
 int bootstrap_private(lua_State* state) {
+    const auto checked = wmp::bindings::checked_bridge();
+    if (checked) {
+        const auto reason = checked(state, prepare_private);
+        return reason ? error_result(state, reason) : 0;
+    }
     const auto dispatch = wmp::bindings::bridge();
     return dispatch ? dispatch(state, prepare_private) : luaL_error(state, "WMP bridge unavailable");
 }
@@ -2882,7 +2930,7 @@ int install(lua_State* state) {
     lua_pop(state, 1);
     open_library(state);
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
-    wmp::bindings::main_table(state, bootstrap_private);
+    wmp::bindings::main_table(state, bootstrap_private, exchange_private);
     if (!initial_lua_seen.exchange(true)) {
         lua_pushboolean(state, true);
         lua_pushcclosure(state, activate, 1);

@@ -83,7 +83,21 @@ local labels = {
         ubs_provider_check_failed = "UBS 状态读取失败",
         skeleton_backend_conflict = "同时检测到 BS 与 UBS，请只保留一种前置并重启游戏",
         bonesystem_bridge_unavailable = "BoneSystem 桥接未注册，请检查 WMP 插件是否完整",
-        skeleton_detection_unavailable = "无法识别骨骼前置，请检查 WMP 原生插件",
+        skeleton_detection_unavailable = "未识别骨骼前置，请检查 WMPStaticSession.dll 加载记录",
+        session_file_missing = "找不到 WMPStaticSession.dll，请检查安装目录",
+        session_file_busy = "WMPStaticSession.dll 被占用，请关闭占用文件的程序后重启游戏",
+        session_access_denied = "WMPStaticSession.dll 访问被拒绝，请检查文件权限",
+        session_present_unloaded = "已找到 WMPStaticSession.dll，REF 未加载，请查看启动日志",
+        session_not_registered = "WMPStaticSession.dll 已加载但接口未注册，请查看启动日志",
+        bonesystem_bridge_incompatible = "骨架桥接接口不匹配，请用同一安装包更新 WMP 的插件和脚本",
+        bonesystem_not_loaded = "BoneSystem.dll 未加载，请检查 REF 启动日志",
+        bonesystem_file_unreadable = "无法读取 BoneSystem.dll，请检查占用和权限",
+        bonesystem_host_incompatible = "当前 BoneSystem.dll 与桥接接口不兼容",
+        bonesystem_entry_mismatch = "BoneSystem 的运行入口和磁盘文件不一致",
+        bonesystem_private_start_failed = "BoneSystem 私有脚本启动失败，请查看启动日志",
+        skeleton_command_write_failed = "旧桥接命令写入失败，请检查目录权限",
+        skeleton_response_missing = "BoneSystem 桥接未返回本次请求的有效结果",
+        bonesystem_error = "BoneSystem 桥接异常",
         sync = "NPC 骨骼同步",
         sync_auto = "自动", sync_pending = "等待确认", sync_waiting = "桥接未就绪",
         sync_manual_off = "手动停用", sync_disable = "排障：停用 NPC 骨骼同步",
@@ -167,7 +181,21 @@ local labels = {
         ubs_provider_check_failed = "Could not check UBS status",
         skeleton_backend_conflict = "Both BS and UBS are installed. Keep one prerequisite and restart the game.",
         bonesystem_bridge_unavailable = "BoneSystem bridge not registered. Check the WMP installation.",
-        skeleton_detection_unavailable = "Could not detect the skeleton backend. Check WMP native plugins.",
+        skeleton_detection_unavailable = "Could not detect skeleton support. Check WMPStaticSession.dll in the startup log.",
+        session_file_missing = "WMPStaticSession.dll could not be found. Check the installation directory.",
+        session_file_busy = "WMPStaticSession.dll is locked. Close the program using it and restart the game.",
+        session_access_denied = "Access to WMPStaticSession.dll was denied. Check file permissions.",
+        session_present_unloaded = "WMPStaticSession.dll is present but REF did not load it. Check the startup log.",
+        session_not_registered = "WMPStaticSession.dll loaded without registering its API. Check the startup log.",
+        bonesystem_bridge_incompatible = "Bridge API mismatch. Update the WMP plugins and scripts from the same package.",
+        bonesystem_not_loaded = "BoneSystem.dll did not load. Check the REF startup log.",
+        bonesystem_file_unreadable = "Cannot read BoneSystem.dll. Check file locks and permissions.",
+        bonesystem_host_incompatible = "This BoneSystem.dll is incompatible with the bridge.",
+        bonesystem_entry_mismatch = "The active BoneSystem entry points differ from the installed file.",
+        bonesystem_private_start_failed = "BoneSystem private script failed to start. Check the startup log.",
+        skeleton_command_write_failed = "Could not write a legacy bridge command. Check directory permissions.",
+        skeleton_response_missing = "No valid BoneSystem response for this request.",
+        bonesystem_error = "BoneSystem bridge error",
         sync = "NPC Skeleton Sync",
         sync_auto = "Automatic", sync_pending = "Awaiting confirmation", sync_waiting = "Bridge not ready",
         sync_manual_off = "Manually disabled", sync_disable = "Troubleshooting: disable NPC skeleton sync",
@@ -657,7 +685,10 @@ end
 local function backend_status(main, t)
     local skeleton = main.skeleton
     local issue = skeleton and skeleton.dependency_issue and skeleton:dependency_issue()
-    return issue and (t[issue] or t.ubs_provider_check_failed)
+    if not issue then return end
+    if t[issue] then return t[issue] end
+    if skeleton.provider == "bonesystem" then return t.bonesystem_error .. " (" .. issue .. ")" end
+    return t.ubs_provider_check_failed
 end
 
 local empty_rows = {}

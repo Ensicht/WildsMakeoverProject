@@ -15,3 +15,11 @@ REF 加载插件后，WMPStaticSession 在主 Lua 状态创建回调中注册 WM
 BoneSystem 的私有脚本状态由原桥接在宿主锁内核验并按需初始化，只获得骨架、表情及卸载所需接口。UBS 沿用主状态。两个脚本状态不互传 Lua 表，也不持有对方的状态指针。安装或更新时一并更换 WMPStaticSession.dll、WMPBoneSystemBridge.dll 和脚本。随附的查表补丁复用原始 DLL 和私有脚本，由 WMP 的统一入口调用。
 
 复编涉及的两个模块时，在 [构建命令](REBUILD.md) 中使用 `--target session --target stock-bridge`，并传入正确的 MSVC、Windows SDK 及 LLVM-MinGW 路径。
+
+### 骨架命令与启动诊断
+
+构建 WMPBoneSystemBridge 时会将 `src/bootstrap/WMPBoneSystemBridge.lua` 的字节嵌入插件。修改入口脚本后要重编桥接插件。已经存在的旧版散装入口不参与新桥接。
+
+主状态在 `wmp_bonesystem_exchange` 可用时同步发送本次请求，私有状态用原有的序列化格式应答。主端校验回执编号、执行结果和原因。失败时不会重放命令，也不会退回旧回执。只有旧接口仍使用 `Command.json` 和 `Response.json`。卸载通知走原有的独立入口。
+
+只有会话接口未注册时，WMP 才会向已经加载的可视性插件查询同目录下 `WMPStaticSession.dll` 的状态。`Startup.json` 中的 `skeleton.backend.native_status` 和 `win32` 可辅助判断文件缺失、占用、访问被拒、未加载或未注册。具体加载失败原因还要结合当次 REF 日志。工具不主动加载被系统拒绝的插件。

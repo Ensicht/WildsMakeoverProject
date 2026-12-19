@@ -182,8 +182,7 @@ local function attach()
         new_variant_pass = variant_pass.new }
     backend.initialize_skeleton = function(services) skeleton_backend.new(backend, services) end
     advance("run_wmp_skeleton_startup")
-    local command_ok, command = pcall(json.load_file, bridge_module.COMMAND)
-    if not command_ok then command = nil end
+    local command, reply = bridge_module.read_command(_G)
     local startup_paths = type(command) == "table" and command.operation == "status" and command.startup_skeleton_paths
     backend.packed_foot_mesh = native and native.packed_foot_mesh
     bridge_module.run_skeleton_startup(environment, function() script(backend) end,
@@ -193,7 +192,7 @@ local function attach()
     _G.__WMPBoneSystemBridgeReady = true
     report.status = "ready"
     advance("dispatch_initial_command")
-    bridge:dispatch(command)
+    bridge:dispatch(command, reply)
 end
 
 local ok, err = xpcall(attach, debug.traceback)

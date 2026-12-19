@@ -101,7 +101,6 @@ def collect(project: Path = PROJECT, *, native: dict[str, bytes] | None = None) 
         if name.endswith('.lua'):
             expected = ("src/runtime/" + name.removeprefix(PREFIX) if name.startswith(PREFIX)
                 else "src/Entry.lua" if name == "reframework/autorun/WildsMakeoverProject.lua"
-                else "src/bootstrap/WMPBoneSystemBridge.lua" if name == "reframework/autorun/WMPBoneSystemBridge/bootstrap.lua"
                 else "src/runtime/BoneSystemLookupEntry.lua" if name == "reframework/autorun/BoneSystemLookupFix.lua"
                 else "assets/runtime/" + name if manifest.get("distribution") != "core" and name in COMPANIONS
                 else None)

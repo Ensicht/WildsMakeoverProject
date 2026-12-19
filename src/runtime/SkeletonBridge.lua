@@ -65,6 +65,24 @@ local function exists(path)
     return next(matches) ~= nil
 end
 
+-- 桥接只传本次请求的 JSON，旧接口才读写目录。回调不保存在角色或服务对象上。
+function Bridge.read_command(private)
+    local native = private.WMPStaticSession
+    if native and native.skeleton_command then
+        local raw = native.skeleton_command()
+        if raw ~= nil then
+            return assert(private.json.load_string(raw), "skeleton_command_invalid"),
+                assert(native.skeleton_response, "skeleton_response_unavailable")
+        end
+    end
+    return private.json.load_file(Bridge.COMMAND), nil
+end
+
+local function respond(private, response, reply)
+    if reply then return assert(reply(private.json.dump_string(response))) end
+    return private.json.dump_file(Bridge.RESPONSE, response)
+end
+
 function Bridge.start(private)
     local prefix = "reframework/autorun/WildsMakeoverProject/"
     local settings = assert(loadfile(prefix .. "Config/SkeletonSettings.lua"))()
@@ -78,12 +96,12 @@ function Bridge.start(private)
 
     -- The bridge DLL serializes entry into this private VM. Commands are read only
     -- when the main owner explicitly invokes it, never from a frame callback.
-    function self:dispatch(command)
-        command = command or self.private.json.load_file(Bridge.COMMAND)
+    function self:dispatch(command, reply)
+        if not command then command, reply = Bridge.read_command(self.private) end
         if type(command) ~= "table" or type(command.id) ~= "string" or #command.id > 128
             or command.id == "" then return false, "invalid_command" end
         if command.id == self.last_id then
-            local saved = self.private.json.dump_file(Bridge.RESPONSE, self.last_response)
+            local saved = respond(self.private, self.last_response, reply)
             return saved ~= false and self.last_response.ok, self.last_response.reason
         end
         local response = { id = command.id, ok = false, reason = "unknown_operation" }
@@ -118,7 +136,7 @@ function Bridge.start(private)
         end)
         if not called then response.ok, response.reason = false, tostring(err) end
         self.last_id, self.last_response = command.id, response
-        local saved = self.private.json.dump_file(Bridge.RESPONSE, response)
+        local saved = respond(self.private, response, reply)
         return saved ~= false and response.ok, response.reason
     end
     return self
