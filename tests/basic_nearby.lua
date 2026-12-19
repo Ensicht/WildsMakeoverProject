@@ -120,6 +120,11 @@ for _=1,130 do draw() end
 assert(npc_calls==1 and writes==0)
 draw("WMPPrevSimpleRoles")
 local last=draw()
+-- 豪鬼和长耳智者在第二页末尾，第三页开头的四位柜员放在一起。
+local common=panel.basic.roles.view
+assert(common[15].id=="NPC101_50_024" and common[16].id=="NPC202_14_002")
+assert(last[1][1]=="NPC112_01_002" and last[2][1]=="NPC112_00_040"
+    and last[3][1]=="NPC111_01_003" and last[4][1]=="NPC112_01_040")
 assert(panel.basic.roles.page==3 and last[7][1] and not last[8][1] and last[9][1]==one and last[10][1]==two)
 assert(npc_calls==2)
 draw("WMPNextSimpleRoles");draw()

@@ -767,7 +767,7 @@
       "source": "src/runtime/ReplacementLayout.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementMenu.lua": {
-      "sha256": "ecba69f1a0cb23bdd7a68b35043693dfcfa1859e40f61a1bcb4b904fd6112ff2",
+      "sha256": "6cf94365db7134b4ee9dd91379628094290599efb807e9a94c18a1f9341ec608",
       "source": "src/runtime/ReplacementMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementRules.lua": {
