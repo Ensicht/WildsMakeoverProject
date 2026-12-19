@@ -33,6 +33,23 @@ function Text.heading(imgui, value)
     if scalable then imgui.pop_font_size() end
 end
 
+function Text.ellipsize(imgui, text, width)
+    if imgui.calc_text_size(text).x <= width then return text end
+    local length = utf8 and utf8.len(text)
+    if not length then return "…" end
+    local lo, hi = 0, length
+    while lo < hi do
+        local mid = math.ceil((lo + hi) / 2)
+        local edge = utf8.offset(text, mid + 1) or #text + 1
+        if imgui.calc_text_size(text:sub(1, edge - 1) .. "…").x <= width then
+            lo = mid
+        else
+            hi = mid - 1
+        end
+    end
+    return text:sub(1, (utf8.offset(text, lo + 1) or #text + 1) - 1) .. "…"
+end
+
 local function available_width(imgui)
     return imgui.get_window_size and imgui.get_cursor_pos
         and imgui.get_window_size().x - imgui.get_cursor_pos().x - 32 or 400

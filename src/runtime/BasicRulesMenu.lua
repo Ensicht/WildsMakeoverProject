@@ -71,9 +71,9 @@ local function draw_table(imgui, key, columns, weights, available, draw, inner, 
     imgui.end_table()
 end
 
-local function text_cell(imgui, col, value)
+local function text_cell(imgui, col, value, caption)
     imgui.table_set_column_index(col)
-    imgui.text(value)
+    imgui.text(caption or value)
     if imgui.is_item_hovered() then imgui.set_tooltip(value) end
 end
 
@@ -251,6 +251,26 @@ local function outfit_preview(group, disabled, excluded, by_id, t)
     return excluded and t.advanced or t.outfit_global
 end
 
+-- 沿用加入附近角色前整张常见 NPC 表的列宽。翻页、筛选和附近名单都不参与测量。
+local function common_name_width(imgui, state, menu, font)
+    local common = state.roles.source or empty
+    if state.width_source ~= common or state.width_font ~= font then
+        local width = imgui.calc_text_size(menu.name).x
+        for _, role in ipairs(common) do width = math.max(width, imgui.calc_text_size(role.name).x) end
+        state.width_source, state.width_font, state.name_width = common, font, width
+    end
+    return state.name_width
+end
+
+local function name_cell(imgui, role, width, font)
+    -- 省略只影响单元格文字，悬停、搜索和规则始终使用完整名称。
+    if role.label_width ~= width or role.label_font ~= font then
+        role.caption = Text.ellipsize(imgui, role.name, width)
+        role.label_width, role.label_font = width, font
+    end
+    text_cell(imgui, 0, role.name, role.caption)
+end
+
 local function draw_roles(imgui, p, main, language, state, t, menu, available, font, notify, face_panel, faces)
     local outfits, by_outfit = p.outfits.source or empty, p.outfit_by_id or empty
     local roles, kind = List.draw_header(imgui, state, main, p, t, menu, available, font)
@@ -268,7 +288,8 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
     end
 
     local variants, open_avm = {}
-    local groups = kind == "npc" and AvmPresets.groups(main)
+    local avm_groups = AvmPresets.groups(main)
+    local groups = kind == "npc" and avm_groups
     if groups then
         for i = 1, Table.ROWS do
             local role = List.row(state, roles, i)
@@ -280,14 +301,10 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
     end
 
     local columns = {menu.name, menu.id, t.outfit, t.face, t.action}
-    local name_w = imgui.calc_text_size(menu.name).x
+    local name_w = common_name_width(imgui, state, menu, font)
     local id_w = imgui.calc_text_size("NPC102_00_001").x + 8
-    for _, role in ipairs(roles.view) do name_w = math.max(name_w, imgui.calc_text_size(role.name).x) end
-    if kind == "npc" then
-        for _, role in ipairs(state.nearby) do name_w = math.max(name_w, imgui.calc_text_size(role.name).x) end
-    end
     local actions = imgui.calc_text_size(t.default .. t.skip).x + 42
-    local variant_width = groups and imgui.calc_text_size(t.variants).x + 22 or 0
+    local variant_width = avm_groups and imgui.calc_text_size(t.variants).x + 22 or 0
     local inline = available >= name_w + id_w + actions + variant_width + font * 13 + 60
     if inline then actions = actions + variant_width end
     local space = math.max(available, name_w + id_w + actions + font * 13 + 60) - 50
@@ -324,7 +341,7 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                 local external = author and (author.assigned[id] or author.disabled[id] or author.category_assignment
                     or (author.states and author.states[id]) or author.excluded[id]
                     or author.assigned[alias] or author.disabled[alias] or author.excluded[alias])
-                text_cell(imgui, 0, role.name)
+                name_cell(imgui, role, widths[1] - 8, font)
                 text_cell(imgui, 1, role.display_id or id)
                 imgui.table_set_column_index(2)
                 Select.draw(imgui, state.outfit_picker, picker_spec({

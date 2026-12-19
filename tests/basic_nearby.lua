@@ -46,7 +46,7 @@ function main.reader:nearby(radius)
     npc_calls=npc_calls+1
     local out={}
     for i,x in ipairs(npcs) do
-        out[i]={kind="npc",npc_id=x.npc_id,position={x=x.distance,y=0,z=0},family="human",loaded=true}
+        out[i]={kind="npc",npc_id=x.npc_id,name=x.name,position={x=x.distance,y=0,z=0},family="human",loaded=true}
     end
     return self:origin(),out
 end
@@ -81,9 +81,11 @@ local ui = {
     push_style_var=noop, pop_style_var=noop,
     begin_table=function(key)
         table_open = key=="WMPSimpleRoles"
+        if table_open then output.columns={} end
         return table_open
     end,
-    table_setup_column=noop, table_headers_row=noop,
+    table_setup_column=function(_,_,width) table.insert(output.columns,width) end,
+    table_headers_row=noop,
     table_next_row=function(_,h) idx=idx+1;output[idx]={h=h} end,
     table_set_column_index=function(n) col=n end, end_table=function() table_open=false end,
     button=function(label,size)
@@ -98,9 +100,9 @@ function Picker.draw(_,_,spec)
     output[idx][col]=spec.value
 end
 local function notify(_,ok,reason) assert(ok,reason) end
-local function draw(button,query,lang,w)
+local function draw(button,query,lang,w,font)
     selected,output,click,typed,idx,pressed = {},{},button,query,0,false
-    Basic.draw(ui,panel,main,lang or "zh",Panel.labels[lang or "zh"],w or 900,14,notify,faces)
+    Basic.draw(ui,panel,main,lang or "zh",Panel.labels[lang or "zh"],w or 900,font or 14,notify,faces)
     assert(#output==10 and idx==10)
     if button then assert(pressed,button) end
     for _,row in ipairs(output) do assert(row.h==output[1].h) end
@@ -246,6 +248,63 @@ do
     draw(toggle)
     assert(output[9][1] and writes==saved_writes and store.value==saved_settings)
     print("PASS failed lookups are local to their slots, clear stale data, do not write or retry, and recover")
+end
+
+-- The full, unfiltered common list sets the old width. Nearby labels never resize the columns.
+do
+    local hovered, tooltip, font = nil, nil, 14
+    ui.is_item_hovered=function() return table_open and idx==hovered and col==0 end
+    ui.set_tooltip=function(text) tooltip=text end
+    ui.calc_text_size=function(text)
+        local units=0
+        for _,c in utf8.codes(text) do units=units+(c<128 and 1 or 2) end
+        return {x=math.floor(units*font/2),y=font}
+    end
+    local long_name=("很长的猎人昵称"):rep(5).."End"
+    remotes={{hunter_id="SHORT123",identity=("d"):rep(32),name=long_name}}
+    local function exercise(lang,width,variants)
+        runtime.index=variants and {avm_presets={[outfit]={{name="Style"}}}} or nil
+        npcs={}
+        panel.basic=nil
+        local function show(button,query)
+            tooltip=nil
+            return draw(button,query,lang,width,font)
+        end
+        local original=show()
+        local expected=table.concat(original.columns,",")
+        local function same_columns(button,query)
+            local page=show(button,query)
+            assert(#page.columns==5 and table.concat(page.columns,",")==expected)
+            return page
+        end
+        npcs={{npc_id=two,name=two,distance=1},{npc_id=one,name=long_name,distance=3}}
+        same_columns("WMPNextSimpleRoles")
+        hovered=10
+        local near=same_columns()
+        assert(near[9][1]==two and near[10][1]==one)
+        assert(near[10][0]:sub(-#"…")=="…" and ui.calc_text_size(near[10][0]).x<=near.columns[1])
+        assert(tooltip and tooltip:find(long_name,1,true))
+        hovered=nil
+        same_columns(nil,"no matches")
+        same_columns(nil,"")
+        same_columns(toggle)
+        hovered=1
+        local hunter=same_columns(nil,"end")
+        assert(hunter[1][0]:sub(-#"…")=="…" and hunter[1][1]=="SHORT123" and tooltip==long_name)
+        hovered=nil
+        same_columns(toggle)
+    end
+    for _,lang in ipairs({"zh","en"}) do
+        for _,width in ipairs({420,920}) do
+            exercise(lang,width,false)
+            exercise(lang,width,true)
+        end
+    end
+    local before=draw(nil,"","en",1200)
+    font=22
+    local bigger=draw(nil,"","en",1200,font)
+    assert(bigger.columns[1]>before.columns[1])
+    print("PASS fixed columns for nearby names, filtered tables, both languages, hunters and AVM, full UTF-8 tooltips")
 end
 
 -- The live character array is a compact prefix. Slots after _Length can contain old map IDs.

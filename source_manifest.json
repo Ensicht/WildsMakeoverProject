@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "3531494e7c94d074f5f7cfaee0b51c023256b617a12b917b29c83c864717fce1",
+      "sha256": "5f3bacf9e53142fafbecb8e1ceacbea8c80fc1a8f1a875dc99853cd864949086",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -295,7 +295,7 @@
       "source": "src/runtime/AvmPresets.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BasicRulesMenu.lua": {
-      "sha256": "4f7bc7bb6e6b8d7e5735f81d461ea97c7446de30096d4bc0543d2edc042ff943",
+      "sha256": "0ba6941d0b619ccf2b98ff3ef4112dacd13e27cd35b8f7552da446a90f7803c6",
       "source": "src/runtime/BasicRulesMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BatchSelection.lua": {
@@ -855,11 +855,11 @@
       "source": "src/runtime/UI/BasicRoleList.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/SearchSelect.lua": {
-      "sha256": "79ec07fa8f285a99ae23734bce89e4697ae7d29d41d4842026805c0db534a4de",
+      "sha256": "0e569032ed32557badcef315b0806d7e7c81717f781b6520cf357f34bcf226c0",
       "source": "src/runtime/UI/SearchSelect.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/Text.lua": {
-      "sha256": "30cc8d24a6b1add2b9b75ccf44372d849f1ff5f5170e3be81edcd5151f64df4c",
+      "sha256": "9916a8d72fe67125b095636d61aa9f953f9fec9505119b17a33139999f0dcbf8",
       "source": "src/runtime/UI/Text.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UbsClient.lua": {

@@ -15,21 +15,6 @@ local function same(a, b)
     return true
 end
 
-local function caption(imgui, text, width)
-    if imgui.calc_text_size(text).x <= width then return text end
-    local lo, hi = 0, utf8.len(text) or 0
-    while lo < hi do
-        local mid = math.ceil((lo + hi) / 2)
-        local edge = utf8.offset(text, mid + 1) or #text + 1
-        if imgui.calc_text_size(text:sub(1, edge - 1) .. "…").x <= width then
-            lo = mid
-        else
-            hi = mid - 1
-        end
-    end
-    return text:sub(1, (utf8.offset(text, lo + 1) or #text + 1) - 1) .. "…"
-end
-
 local function selectable_false() return false end
 
 local function rows(state, spec)
@@ -69,7 +54,7 @@ local function draw_preview(imgui, spec, anchor, opened, query, enabled)
     local list = imgui.get_window_draw_list()
     local arrow = "▾"
     local caret_width = imgui.calc_text_size(arrow).x
-    local preview = caption(imgui, spec.value, math.max(1, anchor.w - caret_width - frame_pad_x * 3))
+    local preview = Text.ellipsize(imgui, spec.value, math.max(1, anchor.w - caret_width - frame_pad_x * 3))
     local color = enabled and 0xffeeeeee or 0xff88888c
     list:push_clip_rect({anchor.x, anchor.y},{anchor.x + anchor.w, anchor.y + anchor.h},true)
     list:add_text({anchor.x + frame_pad_x, anchor.y + frame_pad_y},color,preview)
