@@ -47,7 +47,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test3 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test23 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -62,12 +62,14 @@ AVM 独立分发。WMP 安装包只带上述兼容模块，普通重建无需额
 
 ## SKS 兼容补丁复编
 
-下载原版 [SKS 1.26.0 发布页](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 的安装 ZIP 交给构建器核对，不需要安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
+从 [SKS 1.26.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 与 [SKS 1.28.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.28.0) 发布页下载原版安装 ZIP 供构建器回放。回放只读取脚本，无需安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
 
 ~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
+python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
+
+`--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
 
 发行源码里已固定兼容 ZIP 字节。普通 WMP 源码重建直接使用该文件。要测试改过的兼容补丁，请在 `compatibility/manifest.json` 更新对应 ZIP 名和 SHA-256，使用上文构建器接口核对。SKS 本体仍由玩家单独安装。
 

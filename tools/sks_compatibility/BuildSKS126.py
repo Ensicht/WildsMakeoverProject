@@ -12,9 +12,10 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test3"
+VERSION = "1.1.1-test23"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
+CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
 COMPANION = "reframework/plugins/WMPSKSCompatibility.dll"
 RUNTIME = {
@@ -156,6 +157,7 @@ end""",
 def candidate(legacy, baseline: bytes) -> bytes:
     fragment = (HERE / "SksNativePolicyPatch.lua").read_text(encoding="ascii")
     helper = HERE / "SksNativePolicy.lua"
+    from SksActorChannels import actors_and_channels
     source = native_admission(legacy, baseline.decode("ascii"))
     source = streaming_cleanup(legacy, source)
     face_hold = (HERE / "SksNativeFaceHoldPatch.lua").read_text(encoding="ascii")
@@ -186,7 +188,7 @@ def candidate(legacy, baseline: bytes) -> bytes:
     source = legacy.install_extra(source, retirement, {
         "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
     })
-    code = source.encode("ascii")
+    code = actors_and_channels(legacy, source).encode("ascii")
     legacy.build_sks.check_syntax(code)
     return code
 
@@ -260,7 +262,7 @@ for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
 end
-for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup", "SksSceneLifetime", "SksActorRetirement"}) do
+for _, name in ipairs({"SksNativePolicy", "SksCompanion", "SksView", "SksAnimatedPoseBatch", "SksCleanup", "SksSceneLifetime", "SksActorRetirement", "SksOutfitProfiles"}) do
     local key = "WMPDependencyCompatibility." .. name
     delivered[key] = assert(raw[":WMPSKSCompatibility/" .. key], key)
 end
@@ -268,7 +270,7 @@ for name, bytes in pairs(delivered) do
     print("module", name, (bytes:gsub(".", function(ch) return string.format("%02x", ch:byte()) end)))
 end
 """
-    scenario = {"name": "SKS 1.26 transformed modules", "features": {"native_expression_policy": "matched"}}
+    scenario = {"name": "SKS transformed modules", "features": {"native_expression_policy": "matched"}}
     script = source_replay(code, official_sources(upstream), scenario, tail)
     # The replay loads everything through the actual compatibility preload. Capture
     # the source used by that chunk, since raw also includes failed compile attempts.
@@ -295,6 +297,38 @@ end
     return hashes
 
 
+def check_channels(legacy, code, upstream, results):
+    import tempfile
+
+    sources = official_sources(upstream)
+    after = legacy.decisions(code, sources, "SKS with split expression sources")
+    for name in ("npc_admission", "native_expression_policy", "registered_npc_faces", "face_ownership", "actor_source_controls",
+                 "native_facehold_animated_pose_batch", "primary_binding", "outfit_program_cache", "scene_lifetime"):
+        if after.get(name, {}).get("state") != "matched":
+            raise ValueError(f"missing expression compatibility: {name}")
+    for name in ("raw_positions", "same_scene_actor_retirement"):
+        if after[name]["state"] != "original":
+            raise ValueError(f"unexpected replacement of built-in SKS work: {name}")
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        write_transformed(legacy, code, upstream, root)
+        proofs = {}
+        for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
+                             ("TestActorPolicy", None),
+                             ("TestChannels", "Expression")):
+            label = "1.28.0"
+            if author:
+                label = root / f"{author}.original.lua"
+                label.write_bytes(sources[f"ShapeKeySystem_Core/{author}.lua"])
+            proof = subprocess.run(["lua", "-E", str(HERE / (test + ".lua")), str(root), str(label)],
+                                   capture_output=True)
+            if proof.returncode:
+                raise ValueError(f"{test}: " + proof.stderr.decode("utf-8", errors="replace"))
+            proofs[test] = proof.stdout.decode("utf-8", errors="replace").strip()
+    results["1.28.0"] = {"candidate": after, "candidate_matched": sum(
+        item["state"] == "matched" for item in after.values()), "proofs": proofs}
+
+
 def package(legacy, code, members, results, out, readme):
     # Same native readers as the 1.1.0 companion. Only its authored Lua payload changes.
     dll = legacy.build_sks.build_native(
@@ -309,11 +343,7 @@ def package(legacy, code, members, results, out, readme):
         raise ValueError("compiled companion does not contain the candidate payload")
     members[COMPANION] = dll
     members["modinfo.ini"] = members["modinfo.ini"].replace(b"1.1.0", VERSION.encode("ascii"))
-    if readme:
-        members["README.md"] = readme.read_bytes()
-    else:
-        text = members["README.md"].decode("utf-8")
-        members["README.md"] = text.replace("版本：1.1.0", "版本：" + VERSION, 1).encode("utf-8")
+    members["README.md"] = (readme or HERE / "README.md").read_bytes()
     archive = out / f"WMPSKSCompatibility_v{VERSION}.zip"
     raw = legacy.build_sks.zip_members(members)
     if archive.exists() and archive.read_bytes() != raw:
@@ -336,6 +366,7 @@ def main():
     parser.add_argument("--legacy-project", type=Path, required=True,
                         help="WMPDependencyCompatibility source directory")
     parser.add_argument("--upstream", type=Path, required=True, help="official 1.26.0 ZIP used only for replay")
+    parser.add_argument("--channels", type=Path, help="optional official 1.28.0 ZIP for source-channel replay")
     parser.add_argument("--out", type=Path, help="destination for the compatibility candidate")
     parser.add_argument("--readme", type=Path, help="README for the candidate")
     parser.add_argument("--match", action="store_true", help="replay without compiling or writing output")
@@ -357,6 +388,8 @@ def main():
         raise ValueError("1.1.0 source does not match the sealed companion")
     code = candidate(legacy, baseline)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
+    if args.channels:
+        check_channels(legacy, code, pinned(args.channels, CHANNELS_SHA256), results)
     if args.match:
         report = results
     else:
