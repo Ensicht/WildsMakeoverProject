@@ -4,6 +4,8 @@ local before,after,helper,prior=...
 local seeded,reused,fresh=0,0,0
 local compact,retired,interrupted=0,0,0
 local extra=prior~=nil
+-- The split signal baseline still holds the source until the next capture.
+local untrimmed=select(5,...)=="untrimmed"
 local function source(path)
     local file=assert(io.open(path,"rb"))
     local text=file:read("*a")
@@ -230,7 +232,7 @@ local function exercise(code,case,candidate)
         end
         if n==6 then
             collectgarbage("collect")
-            local ok=(extra or candidate) and not case.other and case.fault~="reject" and case.fault~="later_fail"
+            local ok=((extra and not untrimmed) or candidate) and not case.other and case.fault~="reject" and case.fault~="later_fail"
             assert((not gone[1])==ok and (e.animated_buf==nil)==ok)
             if ok then
                 assert(e.animated==nil and e.__wmp_animated_pose_batch.source.animated)
@@ -309,7 +311,12 @@ for _,count in ipairs({1,3,158})do
                 local a,n,r1,x=exercise(before,p,false)
                 local b,m,r2,y=exercise(after,p,true)
                 if extra and kind=='normal' and not other then
-                    assert(r1==r2 and x==0 and y==0)
+                    if untrimmed then
+                        local groups=target and 2 or 1
+                        assert(r1==3*count*groups and x==groups and r2==0 and y==0)
+                    else
+                        assert(r1==r2 and x==0 and y==0)
+                    end
                     reused=reused+1
                 end
                 assert(n==m and a==b,kind)

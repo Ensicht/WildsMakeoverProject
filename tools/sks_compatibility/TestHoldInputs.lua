@@ -18,7 +18,8 @@ local function files(path)
     return {[api]=read(path.."/"..api..".lua"), [hold]=read(path.."/"..hold..".lua")}
 end
 local baseline, optimized = files(prior), files(current)
-do
+-- The split input shape has its own negative contract tests in the builder.
+if arg[4] ~= "split" then
     local E = assert(loadfile(dep.."/src/SksLuaEdit.lua"))()
     local m = read(dep.."/src/SksMechanisms.lua")
     local patch = read(here.."HoldInputsPatch.lua")
@@ -100,7 +101,8 @@ local function world(src,events)
         w.starts=w.starts+1
         return face.joints
     end,face_layers=function(face) return face.layers end}}
-    local batch={record_pose_reader=nothing,hold=nothing,restore=nothing,reapply=nothing,materialize=nothing}
+    local batch={record_pose_reader=nothing,hold=nothing,restore=nothing,reapply=nothing,materialize=nothing,
+        initial_sample=nothing,near_neutral=nothing,restore_initial=nothing}
     local env=setmetatable({
         sdk={find_type_definition=function() return {get_method=function(_,k) return types[k] end} end},
         Vector3f={new=vector},Quaternion={new=quat},

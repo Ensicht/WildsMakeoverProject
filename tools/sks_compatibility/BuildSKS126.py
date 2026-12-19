@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test48"
+CURRENT_VERSION = "1.1.1-test49"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1365,7 +1365,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results, before_retirement=None):
+def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1408,6 +1408,13 @@ assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t
         assert altered != sources[reads]
         probe = legacy.decisions(code, dict(sources, **{reads: altered}), "altered held pose consumer")
         assert probe["held_signal_rows"]["state"] != "matched"
+        for name in ("retire_pose_snapshot", "first_pose_reference", "compact_neutral_capture"):
+            assert probe[name]["state"] != "matched"
+        if before_motion is not None:
+            for name in ("retire_pose_snapshot", "first_pose_reference", "compact_neutral_capture",
+                         "actor_signature_buffer", "native_facehold_lists", "hold_object_address"):
+                assert after[name]["state"] == "matched", name
+            replay_split_motion(legacy, sources, upstream, code, before_motion, root, proofs)
         assert probe["expired_source_joints"]["state"] == "matched"
         signals = f"""
 assert(load({lit((HERE/'TestNativeFaceHold.lua').read_bytes())}, "=held-signals", "t"))({{
@@ -1476,6 +1483,82 @@ def split_signals(legacy, source, here):
     return source
 
 
+def adjust_motion(legacy, text):
+    # Match both forms emitted by SKS and the compatibility roster patch.
+    block_start = text.index('    local function hold_inputs(get, plan)')
+    start = text.index('        local protected = find(a, [=[', block_start)
+    end = text.index('        assert(not a.occurrences.__wmp_inputs', start)
+    text = text[:start] + """        local guards = [=[
+pcall(function()
+    if @cfg.enabled and @cfg.hold_face_bones then @holder.prepare(%s) else @holder.release() end
+end)
+]=]
+        local args = "@ctx.frame, @ctx.rigs"
+        local protected = find(a, guards:format(args), u, prepare, true)
+        if not protected then
+            args = ""
+            protected = find(a, guards:format(args), u, prepare)
+        end
+""" + text[end:]
+    text = legacy.once(text, """local function __wmp_prepare_motion()
+    if @cfg.enabled and @cfg.hold_face_bones then @holder.prepare(@ctx.frame, @ctx.rigs) else @holder.release() end
+end
+]=], u)""", """local function __wmp_prepare_motion()
+    if @cfg.enabled and @cfg.hold_face_bones then @holder.prepare(%s) else @holder.release() end
+end
+]=]):format(args), u)""")
+    text = legacy.once(text, 'add(plan, names.api, a, "before", prepare.header, [=[', 'add(plan, names.api, a, "before", prepare.header, ([=[')
+    # Producer is matched by the required three-channel scalar dispatch in the mechanism itself.
+    return legacy.once(text, 'requires={"deferred_watched_pose","expired_source_joints"}', 'requires={"native_facehold_animated_pose_batch","expired_source_joints"}')
+
+
+def actorproof(legacy,sources,before,root,here):
+    key="ShapeKeySystem_Core.ActorInstances.lua"
+    original=(before/key).read_text("utf-8")
+    candidate=(root/key).read_text("utf-8")
+    start=candidate.index("local __wmp_actor_signature")
+    end=candidate.index("\nend",candidate.index("__wmp_actor_signature = current_signature"))+4
+    check=candidate[:start]+candidate[end:].replace("__wmp_actor_signature(","U.signature(")
+    if original.split()!=check.split():
+        raise ValueError("unrelated actor code changed")
+    author=sources["ShapeKeySystem_Core/Util.lua"].decode("utf-8-sig").encode()
+    lit=legacy.build_sks.lua
+    blob=f"""assert(load({lit((here/'ReplayActorSignature.lua').read_bytes())},'=signature','t'))(
+        {lit(author)}, {lit(candidate[start:end].encode())})"""
+    replay=subprocess.run(["lua","-E","-"],input=blob.encode("ascii"),capture_output=True)
+    if replay.returncode or replay.stdout.split()!=[b"9216"]:
+        raise ValueError((replay.stdout,replay.stderr))
+    return 9216
+
+
+
+def replay_split_motion(legacy, sources, upstream, code, control, root, proofs):
+    """Re-run the actor, transient list, capture, resume and rollback proofs for split readers."""
+    old = root / "prior_motion"
+    old.mkdir()
+    write_channel_sources(legacy, control, upstream, old)
+    proofs["SplitActorSignatures"] = actorproof(legacy, sources, old, root, HERE)
+    hold = "ShapeKeySystem_Core.FaceHold.lua"
+    batch = "WMPDependencyCompatibility.SksAnimatedPoseBatch.lua"
+    for script, args in [
+            ("TestHoldInputs", [old, root, HERE, "split"]),
+            ("ReplayCompactReader", [old/hold, root/hold, root/batch, old/batch, "untrimmed"])]:
+        trial = subprocess.run(["lua", "-E", HERE/(script+".lua"), *args], capture_output=True)
+        if trial.returncode:
+            raise ValueError(script+": "+(trial.stdout+trial.stderr).decode("utf8", "replace"))
+        proofs["Split"+script] = trial.stdout.decode("utf8", "replace").strip()
+
+    # An unfamiliar argument list may retain the input. Leave this pair of edits out.
+    name = "ShapeKeySystem_Core/API.lua"
+    changed = sources[name].replace(b"FaceHold.prepare()", b"FaceHold.prepare(some_inputs)", 1)
+    assert changed != sources[name]
+    changed = legacy.decisions(code, dict(sources, **{name: changed}), "custom prepare arguments")
+    for feature in ("native_facehold_lists", "hold_object_address"):
+        assert changed[feature]["state"] != "matched"
+    for feature in ("expired_source_joints", "held_signal_rows"):
+        assert changed[feature]["state"] == "matched"
+
+
 def merge_channels(legacy, code, upstream, channels, results, required):
     """Fold source controls into the common payload, keeping author-owned operations native."""
     from SksActorChannels import actors_and_channels
@@ -1500,6 +1583,8 @@ def merge_channels(legacy, code, upstream, channels, results, required):
                          '''        local expiry=d:func("local function __wmp_expired(")
         consumers[#consumers+1]=find(d,"@entry.resume=nil",{},expiry)''')
     source = split_signals(legacy, source, HERE)
+    before_motion = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
+    source = adjust_motion(legacy, source)
     combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]
@@ -1508,7 +1593,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
         if missing:
             raise ValueError(f"channel merge lost {missing} on {label}")
         results[label].update(summary)
-    check_channels(legacy, combined, channels, results, before_retirement)
+    check_channels(legacy, combined, channels, results, before_retirement, before_motion)
     return combined
 
 
