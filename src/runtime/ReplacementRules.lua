@@ -546,19 +546,28 @@ function Rules.remove(value, removals)
 end
 
 -- 基础规则沿用高级规则的指定和排除记录。
-function Rules.set_personal_outfit(value, kind, raw_id, choice)
+function Rules.set_personal_outfit(value, kind, raw_id, choice, alias)
     local id = Rules.target_id(kind,raw_id)
     if not id then return nil, "invalid_rule_target" end
-    local assign = Rules.key(rule("assign",kind,id,{}))
-    local skip = Rules.key(rule("exclude",kind,id))
-    local partial = Rules.key(rule("exclude",kind,id,{}))
-    if choice == "default" then return Rules.remove(value,{[assign]=true,[skip]=true,[partial]=true}) end
     if choice == "skip" then return Rules.edit(value,"exclude",kind,"one",{id},"all") end
-    local choices = outfits(type(choice) == "table" and choice or {choice})
-    if not choices or #choices == 0 then return nil, "invalid_outfit_id" end
-    -- 个人指定可覆盖全局排除。只解除会挡住所选候选的个人排除。
-    local updated, reason = Rules.remove(value,{[skip]=true,[partial]=set(choices)})
-    if not updated then return nil, reason end
+    local clear = choice == "default"
+    local choices
+    if not clear then
+        choices = outfits(type(choice) == "table" and choice or {choice})
+        if not choices or #choices == 0 then return nil, "invalid_outfit_id" end
+    end
+    -- 同一猎人的短 ID 和原生 ID 都可能已有规则，撤销或改选时一起处理。
+    local removals, subset = {}, clear or set(choices)
+    local function reconcile(key)
+        if clear or key ~= id then removals[Rules.key(rule("assign",kind,key,{}))] = true end
+        removals[Rules.key(rule("exclude",kind,key))] = true
+        removals[Rules.key(rule("exclude",kind,key,{}))] = subset
+    end
+    reconcile(id)
+    local other = kind == "hunter" and Rules.target_id(kind,alias)
+    if other and other ~= id then reconcile(other) end
+    local updated, reason = Rules.remove(value,removals)
+    if clear or not updated then return updated, reason end
     return Rules.edit(updated,"assign",kind,"one",{id},"list",choices)
 end
 

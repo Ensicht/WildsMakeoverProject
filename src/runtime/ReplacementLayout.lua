@@ -490,6 +490,7 @@ function Layout.draw(imgui, p, main, language, t, Table, Rules, limits, result, 
         editor = select_editor(imgui,main,labels,t,left,heading_width,result)
         imgui.set_cursor_pos(Vector2f.new(body_x,imgui.get_cursor_pos().y))
     end
+    if not face and p.basic and (not opened or editor ~= "basic") then p.basic.refresh = true end
     if not opened then return false end
     local align_face = face and imgui.indent and imgui.unindent
     if align_face then imgui.unindent(0) end

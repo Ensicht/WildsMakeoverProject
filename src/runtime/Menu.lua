@@ -1107,6 +1107,7 @@ function Menu:draw(imgui, main)
     local language = settings and settings.general.language or self.uninstall_language or default_language
     local t = labels[language] or labels[default_language]
     if not imgui.tree_node(t.title .. "##WildsMakeoverProject") then
+        if self.replacement and self.replacement.basic then self.replacement.basic.refresh = true end
         self.compatibility_open, self.diagnostics_open = {}, false
         cancel_uninstall(self)
         if self.face_panel then self.face_panel:close() end
