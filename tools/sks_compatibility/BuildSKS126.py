@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test50"
+CURRENT_VERSION = "1.1.1-test51"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1416,7 +1416,8 @@ assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t
                 assert after[name]["state"] == "matched", name
             replay_split_motion(legacy, sources, upstream, code, before_motion, root, proofs)
         assert probe["expired_source_joints"]["state"] == "matched"
-        assert b"__wmp_pose_at" in (root/"ShapeKeySystem_Core.BoneReads.lua").read_bytes()
+        output = (root / "ShapeKeySystem_Core.BoneReads.lua").read_bytes()
+        assert b"__wmp_pose_at" in output and b"__wmp_local_channel = require(" in output
         custom = sources[reads].replace(b"b.rest = compose(b.chain, function(n)", b"b.rest = compose(b.chain, function(n,...)", 1)
         assert custom != sources[reads]
         keep = legacy.decisions(code, dict(sources, **{reads: custom}), "alternate bind callback")
@@ -1546,6 +1547,7 @@ def replay_split_motion(legacy, sources, upstream, code, control, root, proofs):
     hold = "ShapeKeySystem_Core.FaceHold.lua"
     batch = "WMPDependencyCompatibility.SksAnimatedPoseBatch.lua"
     for script, args in [
+            ("TestSignalLocal", [root/batch]),
             ("TestSignalMath", [old/"ShapeKeySystem_Core.BoneReads.lua", root/"ShapeKeySystem_Core.BoneReads.lua"]),
             ("TestHoldInputs", [old, root, HERE, "split"]),
             ("ReplayCompactReader", [old/hold, root/hold, root/batch, old/batch, "untrimmed"])]:

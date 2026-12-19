@@ -13,3 +13,54 @@ function M.signal_pose(holder, addr, name)
     end
     return holder.pose(addr, name)
 end
+
+-- Bind only the fallback nodes that have no animated entry in FaceHold.
+-- The SDK still reads each channel for each use. Never retain an actor,
+-- a pose, or a joint through a key that outlives its chain.
+local local_inputs = setmetatable({}, {__mode="k"})
+local function same(a,b) return a == b and (a ~= 0 or 1/a == 1/b) end
+local function copy_local(row)
+    local current = native.capture(row.pointers, row.buffer)
+    if not current then return end
+    row.buffer = current
+    local x,y,z, i,j,k,w, sx,sy,sz = native.at(current,1)
+    if not sz then return end
+    local p,q,s = row.p,row.q,row.s
+    p.x,p.y,p.z = x,y,z
+    q.x,q.y,q.z,q.w = i,j,k,w
+    s.x,s.y,s.z = sx,sy,sz
+    return p,q,s
+end
+local function check_node(node, methods, pos, rot, scale)
+    local joint = node.joint
+    if not (native and native.pack_joints and numeric_reader() and joint
+        and pos and rot and scale and methods.lscl and sdk.to_ptr == pointer) then return end
+    local keys = native.pack_joints({pointer(joint:get_address())},{joint})
+    if not keys then return end
+    local value = {joint=joint, pointers=keys, p={}, q={}, s={},
+        a=methods.lpos, b=methods.lrot, c=methods.lscl}
+    local p,q,s = copy_local(value)
+    if p and same(p.x,pos.x) and same(p.y,pos.y) and same(p.z,pos.z)
+        and same(q.x,rot.x) and same(q.y,rot.y) and same(q.z,rot.z) and same(q.w,rot.w)
+        and same(s.x,scale.x) and same(s.y,scale.y) and same(s.z,scale.z) then return value end
+end
+function M.signal_local(node,methods)
+    local value = local_inputs[node]
+    if value then
+        if rawequal(node.joint,value.joint) and methods.lpos==value.a and methods.lrot==value.b
+            and methods.lscl==value.c and sdk.to_ptr==pointer then
+            local p,q,s = copy_local(value)
+            if p then return p,q,s end
+            local_inputs[node]=false
+        else
+            local_inputs[node],value=nil,nil
+        end
+    end
+    local p,q = methods.lpos:call(node.joint), methods.lrot:call(node.joint)
+    local s = methods.lscl and methods.lscl:call(node.joint)
+    if value==nil and native and type(node.joint)=="userdata" then
+        local ok, matched = pcall(check_node,node,methods,p,q,s)
+        local_inputs[node]=ok and matched or false
+    end
+    return p,q,s
+end

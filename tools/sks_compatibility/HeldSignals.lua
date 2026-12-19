@@ -4,7 +4,7 @@ do
     local function scalar_channels(d, key, v, read, plan)
         -- check_signal_math has checked both callers and the complete private math.
         -- Keep bind-time references as tables and return numbers to the live reader.
-        for _, id in ipairs({"__wmp_pose_at", "__wmp_methods", "__wmp_live", "__wmp_x", "__wmp_y", "__wmp_z"}) do
+        for _, id in ipairs({"__wmp_pose_at", "__wmp_methods", "__wmp_local_channel", "__wmp_live", "__wmp_x", "__wmp_y", "__wmp_z"}) do
             if d.occurrences[id] then return false end
         end
         -- At binding the private callback ignores all but the joint. A different
@@ -50,9 +50,26 @@ local function @local_pose(@node)
 end
 ]=], v, read)
         add(plan, key, d, "replace", getter_clause, "", v)
-        add(plan, key, d, "before", read.header, [=[
+        local raw = d:func("local function "..v.methods.."(")
+        local contract = raw and find(d, [=[
+local function @methods()
+    if @meta then return @meta end
+    local @kind = sdk.find_type_definition("via.Joint")
+    @meta = {}
+    for @field, @name in pairs({ pos="get_Position", rot="get_Rotation", lpos="get_LocalPosition",
+        lrot="get_LocalRotation", lscl="get_LocalScale", name="get_Name", parent="get_Parent",
+        bpos="get_BaseLocalPosition", brot="get_BaseLocalRotation", bscl="get_BaseLocalScale" }) do
+        @meta[@field] = @kind:get_method(@name)
+    end
+    return @meta
+end
+]=], {methods=v.methods}, {first=raw.header.first,last=raw.finish}, true)
+        local extra = contract and 'require("WMPDependencyCompatibility.SksAnimatedPoseBatch").signal_local' or "nil"
+        add(plan, key, d, "before", read.header, "local __wmp_local_channel = "..extra..[=[
+
 local function __wmp_pose_at(@node, @handle, @m)
     local @p, @q, @scale = __wmp_signal_pose(@holder, @handle.addr, @node.name)
+    if not @p and not @scale and __wmp_local_channel then return __wmp_local_channel(@node, @m) end
     if not @p then @p, @q = @m.lpos:call(@node.joint), @m.lrot:call(@node.joint) end
     return @p, @q, @scale or (@m.lscl and @m.lscl:call(@node.joint))
 end
