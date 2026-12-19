@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test49"
+CURRENT_VERSION = "1.1.1-test50"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1416,6 +1416,11 @@ assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t
                 assert after[name]["state"] == "matched", name
             replay_split_motion(legacy, sources, upstream, code, before_motion, root, proofs)
         assert probe["expired_source_joints"]["state"] == "matched"
+        assert b"__wmp_pose_at" in (root/"ShapeKeySystem_Core.BoneReads.lua").read_bytes()
+        custom = sources[reads].replace(b"b.rest = compose(b.chain, function(n)", b"b.rest = compose(b.chain, function(n,...)", 1)
+        assert custom != sources[reads]
+        keep = legacy.decisions(code, dict(sources, **{reads: custom}), "alternate bind callback")
+        assert keep["held_signal_rows"]["state"] == "matched"
         signals = f"""
 assert(load({lit((HERE/'TestNativeFaceHold.lua').read_bytes())}, "=held-signals", "t"))({{
     original={lit(sources['ShapeKeySystem_Core/FaceHold.lua'])},
@@ -1541,6 +1546,7 @@ def replay_split_motion(legacy, sources, upstream, code, control, root, proofs):
     hold = "ShapeKeySystem_Core.FaceHold.lua"
     batch = "WMPDependencyCompatibility.SksAnimatedPoseBatch.lua"
     for script, args in [
+            ("TestSignalMath", [old/"ShapeKeySystem_Core.BoneReads.lua", root/"ShapeKeySystem_Core.BoneReads.lua"]),
             ("TestHoldInputs", [old, root, HERE, "split"]),
             ("ReplayCompactReader", [old/hold, root/hold, root/batch, old/batch, "untrimmed"])]:
         trial = subprocess.run(["lua", "-E", HERE/(script+".lua"), *args], capture_output=True)
@@ -1583,7 +1589,9 @@ def merge_channels(legacy, code, upstream, channels, results, required):
                          '''        local expiry=d:func("local function __wmp_expired(")
         consumers[#consumers+1]=find(d,"@entry.resume=nil",{},expiry)''')
     source = split_signals(legacy, source, HERE)
-    before_motion = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
+    before_channels = legacy.once(source, (HERE/"HeldSignals.lua").read_text("ascii").rstrip(),
+                                  (HERE/"BaseHeldSignals.lua").read_text("ascii").rstrip())
+    before_motion = add_feature(legacy, before_channels.encode("ascii"), "LiveNativeKeys.lua")
     source = adjust_motion(legacy, source)
     combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():

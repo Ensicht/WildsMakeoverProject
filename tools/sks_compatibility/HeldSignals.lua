@@ -1,6 +1,83 @@
 -- Use the shared three-channel producer with the split BoneReads consumer.
 -- A full match is required since local_pose may otherwise expose scratch data.
 do
+    local function scalar_channels(d, key, v, read, plan)
+        -- check_signal_math has checked both callers and the complete private math.
+        -- Keep bind-time references as tables and return numbers to the live reader.
+        for _, id in ipairs({"__wmp_pose_at", "__wmp_methods", "__wmp_live", "__wmp_x", "__wmp_y", "__wmp_z"}) do
+            if d.occurrences[id] then return false end
+        end
+        -- At binding the private callback ignores all but the joint. A different
+        -- signature could give the added live arguments a different meaning.
+        local bind = member(d, "bind", {}, true)
+        if not bind or not find(d, [=[
+@binding.rest = @compose(@binding.chain, function(@child)
+    return @method.bpos:call(@child.joint), @method.brot:call(@child.joint), @method.bscl and @method.bscl:call(@child.joint)
+end)
+]=], {compose=v.compose}, bind, true) then return false end
+        local compose = assert(d:func("local function " .. v.compose .. "("))
+        local c = {}
+        params(d, compose, c, "chain", "sample")
+        local index = find(d, "@sample(@part)", c, compose)
+        local finish = find(d, "return { @x, @y, @z }", c, compose)
+        add(plan, key, d, "before", at(compose.args_end), ", __wmp_live, __wmp_methods", c)
+        add(plan, key, d, "replace", index, "@sample(@part, __wmp_live, __wmp_methods)", c)
+        add(plan, key, d, "before", finish, "if __wmp_live then return @x, @y, @z end", c)
+
+        local twist = assert(d:func("local function " .. v.twist .. "("))
+        local t = {}
+        params(d, twist, t, "q", "rest", "axis")
+        local rotation = find(d, [=[
+local @d = { @rw * @q.x + @rx * @q.w + @ry * @q.z - @rz * @q.y,
+             @rw * @q.y - @rx * @q.z + @ry * @q.w + @rz * @q.x,
+             @rw * @q.z + @rx * @q.y - @ry * @q.x + @rz * @q.w }
+if @dw < 0 then @dw = -@dw; @d[@axis] = -@d[@axis] end
+return @deg(2 * @atan2(@d[@axis], @dw))
+]=], t, twist)
+        add(plan, key, d, "replace", rotation, [=[
+local __wmp_x = @rw * @q.x + @rx * @q.w + @ry * @q.z - @rz * @q.y
+local __wmp_y = @rw * @q.y - @rx * @q.z + @ry * @q.w + @rz * @q.x
+local __wmp_z = @rw * @q.z + @rx * @q.y - @ry * @q.x + @rz * @q.w
+local @d = @axis == 1 and __wmp_x or @axis == 2 and __wmp_y or @axis == 3 and __wmp_z or nil
+if @dw < 0 then @dw = -@dw; @d = -@d end
+return @deg(2 * @atan2(@d, @dw))
+]=], t)
+        local getter_clause = find(d, [=[
+local function @local_pose(@node)
+    local @p, @q, @scale = @holder.pose(@handle.addr, @node.name)
+    if not @p then @p, @q = @m.lpos:call(@node.joint), @m.lrot:call(@node.joint) end
+    return @p, @q, @scale or (@m.lscl and @m.lscl:call(@node.joint))
+end
+]=], v, read)
+        add(plan, key, d, "replace", getter_clause, "", v)
+        add(plan, key, d, "before", read.header, [=[
+local function __wmp_pose_at(@node, @handle, @m)
+    local @p, @q, @scale = __wmp_signal_pose(@holder, @handle.addr, @node.name)
+    if not @p then @p, @q = @m.lpos:call(@node.joint), @m.lrot:call(@node.joint) end
+    return @p, @q, @scale or (@m.lscl and @m.lscl:call(@node.joint))
+end
+]=], v)
+        local old = find(d, "local @at if @held then", v, read)
+        local edge = find(d, "@off) / @s.full", v, read)
+        add(plan, key, d, "replace", {first=old.first, last=edge.last}, [=[
+local __wmp_x, __wmp_y, __wmp_z
+if @held then
+    if @b.chain then
+        __wmp_x, __wmp_y, __wmp_z = @compose(@b.chain, __wmp_pose_at, @handle, @m)
+    end
+elseif @hp and @hq then
+    local @p = @m.pos:call(@b.j)
+    if @p then __wmp_x, __wmp_y, __wmp_z = @qrot(@hq, @p.x - @hp.x, @p.y - @hp.y, @p.z - @hp.z, true) end
+end
+if __wmp_x then
+    if not @b.rest then @b.rest, @b.off = {__wmp_x, __wmp_y, __wmp_z}, 0 end
+    local @off = @b.off or @s.rest
+    local @at = @s.axis == 1 and __wmp_x or @s.axis == 2 and __wmp_y or @s.axis == 3 and __wmp_z or nil
+    @v = @s.sign * (@at - @b.rest[@s.axis] - @off) / @s.full
+]=], v)
+        return true
+    end
+
     local function held_signals(get, plan)
         local key, v = names.bone_reads, {}
         local d = get(key)
@@ -64,7 +141,9 @@ end
         local rot = find(d, "@holder.pose(@handle.addr, @s.bone)", v, read)
         add(plan, key, d, "before", at(1),
             'local __wmp_signal_pose = require("WMPDependencyCompatibility.SksAnimatedPoseBatch").signal_pose', v)
-        add(plan, key, d, "replace", pos, "__wmp_signal_pose(@holder, @handle.addr, @node.name)", v)
+        if not scalar_channels(d, key, v, read, plan) then
+            add(plan, key, d, "replace", pos, "__wmp_signal_pose(@holder, @handle.addr, @node.name)", v)
+        end
         add(plan, key, d, "replace", rot, "__wmp_signal_pose(@holder, @handle.addr, @s.bone)", v)
         defer_three_channels(get, plan)
     end
