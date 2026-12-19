@@ -168,7 +168,7 @@ do
     env.time = 2
     reload:configure({faces={[nata]=true}})
     assert(reload.jobs[nata] ~= first and reload.jobs[nata].revision == 2)
-    assert(reload.jobs[nata].deadline == 17 and reload.jobs[early].revision == 2)
+    assert(reload.jobs[nata].deadline == nil and reload.jobs[early].revision == 2)
     assert(reload.overrides[nata].outfit and reload.overrides[nata].face)
     assert(#env.invalidations == 1,"face-only save invalidated outfit choices")
     reload:configure({faces={[alma]=true}})
@@ -186,7 +186,94 @@ do
     assert(reload:work() and reload.rows[alma].status == "accepted")
 end
 
--- Busy/loading retries have a due time and a deadline; they do not spin forever.
+-- The leg controller belongs to the normal actor lifetime. Once the backend
+-- hands it back, neither a second equipment change nor a cancellation is due.
+do
+    local e,r=fixture({alma})
+    local cancelled=0
+    r.cancel=function() cancelled=cancelled+1 end
+    e.complete=function(_,_,_,started)
+        if not started then return "pending","waiting_for_bone_stage" end
+        return "deferred","native_motion_root_only"
+    end
+    r:configure({outfits=true})
+    r:work(); e.time=0.1; assert(r:work())
+    e.time=0.25; assert(not r:work())
+    assert(r.rows[alma].status=="deferred" and r.rows[alma].model_ready)
+    assert(r.rows[alma].reason=="native_motion_root_only" and cancelled==0)
+    e.time=17; assert(not r:work() and e.completions==2 and #e.requests==1)
+end
+
+-- A cold login can wait for the catalogue, a fade, and another actor in sequence.
+-- Time spent waiting for the first usable query does not count as a busy backend.
+for _, kind in ipairs({"source", "published", "prepared", "observed", "variant"}) do
+    local env, reload = fixture({alma})
+    local info = {npc_id=alma, context=true, input_event=true, accept_field="_VisualSetting",
+        key="owner", actor_key="actor", generation=7}
+    local body = "ch03_007_0002"
+    env.available = false
+    if kind == "source" then reload:configure({outfits=true})
+    elseif kind == "published" then reload:queue_publication({[alma]=true})
+    elseif kind == "prepared" then reload:queue_prepared(info, "input", false, "baseline_pending")
+    elseif kind == "observed" then
+        reload.driver.generation=7
+        assert(reload:observe({info=info,root_key="input",outfit=body}))
+    else
+        reload:queue_variant(alma,{[body]=true})
+        function reload.driver.native:variant_target(id, bodies)
+            assert(id == alma and bodies[body])
+            return true, {variant_only=true, outfit=body, input="input"}
+        end
+    end
+    local job = assert(reload.jobs[alma] or reload.variant_jobs[alma])
+    for _, seconds in ipairs({0, 1, 15, 19}) do
+        env.time = seconds
+        assert(reload:work() and not job.deadline and #env.checks == 0 and #env.requests == 0, kind)
+    end
+    env.time, env.available = 20, true
+    reload:work()
+    assert(job.deadline == 35)
+    env.time = 20.2
+    assert(not reload:work())
+    assert((reload.rows[alma] or reload.variant_rows[alma]).status == "applied", kind)
+    assert(#env.requests == ((kind == "observed" or kind == "variant") and 0 or 1))
+    assert(env.completions == 1 and #env.checks == 1)
+end
+
+do
+    local env, reload = fixture({alma})
+    env.ready = function() return false, "driver_faulted" end
+    reload:configure({outfits=true, variants={[alma]={ch03_007_0002=true}}})
+    assert(not reload:work() and #env.requests == 0)
+    assert(reload.rows[alma].reason == "driver_faulted" and reload.variant_rows[alma].reason == "driver_faulted")
+end
+
+do
+    local env, reload = fixture({alma})
+    env.available = false
+    reload:configure({outfits=true, variants={[alma]={ch03_007_0002=true}}})
+    assert(reload:work())
+    env.time = 20
+    reload:scene()
+    env.available = true
+    assert(not reload:work() and #env.requests == 0)
+    assert(reload.rows[alma].status == "scene_changed" and reload.variant_rows[alma].status == "scene_changed")
+end
+
+do
+    local env, reload = fixture({alma})
+    env.available = false
+    reload:configure({outfits=true})
+    reload:work()
+    env.time = 24
+    reload:configure({faces=true})
+    env.available = true
+    assert(reload:work() and #env.requests == 1 and reload.jobs[alma].deadline == 39)
+    env.time = 24.2
+    assert(not reload:work() and reload.rows[alma].revision == 2 and env.completions == 1)
+end
+
+-- Start the budget on the first busy response. Later retries never renew it.
 do
     local env, reload = fixture({nata})
     env.available = false
@@ -200,6 +287,8 @@ do
     reload:work()
     assert(#env.requests == 1,"busy target retried before its due time")
     env.time = 15
+    assert(reload:work() and #env.requests == 2)
+    env.time = 15.1
     assert(not reload:work() and reload.rows[nata].status == "deferred")
     assert(reload.rows[nata].reason == "npc_busy")
 end
@@ -381,7 +470,7 @@ do
     local visible,detail,visibility_calls=false,"visibility_pending",0
     local backend_ready=false
     app.visibility={backend_ready=function(_,current)
-        assert(current==token and reply.npc_reload.status=="ready")
+        assert(current==token and (reply.npc_reload.status=="ready" or reply.npc_reload.status=="motion_deferred"))
         backend_ready=true
         return true
     end, reload_status=function(_,current)
@@ -394,12 +483,19 @@ do
     assert(phase=="pending" and why=="visibility_pending","bone-ready NPC was completed before visibility drained")
     visible=true
     assert(complete(true)=="ready")
+    reply.npc_reload={status="motion_deferred",reason="native_motion_root_only"}
+    visible=false
+    assert(complete(true)=="pending","root-only motion skipped appearance verification")
+    visible=true
+    phase,why=complete(true)
+    assert(phase=="deferred" and why=="native_motion_root_only" and visibility_calls==4)
+    reply.npc_reload={status="ready"}
     visible,detail=nil,"visibility_input_changed"
     phase,why=complete(true)
     assert(phase=="failed" and why==detail)
     local outfit=token.outfit
     token.outfit=nil
-    assert(complete(true)=="ready" and visibility_calls==3,"native restore waited for a retired visibility owner")
+    assert(complete(true)=="ready" and visibility_calls==5,"native restore waited for a retired visibility owner")
     token.outfit,app.visibility=outfit,nil
     reply.npc_reload={status="failed",reason="restore_baseline_unavailable"}
     local status,reason=complete(true)

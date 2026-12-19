@@ -42,9 +42,9 @@ function Module.new(env)
     end
 
     local function holder_resource(holder)
-        local type_definition = holder and holder:get_type_definition()
-        if not type_definition or type_definition:get_full_name() ~= holder_type:get_full_name()
-            or type_definition:get_size() ~= resource_cell + 8 then return nil end
+        -- REF 按类型定义的身份比较。布局已在首次解析时核对，新建持有器时
+        -- 反查完整类名可能抛错，且相同名称无法证明是同一个类型。
+        if not holder or not holder_type or holder:get_type_definition() ~= holder_type then return nil end
         local address = holder:read_qword(resource_cell)
         return math.type(address) == "integer" and address > 0 and address or nil
     end
@@ -66,7 +66,7 @@ function Module.new(env)
         return entry
     end
     local stats = { observed = 0, pending = 0, repaired = 0, retained = 0, failed = 0,
-        private_preserved = 0, foot_ik_yielded = 0 }
+        private_preserved = 0, foot_ik_yielded = 0, foot_ik_refreshed = 0 }
     local result = {
         name = "ubs",
         new_variant_pass = VariantPass.new,
@@ -110,6 +110,7 @@ function Module.new(env)
     local selected = SelectedOutfit.new(env, function(...)
         if result.outfit_profile_changed then result.outfit_profile_changed(...) end
     end, keep_stock_skeleton)
+    result.npc_bones_enabled = selected.npc_bones_enabled
     result.outfit_profile = selected.get
     result.outfit_profile_observed = selected.available
     result.refresh_outfit = selected.refresh
@@ -129,7 +130,28 @@ function Module.new(env)
     local make_before, make_wrapper, templates_before, templates_wrapper
     local feet_before, feet_wrapper
 
+    -- applyCustomJoint 的当帧仍使用旧关节。等下次动作更新时让 UBS 自行取得
+    -- 新重心和足关节，保留服装偏移及上一帧解算结果。只处理实际换骨的角色。
+    local pending_feet
+    local function mark_feet(root, skeleton)
+        local actor = selected.original(root)
+        if not actor or not actor.cs or type(actor.feet) ~= "table"
+            or actor.cs:get_address() ~= skeleton:get_address() then return end
+        pending_feet = pending_feet or {}
+        pending_feet[actor] = {cs=actor.cs, offsets=actor.feet, joints=actor.feet_j, generation=actor.ngen}
+    end
+
     local function restore_actor_rigs()
+        if pending_feet then
+            for actor, old in pairs(pending_feet) do
+                if actor.cs == old.cs and actor.ngen == old.generation and actor.feet == old.offsets
+                    and (not old.joints or actor.feet_j == old.joints) and type(actor.feet_j) == "table" then
+                    actor.feet_j = nil
+                    stats.foot_ik_refreshed = stats.foot_ik_refreshed + 1
+                end
+            end
+            pending_feet = nil
+        end
         for actor, rig in pairs(paused_rigs) do
             if rawget(actor, "rr") == nil then actor.rr = rig end
             paused_rigs[actor] = nil
@@ -211,6 +233,7 @@ function Module.new(env)
     end
 
     local function restore_observer()
+        pending_feet = nil
         restore_actor_rigs()
         selected.close()
         if checked then
@@ -340,6 +363,7 @@ function Module.new(env)
     function result.snapshot()
         local native, reason = provider()
         local view = { provider = "ubs", available = native ~= nil, reason = reason, expressions = expressions.snapshot() }
+        if result.npc_bones_enabled then view.npc_bones_enabled = result.npc_bones_enabled() end
         for key, value in pairs(stats) do view[key] = value end
         return view
     end
@@ -572,9 +596,13 @@ function Module.new(env)
             return "ready", "native_restored", source.path
         end
 
-        function result.apply_skeleton(_, _, skeleton, target, data, original, _, operation)
+        function result.apply_skeleton(candidate, _, skeleton, target, data, original, _, operation)
             local called, accepted, reason = services.measure_root(operation, result.apply_outfit,
                 skeleton, data, original, target.wyverian_fallback ~= nil or target.stock_fallback ~= nil)
+            if called and accepted and reason == "wmp_special_skeleton_applied"
+                and candidate and candidate.obj and env.re.on_application_entry then
+                pcall(mark_feet, candidate.obj, skeleton)
+            end
             return called and accepted == true, tostring(called and reason or accepted)
         end
     end

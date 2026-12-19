@@ -50,9 +50,9 @@ function Module.new(env, provider, on_scan)
     local native = Native.new(env.sdk, config, Receiver, function() return Reader.origin(reader) end, true)
     local hunter = HunterGate.new(env, on_scan)
     local records, copies, retiring = {}, {}, {}
-    local load = env.package.loadlib
-    local verify = load("reframework/plugins/WMPNpcFace.dll", "wmp_npc_face_validate")
-    local copy = load("reframework/plugins/WMPNpcFace.dll", "wmp_npc_face_copy")
+    local bindings = env.WMPStaticSession and env.WMPStaticSession.bindings
+    local verify = bindings and bindings.wmp_npc_face_validate
+    local copy = bindings and bindings.wmp_npc_face_copy
     local query = hunter.query
     local clock = env.os and env.os.clock or os.clock
     local stats = { npc_registered = 0, npc_bound = 0, npc_copies = 0, denied = 0, faults = 0,

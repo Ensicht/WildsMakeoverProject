@@ -92,10 +92,10 @@ function Controller:remove(removals)
     return self:save_rules(value)
 end
 
-function Controller:set_personal_outfit(kind, id, choice)
-    local value, reason = Rules.set_personal_outfit(self.store.value.replacement,kind,id,choice)
+function Controller:set_personal_outfit(kind, id, choice, name, alias)
+    local value, reason = Rules.set_personal_outfit(self.store.value.replacement,kind,id,choice,alias)
     if not value then return false, reason end
-    return self:save_rules(value,kind,{id})
+    return self:save_rules(value,kind,{id},name and {[id]=name})
 end
 
 function Controller:set_avm_preset(id, body, group, preset)
@@ -128,13 +128,15 @@ function Controller:set_avm_preset(id, body, group, preset)
 end
 
 -- 合并按钮只做一次配置提交。禁用角色后外观和脸都不装配，原个人捏脸可供以后恢复。
-function Controller:follow_npc_global(id)
-    local current=self.store.value
-    local replacement,reason=Rules.set_personal_outfit(current.replacement,"npc",id,"default")
-    if not replacement then return false,reason end
-    local faces,why=FaceRules.remove(current.face_matching,{[FaceRules.actor("npc",id)]=true})
-    if not faces then return false,why end
-    return self:save_rules(replacement,"npc",{id},nil,faces)
+function Controller:follow_global(kind, id, alias)
+    local current = self.store.value
+    local replacement, reason = Rules.set_personal_outfit(current.replacement,kind,id,"default",alias)
+    if not replacement then return false, reason end
+    local keys = {[FaceRules.actor(kind,id)] = true}
+    if alias then keys[FaceRules.actor(kind,alias)] = true end
+    local faces, why = FaceRules.remove(current.face_matching,keys)
+    if not faces then return false, why end
+    return self:save_rules(replacement,kind,{id},nil,faces)
 end
 
 function Controller:set_pool_members(changes)

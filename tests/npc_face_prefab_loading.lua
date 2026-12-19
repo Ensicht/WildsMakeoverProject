@@ -135,12 +135,18 @@ for _,detail in ipairs({"hunter_face_prefab_pending","hunter_face_prefab_mismatc
             return object(),{face_template_error="female_face_prefab_unavailable",face_template_detail=detail,
                 release=function() released=true;return true end}
         end}})
+    local queued
     driver.live_reload={overrides={["NPC102_00_001"]={}},owns=function() return true end,
+        queue_prepared=function(_,info,input,live,why)
+            assert(info.source==source and input==source.id and live and not queued)
+            queued=why
+        end,
         observe=function() end,retire=function() end}
     local transaction,reason=driver:prepare("setup",{},source)
     local mismatch=type(detail)=="string" and detail:find("mismatch",1,true)
     local prefix=mismatch and "face_unavailable:" or "face_pending:"
     assert(not transaction and reason==prefix.."female_face_prefab_unavailable"..(type(detail)=="string" and ":"..detail or ""))
+    assert(mismatch and not queued or not mismatch and queued==reason, "only pending face inputs may be scheduled")
     assert(driver:report().last_face_deferred.detail==detail,"discarded prebuild lost the face failure detail")
     assert(released and source.refs==0 and driver.count==0,"pending prebuild retained an incomplete input")
 end

@@ -153,13 +153,53 @@ function Reader:resolve(id)
     return info, holder, context, row
 end
 
-function Reader:nearby()
+-- 只读取本场景已有角色。有效名单是 Int32[]，Get 返回编号，get_element 返回装箱对象。
+local function close_actor(reader, list, count, index, origin, squared)
+    if not index or index < 0 or index >= count or not reader.native_names[index] then return end
+    local info = list:get_element(index)
+    local p = info and position(info:call("get_Object"))
+    if not p or (p.x-origin.x)^2 + (p.y-origin.y)^2 + (p.z-origin.z)^2 > squared then return end
+    local holder = info:call("get_ContextHolder")
+    if not holder or not holder:call("get_Valid") or holder:call("get_IsDestroyed") then return end
+    local row = reader:describe(holder:call("get_Npc"))
+    if row and row.native_id == index then
+        row.position, row.loaded = p, true
+        return row
+    end
+end
+
+local function close_actors(reader, origin, radius)
+    local manager = reader.sdk.get_managed_singleton("app.NpcManager")
+    local active = manager and manager:get_field("_NpcIDList_CharacterValid")
+    local list = manager and manager:get_field("_NpcList")
+    local ids = active and active:get_field("_Array")
+    local size = active and active:get_field("_Length")
+    if not list or not ids or not size or size > ids:get_size() then return end
+    local result, count, squared = {}, list:get_size(), radius*radius
+    for i = 0, size-1 do
+        local index = ids:call("Get", i)
+        if type(index) ~= "number" then return end
+        local ok, row = pcall(close_actor, reader, list, count, index, origin, squared)
+        if ok and row then result[#result+1] = row end
+    end
+    return result
+end
+
+function Reader:nearby(radius)
     local flow = self.sdk.get_managed_singleton("app.GameFlowManager")
     if not flow or flow:call("get_Loading") ~= false then return nil, "scene_loading" end
     local origin = self:origin()
     if not origin then return nil, "camera_position_unavailable" end
+    if radius then
+        local rows = close_actors(self, origin, radius)
+        if not rows then return nil, "npc_search_unavailable" end
+        -- 过场演员不一定登记在普通 NPC 名单里，日常场景不用遍历场景组件。
+        local camera = self.sdk.get_managed_singleton("app.CameraManager")
+        if camera and camera:call("get_IsEventCamera") then self:event_candidates(rows) end
+        return origin, rows
+    end
+    -- 进阶规则的手动距离搜索保留原来的完整范围。
     local candidates = {}
-    -- A user-triggered search only. Enumeration never runs on an update hook.
     for id in pairs(self.fixed_ids) do
         local ok, row = pcall(function()
             local info, holder, _, candidate = self:resolve(id)

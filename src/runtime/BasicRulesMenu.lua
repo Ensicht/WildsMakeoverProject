@@ -2,6 +2,7 @@ local App = require("WildsMakeoverProject.App")
 local AvmPresets = require("WildsMakeoverProject.AvmPresetMenu")
 local Face = require("WildsMakeoverProject.FaceRules")
 local Rules = require("WildsMakeoverProject.ReplacementRules")
+local List = require("WildsMakeoverProject.UI.BasicRoleList")
 local Select = require("WildsMakeoverProject.UI.SearchSelect")
 local Table = require("WildsMakeoverProject.ReplacementTable")
 local Text = require("WildsMakeoverProject.UI.Text")
@@ -17,6 +18,8 @@ local labels = {
         multi_outfit = "从%d个套装抽选", multi_face = "从%d个捏脸抽选",
         male = "男性角色使用女性外观", option = "选项",
         defaults = "默认随机池", outfits = "默认套装池", faces = "默认捏脸池",
+        hunters = "附近联机猎人", to_hunters = "切换为联机猎人", to_npcs = "切换为常见 NPC",
+        near = "附近 · ", skip_hunter = "对此联机猎人排除全部套装",
         roles = "常见 NPC", outfit = "套装", face = "捏脸", face_id = "ID / 名称",
         action = "操作", variants = "配置差分", pool = "规则", status = "状态", edit = "编辑候选", selected = "%d / %d 项候选",
         restore = "恢复默认", clear = "清空选择",
@@ -31,6 +34,8 @@ local labels = {
         multi_outfit = "Pick from %d outfits", multi_face = "Pick from %d faces",
         male = "Use female outfits for male characters", option = "Option",
         defaults = "Default Random Pools", outfits = "Default outfit pool", faces = "Default face pool",
+        hunters = "Nearby Hunters", to_hunters = "Switch to Hunters", to_npcs = "Switch to NPCs",
+        near = "Near · ", skip_hunter = "Exclude all outfits for this hunter",
         roles = "Common NPCs", outfit = "Outfit", face = "Face", face_id = "ID / Name",
         action = "Actions", variants = "Configure variants", pool = "Rule", status = "Status", edit = "Edit candidates",
         selected = "%d of %d candidates", restore = "Restore defaults", clear = "Clear selection",
@@ -66,9 +71,9 @@ local function draw_table(imgui, key, columns, weights, available, draw, inner, 
     imgui.end_table()
 end
 
-local function text_cell(imgui, col, value)
+local function text_cell(imgui, col, value, caption)
     imgui.table_set_column_index(col)
-    imgui.text(value)
+    imgui.text(caption or value)
     if imgui.is_item_hovered() then imgui.set_tooltip(value) end
 end
 
@@ -98,16 +103,25 @@ local function face_preview(rule, state, t)
     return state.face_labels[id] or id .. " · " .. t.unavailable
 end
 
-local function set_face(main, id, choices)
-    local value = App.settings_view(main).face_matching
-    local next_value, reason
+local function set_face(main, kind, role, choices)
+    local settings = App.settings_view(main)
+    local value = settings.face_matching
+    -- 与进阶规则一致，猎人捏脸优先存原生身份，显示名称和短 ID。
+    local id = role.identity or role.id
+    local keys = {[Face.actor(kind, role.id)] = true}
     if #choices == 0 then
-        next_value, reason = Face.remove(value, {[Face.actor("npc", id)] = true})
+        keys[Face.actor(kind, id)] = true
+        value = Face.remove(value, keys)
     else
-        next_value, reason = Face.edit(value, "assign", false, {{kind = "npc", id = id}}, choices)
+        if id ~= role.id then value = Face.remove(value, keys) end
+        local next_value, reason = Face.edit(value, "assign", false, {{kind=kind, id=id}}, choices)
+        if not next_value then return false, reason end
+        value = next_value
+        if kind == "hunter" and role.known_name then
+            return main.replacement:save_rules(settings.replacement, kind, {id}, {[id]=role.known_name}, value)
+        end
     end
-    if not next_value then return false, reason end
-    return main:configure("face_matching", next_value)
+    return main:configure("face_matching", value)
 end
 
 local function edit_outfit_pool(main, options, excluded, locked, chosen)
@@ -227,55 +241,70 @@ local function draw_pools(imgui, p, main, state, t, menu, available, notify, fac
     end)
 end
 
-local function outfit_preview(scope, id, by_id, t)
-    if scope.disabled[id] then return t.skip end
-    local group = scope.assigned[id]
+local function outfit_preview(group, disabled, excluded, by_id, t)
+    if disabled then return t.skip end
     if group then
         if not group.direct then return t.multi_outfit:format(#group.ids) end
         local row = by_id[group.direct]
         return row and table.concat(outfit_cells(row), " · ") or group.direct .. " · " .. t.unavailable
     end
-    return scope.excluded[id] and t.advanced or t.outfit_global
+    return excluded and t.advanced or t.outfit_global
+end
+
+-- 沿用加入附近角色前整张常见 NPC 表的列宽。翻页、筛选和附近名单都不参与测量。
+local function common_name_width(imgui, state, menu, font)
+    local common = state.roles.source or empty
+    if state.width_source ~= common or state.width_font ~= font then
+        local width = imgui.calc_text_size(menu.name).x
+        for _, role in ipairs(common) do width = math.max(width, imgui.calc_text_size(role.name).x) end
+        state.width_source, state.width_font, state.name_width = common, font, width
+    end
+    return state.name_width
+end
+
+local function name_cell(imgui, role, width, font)
+    -- 省略只影响单元格文字，悬停、搜索和规则始终使用完整名称。
+    if role.label_width ~= width or role.label_font ~= font then
+        role.caption = Text.ellipsize(imgui, role.name, width)
+        role.label_width, role.label_font = width, font
+    end
+    text_cell(imgui, 0, role.name, role.caption)
 end
 
 local function draw_roles(imgui, p, main, language, state, t, menu, available, font, notify, face_panel, faces)
     local outfits, by_outfit = p.outfits.source or empty, p.outfit_by_id or empty
-    local scope = App.replacement_index(main).npc
+    local roles, kind = List.draw_header(imgui, state, main, p, t, menu, available, font)
+    local scope = App.replacement_index(main)[kind]
     local value = App.settings_view(main).face_matching
     if state.face_rules ~= value then
         state.face_rules, state.personal_faces = value, {}
         for _, rule in ipairs(value and value.rules or empty) do
-            if rule.target.kind == "npc" then state.personal_faces[rule.target.id] = rule end
+            state.personal_faces[Face.actor(rule.target.kind, rule.target.id)] = rule
         end
     end
+    local function changed(...)
+        if kind == "npc" then state.refresh = true end
+        notify(...)
+    end
 
-    local roles = state.roles
-    roles:rows(p:common_roles(main, menu))
-    imgui.text(t.roles)
-    imgui.same_line()
-    local remaining = available - imgui.calc_text_size(t.roles).x - 12
-    local search_width = math.max(font * 4, math.min(font * 11, remaining))
-    local changed, query = Text.search_input(imgui,"WMPSimpleRoleSearch",roles.query,menu.search,search_width)
-    if changed then roles:search(query:sub(1, 256)) end
-
-    local first = (roles.page - 1) * Table.ROWS + 1
-    local last = math.min(#roles.view, first + Table.ROWS - 1)
     local variants, open_avm = {}
-    local groups = AvmPresets.groups(main)
+    local avm_groups = AvmPresets.groups(main)
+    local groups = kind == "npc" and avm_groups
     if groups then
-        for i = first, last do
-            local id = roles.view[i].id
-            local choices = AvmPresets.row_outfits(main,id,groups,by_outfit,state.avm_worn)
-            if #choices > 0 then variants[id] = true end
+        for i = 1, Table.ROWS do
+            local role = List.row(state, roles, i)
+            if role and variants[role.id] == nil then
+                local choices = AvmPresets.row_outfits(main,role.id,groups,by_outfit,state.avm_worn)
+                variants[role.id] = #choices > 0
+            end
         end
     end
 
     local columns = {menu.name, menu.id, t.outfit, t.face, t.action}
-    local name_w = imgui.calc_text_size(menu.name).x
+    local name_w = common_name_width(imgui, state, menu, font)
     local id_w = imgui.calc_text_size("NPC102_00_001").x + 8
-    for _, role in ipairs(roles.view) do name_w = math.max(name_w, imgui.calc_text_size(role.name).x) end
     local actions = imgui.calc_text_size(t.default .. t.skip).x + 42
-    local variant_width = groups and imgui.calc_text_size(t.variants).x + 22 or 0
+    local variant_width = avm_groups and imgui.calc_text_size(t.variants).x + 22 or 0
     local inline = available >= name_w + id_w + actions + variant_width + font * 13 + 60
     if inline then actions = actions + variant_width end
     local space = math.max(available, name_w + id_w + actions + font * 13 + 60) - 50
@@ -300,58 +329,65 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
         imgui.push_style_var(17, Vector2f.new(4, cell_pad))
         imgui.push_style_var(18, scrollbar)
         draw_table(imgui, "WMPSimpleRoles", columns, fractions, available, function(widths)
-            for index = first, last do
-                local role, id = roles.view[index], roles.view[index].id
-                local assigned, face = scope.assigned[id], state.personal_faces[id]
-                local disabled = scope.disabled[id]
+            local function draw_role(role)
+                local id, alias = role.id, role.identity
+                -- 快捷行和常见列表可能命中同一人。控件 ID 独立，操作仍指向同一条规则。
+                local key = role.nearby and "Near" .. id or kind == "hunter" and "Hunter" .. id or id
+                local assigned = scope.assigned[alias] or scope.assigned[id]
+                local disabled = scope.disabled[id] or scope.disabled[alias]
+                local excluded = scope.excluded[id] or scope.excluded[alias]
+                local face = state.personal_faces[Face.actor(kind, alias or id)] or state.personal_faces[Face.actor(kind, id)]
                 local author = scope.external
                 local external = author and (author.assigned[id] or author.disabled[id] or author.category_assignment
-                    or (author.states and author.states[id]) or author.excluded[id])
-                imgui.table_next_row(0, row_height)
-                text_cell(imgui, 0, role.name)
-                text_cell(imgui, 1, id)
+                    or (author.states and author.states[id]) or author.excluded[id]
+                    or author.assigned[alias] or author.disabled[alias] or author.excluded[alias])
+                name_cell(imgui, role, widths[1] - 8, font)
+                text_cell(imgui, 1, role.display_id or id)
                 imgui.table_set_column_index(2)
                 Select.draw(imgui, state.outfit_picker, picker_spec({
-                    id = "WMPSimpleOutfit" .. id, value = outfit_preview(scope, id, by_outfit, t),
+                    id = "WMPSimpleOutfit" .. key, value = outfit_preview(assigned, disabled, excluded, by_outfit, t),
                     width = math.max(46, widths[3] - 8), rows = outfits, personal = true,
                     columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
                     cells = outfit_cells, initial = function() return selected(not disabled and assigned and assigned.ids) end,
                     choose = function(_, choices)
                         local choice = #choices == 0 and "default" or choices
-                        return report(notify, main.replacement:set_personal_outfit("npc", id, choice))
+                        return report(changed, main.replacement:set_personal_outfit(kind, id, choice, role.known_name, alias))
                     end,
                 }, menu, t, available))
 
                 imgui.table_set_column_index(3)
                 if face_panel then
                     Select.draw(imgui, state.face_picker, picker_spec({
-                        id = "WMPSimpleFace" .. id, value = disabled and t.skip or face_preview(face, state, t),
+                        id = "WMPSimpleFace" .. key, value = disabled and t.skip or face_preview(face, state, t),
                         width = math.max(46, widths[4] - 8), rows = faces, personal = true, enabled = not disabled,
                         columns = {t.face, t.face_id, t.status}, units = {11, 13, 10},
                         cells = face_cells, initial = function()
                             return selected(face and face.action == "assign" and face.sources or nil)
                         end,
-                        choose = function(_, choices) return report(notify, set_face(main, id, choices)) end,
+                        choose = function(_, choices) return report(changed, set_face(main, kind, role, choices)) end,
                     }, menu, t, available))
                 end
 
                 imgui.table_set_column_index(4)
-                local personal = assigned or disabled or scope.excluded[id] or face
-                if Table.button(imgui, t.default .. "##WMPSimpleFollow" .. id, nil, personal, external and t.external) then
-                    report(notify, main.replacement:follow_npc_global(id))
+                local personal = assigned or disabled or excluded or face
+                if Table.button(imgui, t.default .. "##WMPSimpleFollow" .. key, nil, personal, external and t.external) then
+                    report(changed, main.replacement:follow_global(kind, id, alias))
                 end
                 imgui.same_line()
-                if Table.button(imgui, t.skip .. "##WMPSimpleSkip" .. id, nil, not disabled, external and t.external or t.skip_hint) then
-                    report(notify, main.replacement:set_personal_outfit("npc", id, "skip"))
+                local hint = kind == "hunter" and t.skip_hunter or t.skip_hint
+                if Table.button(imgui, t.skip .. "##WMPSimpleSkip" .. key, nil, not disabled, external and t.external or hint) then
+                    report(changed, main.replacement:set_personal_outfit(kind, id, "skip", role.known_name, alias))
                 end
                 if variants[id] then
                     if inline then imgui.same_line() end
-                    if Table.button(imgui,t.variants .. "##WMPSimpleAvm" .. id,nil,true) then open_avm = role end
+                    if Table.button(imgui,t.variants .. "##WMPSimpleAvm" .. key,nil,true) then open_avm = role end
                 end
             end
-            for index = last + 1, first + Table.ROWS - 1 do
+            for i = 1, Table.ROWS do
                 imgui.table_next_row(0, row_height)
-                if index == first then text_cell(imgui, 0, menu.empty) end
+                local role = List.row(state, roles, i)
+                if role then draw_role(role)
+                elseif i == 1 then text_cell(imgui, 0, menu.empty) end
             end
         end, inner, scroll_height)
         imgui.pop_style_var(4)
@@ -361,7 +397,7 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
     if roles.pages > 1 then
         roles:set_page(Table.draw_pager(imgui, menu, "SimpleRoles", roles.page, roles.pages, nil, font * 1.6))
     end
-    AvmPresets.draw_popup(imgui,state,main,language,available,notify,open_avm,groups,by_outfit)
+    AvmPresets.draw_popup(imgui,state,main,language,available,changed,open_avm,groups,by_outfit)
 end
 
 local columns = {{kind="npc", section="npc", suffix="Npc"}, {kind="hunter", section="hunters", suffix="Hunter"}}
@@ -418,7 +454,9 @@ end
 function Basic.draw(imgui, p, main, language, menu, available, font, notify, face_panel)
     local state = p.basic
     if not state then
-        state = {roles = Table.new(), outfit_picker = {}, face_picker = {}, outfit_pool = {}, face_pool = {}, face_labels = {}, avm_worn = {}}
+        state = List.new()
+        state.outfit_picker, state.face_picker, state.outfit_pool, state.face_pool = {}, {}, {}, {}
+        state.face_labels, state.avm_worn = {}, {}
         p.basic = state
     end
     local t = labels[language] or labels.zh

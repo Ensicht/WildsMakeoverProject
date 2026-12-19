@@ -267,12 +267,12 @@ do
         width,go_to_last_page,shown=layout_width,true,{}
         panel.basic.roles:set_page(1)
         local full,full_table,full_wheel=draw()
-        assert(rendered_roles==10 and (shown[alma]==true)==with_avm,
+        assert(rendered_roles==8 and (shown[alma]==true)==with_avm,
             "the full page did not show the expected NPCs and AVM actions")
         shown={}
         local last,last_table,last_wheel=draw()
-        assert(page_label=="Page 2/2" and rendered_roles==1 and not next(shown),
-            "the last page should contain one role and only blank fillers")
+        assert(page_label=="Page 2/2" and rendered_roles==3 and not next(shown),
+            "the last page must reserve the two nearby slots after the three remaining common NPCs")
         assert(full==last and full_table==last_table and full_wheel==last_wheel,
             "full and partial pages must use the same row, scrollbar and wheel heights")
         return full

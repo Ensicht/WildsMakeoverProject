@@ -101,13 +101,15 @@ function App:complete_npc_reload(id, token, revision, submitted)
     local receipt = response.npc_reload
     if type(receipt) ~= "table" then return "failed","npc_reload_receipt_missing" end
     local status = receipt.status
-    if status == "ready" or status == "native_restored" or status == "native_unmodified" then
+    if status == "ready" or status == "native_restored" or status == "native_unmodified"
+        or status == "motion_deferred" then
         if token.outfit and not token.variant_only and self.visibility then
             local accepted, reason = self.visibility:backend_ready(token)
             if accepted ~= true then return "failed", reason end
             local ready, reason = self.visibility:reload_status(token)
             if ready ~= true then return ready == false and "pending" or "failed",reason end
         end
+        if status == "motion_deferred" then return "deferred",receipt.reason end
         return "ready"
     end
     if status == "queued" or status == "bone_pending" or status == "restore_pending" or status == "variant_pending" then
@@ -332,6 +334,24 @@ end
 
 function App:search_npcs()
     return self.service:search()
+end
+
+-- 基础规则只借用附近查询，不重建套装目录，也不覆盖进阶表的搜索结果。
+function App:closest_npcs(limit, radius)
+    local origin, candidates = self.reader:nearby(radius)
+    if not origin then return end
+    local service = self.service
+    local found = service.nearby.select(origin, candidates, service.policy.eligible)
+    local rows, seen = {}, {}
+    for _, item in ipairs(found or {}) do
+        if item.distance > radius then break end
+        local id = Rules.target_id("npc", item.npc_id)
+        if id and not seen[id] then
+            seen[id], rows[#rows+1] = true, item
+            if #rows == limit then break end
+        end
+    end
+    return rows
 end
 
 function App:nearby_hunters()

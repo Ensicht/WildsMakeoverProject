@@ -14,7 +14,8 @@ local copy, document, report_object = Settings.copy, Settings.document, Settings
 
 local reload_identity = { "npc_id", "root", "input", "outfit", "revision", "variant_only" }
 local reload_status = { queued=true, bone_pending=true, restore_pending=true, variant_pending=true,
-    ready=true, native_restored=true, native_unmodified=true, failed=true, superseded=true }
+    ready=true, native_restored=true, native_unmodified=true, motion_deferred=true,
+    failed=true, superseded=true }
 
 function SkeletonHost.npc_reload_request(value)
     if type(value) ~= "table" or type(value.npc_id) ~= "string"
@@ -45,12 +46,10 @@ local function reload_receipt(request, value)
 end
 
 local function startup_foot_pose(private, value)
-    local load_native = private.package and private.package.loadlib
-    if type(load_native) == "function" then
-        local ok, result = pcall(function()
-            local select_pose = load_native("reframework/plugins/WMPAdultSupport.dll", "wmp_small_foot_pose_for_process")
-            if select_pose then return select_pose(0x42534638, value == "toe" and 2 or 1, 0, 0, 0, 0, 0) end
-        end)
+    local session = private.WMPStaticSession
+    local select_pose = session and session.bindings and session.bindings.wmp_small_foot_pose_for_process
+    if type(select_pose) == "function" then
+        local ok, result = pcall(select_pose, 0x42534638, value == "toe" and 2 or 1, 0, 0, 0, 0, 0)
         if ok and (result == 1 or result == 2) then return result == 2 and "toe" or "ankle" end
     end
     return "ankle", "process_foot_pose_unavailable"

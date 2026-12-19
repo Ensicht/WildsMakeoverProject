@@ -33,7 +33,8 @@ local labels = {
         source_failed = "套装来源准备失败，仍保留当前来源与外观，原因见报告。",
         source_hint = "（切换来源无需重启；两种来源各自保留规则和权重。）",
         waiting_for_saved_outfits = "正在读取保存的装备外观。",
-        saved_outfits_restart_required = "已缓存保存的装备外观。请重启游戏一次，以启用 NPC 静态替换。",
+        live_catalog_ready = "开场没有套装缓存，本局已载入套装清单。",
+        live_catalog_empty = "开场没有套装缓存，当前清单中没有可用套装。",
         saved_outfit_cache_write_failed = "保存的装备外观缓存写入失败。",
         restore_category = "恢复本类别默认设置",
         small_foot_pose_hint = "（下次启动游戏时生效）",
@@ -81,11 +82,26 @@ local labels = {
         old_bonesystem_loaded = "旧 BoneSystem 仍在运行，UBS 未接管",
         ubs_provider_check_failed = "UBS 状态读取失败",
         skeleton_backend_conflict = "同时检测到 BS 与 UBS，请只保留一种前置并重启游戏",
-        skeleton_detection_unavailable = "无法识别骨骼前置，请检查 WMP 原生插件",
+        bonesystem_bridge_unavailable = "BoneSystem 桥接未注册，请检查 WMP 插件是否完整",
+        skeleton_detection_unavailable = "未识别骨骼前置，请检查 WMPStaticSession.dll 加载记录",
+        session_file_missing = "找不到 WMPStaticSession.dll，请检查安装目录",
+        session_file_busy = "WMPStaticSession.dll 被占用，请关闭占用文件的程序后重启游戏",
+        session_access_denied = "WMPStaticSession.dll 访问被拒绝，请检查文件权限",
+        session_present_unloaded = "已找到 WMPStaticSession.dll，REF 未加载，请查看启动日志",
+        session_not_registered = "WMPStaticSession.dll 已加载但接口未注册，请查看启动日志",
+        bonesystem_bridge_incompatible = "骨架桥接接口不匹配，请用同一安装包更新 WMP 的插件和脚本",
+        bonesystem_not_loaded = "BoneSystem.dll 未加载，请检查 REF 启动日志",
+        bonesystem_file_unreadable = "无法读取 BoneSystem.dll，请检查占用和权限",
+        bonesystem_host_incompatible = "当前 BoneSystem.dll 与桥接接口不兼容",
+        bonesystem_entry_mismatch = "BoneSystem 的运行入口和磁盘文件不一致",
+        bonesystem_private_start_failed = "BoneSystem 私有脚本启动失败，请查看启动日志",
+        skeleton_command_write_failed = "旧桥接命令写入失败，请检查目录权限",
+        skeleton_response_missing = "BoneSystem 桥接未返回本次请求的有效结果",
+        bonesystem_error = "BoneSystem 桥接异常",
         sync = "NPC 骨骼同步",
         sync_auto = "自动", sync_pending = "等待确认", sync_waiting = "桥接未就绪",
         sync_manual_off = "手动停用", sync_disable = "排障：停用 NPC 骨骼同步",
-        optimization_patches = "优化兼容补丁", component = "组件", status = "状态", requested = "启用",
+        optimization_patches = "内置兼容与优化补丁", component = "组件", status = "实际状态", requested = "控制", read_only = "只读",
         compatibility_group = "兼容（对本Mod常用前置的多人下性能优化，建议开启）",
         expression_distance = "只对指定范围内 NPC 启用表情", custom_distance = "当前自定义值：%s m",
         npc_quest_expression = "任务中性能优化",
@@ -114,7 +130,8 @@ local labels = {
         source_failed = "Source preparation failed. The current source and appearance are retained; see the report.",
         source_hint = "(Source changes apply without restarting. Each source keeps its own rules and weights.)",
         waiting_for_saved_outfits = "Reading saved equipment appearances.",
-        saved_outfits_restart_required = "Saved equipment appearances cached. Restart once to apply static NPC replacements.",
+        live_catalog_ready = "No outfit cache at startup. The current catalog is loaded.",
+        live_catalog_empty = "No outfit cache at startup. The current catalog has no usable outfits.",
         saved_outfit_cache_write_failed = "Could not write the saved equipment appearance cache.",
         restore_category = "Restore section defaults",
         small_foot_pose_hint = "(Applies on next game launch)",
@@ -163,11 +180,26 @@ local labels = {
         old_bonesystem_loaded = "The old BoneSystem is still active. UBS has not taken over.",
         ubs_provider_check_failed = "Could not check UBS status",
         skeleton_backend_conflict = "Both BS and UBS are installed. Keep one prerequisite and restart the game.",
-        skeleton_detection_unavailable = "Could not detect the skeleton backend. Check WMP native plugins.",
+        bonesystem_bridge_unavailable = "BoneSystem bridge not registered. Check the WMP installation.",
+        skeleton_detection_unavailable = "Could not detect skeleton support. Check WMPStaticSession.dll in the startup log.",
+        session_file_missing = "WMPStaticSession.dll could not be found. Check the installation directory.",
+        session_file_busy = "WMPStaticSession.dll is locked. Close the program using it and restart the game.",
+        session_access_denied = "Access to WMPStaticSession.dll was denied. Check file permissions.",
+        session_present_unloaded = "WMPStaticSession.dll is present but REF did not load it. Check the startup log.",
+        session_not_registered = "WMPStaticSession.dll loaded without registering its API. Check the startup log.",
+        bonesystem_bridge_incompatible = "Bridge API mismatch. Update the WMP plugins and scripts from the same package.",
+        bonesystem_not_loaded = "BoneSystem.dll did not load. Check the REF startup log.",
+        bonesystem_file_unreadable = "Cannot read BoneSystem.dll. Check file locks and permissions.",
+        bonesystem_host_incompatible = "This BoneSystem.dll is incompatible with the bridge.",
+        bonesystem_entry_mismatch = "The active BoneSystem entry points differ from the installed file.",
+        bonesystem_private_start_failed = "BoneSystem private script failed to start. Check the startup log.",
+        skeleton_command_write_failed = "Could not write a legacy bridge command. Check directory permissions.",
+        skeleton_response_missing = "No valid BoneSystem response for this request.",
+        bonesystem_error = "BoneSystem bridge error",
         sync = "NPC Skeleton Sync",
         sync_auto = "Automatic", sync_pending = "Awaiting confirmation", sync_waiting = "Bridge not ready",
         sync_manual_off = "Manually disabled", sync_disable = "Troubleshooting: disable NPC skeleton sync",
-        optimization_patches = "Optimization Compatibility Patches", component = "Component", status = "Status", requested = "Enabled",
+        optimization_patches = "Built-in compatibility and optimization", component = "Component", status = "Runtime status", requested = "Control", read_only = "Read only",
         compatibility_group = "Compatibility (Multiplayer performance optimizations for common prerequisites; recommended)",
         expression_distance = "Enable expressions only for NPCs within range", custom_distance = "Current custom value: %s m",
         npc_quest_expression = "Quest performance optimization",
@@ -404,8 +436,6 @@ function Menu:performance(imgui, main, t, language)
         local name, key = spec[1], spec[2]
         local open = imgui.tree_node(t[name] .. "##WMPCompatibility_" .. name)
         if open then
-            local changed, value = imgui.checkbox(t.enabled .. "##WMPCompatibility_" .. key, compatibility[key] ~= false)
-            if changed then self:result(main:configure("compatibility", {[key] = value})) end
             local refresh = imgui.button(t.refresh_status .. "##WMPCompatibilityRefresh_" .. name)
             local settings = tostring(App.settings_view(main).general.enabled) .. ":"
                 .. tostring((App.settings_view(main).compatibility or {})[key] ~= false)
@@ -418,7 +448,12 @@ function Menu:performance(imgui, main, t, language)
                 end
                 self.compatibility_records[name], self.compatibility_settings[name] = record, settings
             end
-            StatusView.draw(imgui, name, self.compatibility_records[name], language)
+            local record = self.compatibility_records[name]
+            if StatusView.can_toggle(record) then
+                local changed, value = imgui.checkbox(t.enabled .. "##WMPCompatibility_" .. key, compatibility[key] ~= false)
+                if changed then self:result(main:configure("compatibility", {[key] = value})) end
+            else imgui.text(t.read_only) end
+            StatusView.draw(imgui, name, record, language)
             imgui.tree_pop()
         end
         self.compatibility_open[name] = open
@@ -650,7 +685,10 @@ end
 local function backend_status(main, t)
     local skeleton = main.skeleton
     local issue = skeleton and skeleton.dependency_issue and skeleton:dependency_issue()
-    return issue and (t[issue] or t.ubs_provider_check_failed)
+    if not issue then return end
+    if t[issue] then return t[issue] end
+    if skeleton.provider == "bonesystem" then return t.bonesystem_error .. " (" .. issue .. ")" end
+    return t.ubs_provider_check_failed
 end
 
 local empty_rows = {}
@@ -893,7 +931,10 @@ function Menu:diagnostics(imgui, main, t, language)
     if assembly then
         local detail = t.static_detail .. " · " .. tostring(assembly.stage)
         if assembly.failure_stage then detail = detail .. " · " .. assembly.failure_stage end
-        if assembly.reason then detail = detail .. " · " .. tostring(assembly.reason):match("^[^\n\r]*") end
+        if assembly.reason then
+            local hint = assembly.saved_outfits_deferred and t[assembly.reason]
+            detail = detail .. " · " .. (hint or tostring(assembly.reason):match("^[^\n\r]*"))
+        end
         Text.wrap(imgui, detail)
         if assembly.stage == "published" then
             Text.wrap(imgui, t.static_counts:format(assembly.count or 0, assembly.verified_instances or 0))
@@ -959,9 +1000,11 @@ function Menu:diagnostics(imgui, main, t, language)
                 StatusView.tooltip(imgui,detail)
             end
             imgui.table_set_column_index(2)
-            local selected, enabled = imgui.checkbox("##WMPCompatibility_" .. key,
-                App.settings_view(main).compatibility[key] ~= false)
-            if selected then self:result(main:configure("compatibility",{[key]=enabled})) end
+            if StatusView.can_toggle(record) then
+                local selected, enabled = imgui.checkbox("##WMPCompatibility_" .. key,
+                    App.settings_view(main).compatibility[key] ~= false)
+                if selected then self:result(main:configure("compatibility",{[key]=enabled})) end
+            else imgui.text(t.read_only) end
         end
         imgui.end_table()
     end
@@ -1064,6 +1107,7 @@ function Menu:draw(imgui, main)
     local language = settings and settings.general.language or self.uninstall_language or default_language
     local t = labels[language] or labels[default_language]
     if not imgui.tree_node(t.title .. "##WildsMakeoverProject") then
+        if self.replacement and self.replacement.basic then self.replacement.basic.refresh = true end
         self.compatibility_open, self.diagnostics_open = {}, false
         cancel_uninstall(self)
         if self.face_panel then self.face_panel:close() end

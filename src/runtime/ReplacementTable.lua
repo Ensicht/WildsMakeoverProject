@@ -5,8 +5,9 @@ Table.__index = Table
 Table.ROWS = 10
 local empty = {}
 
-function Table.new()
-    return setmetatable({view=empty, query="", page=1, pages=1, selection=BatchSelection.new()},Table)
+function Table.new(page_size)
+    return setmetatable({view=empty, query="", page=1, pages=1, page_size=page_size or Table.ROWS,
+        selection=BatchSelection.new()},Table)
 end
 
 local function value(row, column)
@@ -56,7 +57,7 @@ function Table:rebuild()
         end
     end
     self.selection:reconcile(ids, retain)
-    self.pages = math.max(1, math.ceil(#self.view / Table.ROWS))
+    self.pages = math.max(1, math.ceil(#self.view / self.page_size))
     self.page = math.min(self.page, self.pages)
 end
 
@@ -208,12 +209,12 @@ local function geometry(font, count)
 end
 
 local function visible_rows(box)
-    local offset = (box.page - 1) * Table.ROWS
-    return math.max(1, math.min(Table.ROWS, #box.view - offset))
+    local offset = (box.page - 1) * box.page_size
+    return math.max(1, math.min(box.page_size, #box.view - offset))
 end
 
 function Table:render_height(font)
-    local _, _, height = geometry(font, self.reserved_height and Table.ROWS or visible_rows(self))
+    local _, _, height = geometry(font, self.reserved_height and self.page_size or visible_rows(self))
     return height
 end
 
@@ -245,8 +246,8 @@ end
 
 function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit, width, on_selection)
     local font = imgui.calc_text_size("Ag").y
-    local count = width and visible_rows(self) or Table.ROWS
-    local pad, row_height, height = geometry(font, self.reserved_height and Table.ROWS or count)
+    local count = width and visible_rows(self) or self.page_size
+    local pad, row_height, height = geometry(font, self.reserved_height and self.page_size or count)
     local selection = self.selection
     if not width then
         self:set_page(Table.draw_pager(imgui, labels, key, self.page, self.pages, nil, font * 1.65))
@@ -279,7 +280,7 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
         local double = visible and on_edit and imgui.is_mouse_double_clicked(0)
         local ctrl, shift
         if click then ctrl, shift = modifiers(imgui) end
-        local offset = (self.page - 1) * Table.ROWS
+        local offset = (self.page - 1) * self.page_size
         local edit, edit_column
         for i = 1, count do
             local row = rows[offset+i]

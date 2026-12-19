@@ -21,6 +21,12 @@ function FileStorage.new(env)
     local native = env.WMPStaticSession
     return {
         load = env.json.load_file,
+        -- 存档外观缓存首次运行时可以不存在。直接读一次，避免 REF 把缺失当作 JSON 解析错误。
+        load_cache = function(path)
+            if not (env.io and env.io.open and env.json.load_string) then return env.json.load_file(path) end
+            local raw = bytes(path)
+            if raw and #raw > 0 then return env.json.load_string(raw) end
+        end,
         list_external_rules = function()
             return env.fs.glob(StartupPaths.rule_pattern)
         end,

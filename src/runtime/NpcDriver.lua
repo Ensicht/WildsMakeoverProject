@@ -288,6 +288,17 @@ local function same_input_receiver(entry, info)
     return not (entry.info.input_event and info.input_event) or entry.info.actor_key == info.actor_key
 end
 
+-- 已在场的实时覆盖可能先于原始外观表、脸部预制体或捏脸来源到达。
+-- 复用当前实例的已有队列。任务里仅保留身份，不持有半成品或重复提交。
+local function defer_live_input(self, info, reason, generation)
+    if info.live_reload and info.input_event and generation == self.generation
+        and type(reason) == "string" and reason:find("pending", 1, true)
+        and not reason:find("mismatch", 1, true) then
+        self.live_reload:queue_prepared(info, self.api.identity(info.source), true, reason)
+    end
+    return nil, reason
+end
+
 function Driver:prepare(event, owner, incoming, accessor, publication)
     if not self:needs_inputs() then return nil end
     self.stats.events = self.stats.events + 1
@@ -383,7 +394,11 @@ function Driver:prepare(event, owner, incoming, accessor, publication)
         info.source_gender = origin.info.source_gender or info.source_gender
     end
     if live and assembly and assembly.mode == "static" then
-        local retained = not origin and not previous and assembly:retained_original(info.npc_id,info.source_uri)
+        -- 读档补齐清单后，原生重建可能再次送回同一份原版输入。
+        -- 旧回执不代表它是 WMP 的派生表。现役克隆仍由 origin 还原。
+        local retained = not origin and (not previous or previous.source_held
+            and not previous.static_input and self.native:same(previous.source, source))
+            and assembly:retained_original(info.npc_id,info.source_uri)
         if origin and origin.source_held and not origin.static_input then
             -- Previous live inputs already retain their original source.
             info.source_uri = origin.info.source_uri
@@ -392,10 +407,12 @@ function Driver:prepare(event, owner, incoming, accessor, publication)
             if not origin and not previous and (asset == nil or asset == "") then
                 local reason
                 asset, reason = self.native:reload_source_uri(info)
-                if not asset then return nil,reason end
+                if not asset then return defer_live_input(self, info, reason, generation) end
             end
             local original, uri = assembly:live_source(asset, info.family, self.native.reader)
-            if not original then return nil, uri end
+            if not original then
+                return defer_live_input(self, info, uri, generation)
+            end
             source, info.source_uri = original, uri
             info.source_gender = source:get_field("_Gender")
         end
@@ -521,7 +538,7 @@ function Driver:prepare(event, owner, incoming, accessor, publication)
                     generation = generation, reason = ticket, acknowledges_rule = false,
                     gender_owner = previous or origin }
             end
-            return nil, ticket
+            return defer_live_input(self, info, ticket, generation)
         end
         self:error(event, ticket)
         return nil
@@ -538,7 +555,7 @@ function Driver:prepare(event, owner, incoming, accessor, publication)
             reason = reason .. ":" .. ticket.face_template_detail
         end
         self:dispose(entry)
-        return nil, reason
+        return defer_live_input(self, info, reason, generation)
     end
     self.stats.built = self.stats.built + 1
     local checked, valid = pcall(function()
@@ -758,7 +775,7 @@ function Driver:reload(id, prepared, still_queued, edit_face)
             prepared.id, prepared.owner, prepared.actor, prepared.input = id, owner, target.actor, input
         end
         if owner ~= prepared.owner or target.actor ~= prepared.actor or input ~= prepared.input
-            or self.live_reload:owns(id) then
+            or self.live_reload:owns(id) ~= (prepared.live == true) then
             return false, nil, "reload_owner_changed"
         end
     end
@@ -781,7 +798,7 @@ function Driver:reload(id, prepared, still_queued, edit_face)
             needs_restore=self.modified_lives[unchanged.life_key] == true}
     end
     if not tx then return false, nil, why or "reload_input_unavailable" end
-    if prepared and not tx.rebound then
+    if prepared and not prepared.live and not tx.rebound then
         if not tx.entry then
             self:finish(tx, false)
             return false, nil, "reload_owner_changed"

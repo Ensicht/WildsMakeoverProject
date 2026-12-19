@@ -6,17 +6,9 @@ assert(type(sdk.fix_bone) == "function" and type(sdk.bind_face) == "function",
 
 -- This VM can outlive the main REFramework Lua state. The process flag wins
 -- over every earlier command, including a previously accepted report request.
-local native
-local pending = rawget(_G, "__WMPUninstallPending")
-if pending == nil then
-    local loaded, api = pcall(function()
-        local open = package.loadlib("reframework/plugins/WMPStaticSession.dll", "luaopen_WMPStaticSession")
-        if type(open) == "function" then return open() end
-    end)
-    native = loaded and api or nil
-    pending = native and native.uninstall_pending or false
-    _G.__WMPUninstallPending = pending
-end
+-- 桥接只在当前私有状态注册固定接口，不从磁盘再次加载任何插件。
+local native = assert(rawget(_G, "WMPStaticSession"), "WMP private session unavailable")
+local pending = native.uninstall_pending
 if type(pending) == "function" and pending() then
     local skeleton = rawget(_G, "WMPSkeleton")
     if skeleton then pcall(skeleton.stop_for_uninstall) end
@@ -190,8 +182,7 @@ local function attach()
         new_variant_pass = variant_pass.new }
     backend.initialize_skeleton = function(services) skeleton_backend.new(backend, services) end
     advance("run_wmp_skeleton_startup")
-    local command_ok, command = pcall(json.load_file, bridge_module.COMMAND)
-    if not command_ok then command = nil end
+    local command, reply = bridge_module.read_command(_G)
     local startup_paths = type(command) == "table" and command.operation == "status" and command.startup_skeleton_paths
     backend.packed_foot_mesh = native and native.packed_foot_mesh
     bridge_module.run_skeleton_startup(environment, function() script(backend) end,
@@ -201,7 +192,7 @@ local function attach()
     _G.__WMPBoneSystemBridgeReady = true
     report.status = "ready"
     advance("dispatch_initial_command")
-    bridge:dispatch(command)
+    bridge:dispatch(command, reply)
 end
 
 local ok, err = xpcall(attach, debug.traceback)

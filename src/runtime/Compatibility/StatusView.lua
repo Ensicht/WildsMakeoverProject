@@ -11,13 +11,15 @@ local words = {
     restart = {"需要重启游戏", "Game restart required"}, uncertain = {"实际活动状态未知", "Actual activity unknown"},
     source = {"状态来源", "Status source"}, wmp = {"WMP 内置保护", "WMP integrated guard"},
     standalone = {"独立保护器（WMP 让出控制）", "Independent provider (WMP yields control)"},
-    partial_export = {"独立版仅提供部分只读状态；未导出项目不代表已停用。", "Independent provider exposes partial read-only status; missing fields do not mean disabled."},
+    bundled = {"WMP 内置", "Bundled with WMP"},
+    read_only = {"由插件自动管理，此处只显示实际状态。", "Managed automatically by the plug-in. Read only."},
+    normal_mode = {"正常游玩", "Gameplay"},
     runtime_available = {"只读运行状态可用", "Read-only runtime status available"},
-    external_loaded = {"独立保护器已加载", "Independent provider loaded"},
+    external_loaded = {"保护器已加载", "Guard loaded"},
     old_export = {"当前原生适配器未提供完整状态字段。", "Current native provider does not expose full status fields."},
     observation = {"观测方式", "Observation"}, last_native_receipt = {"最近一次原生回执", "Last native receipt"},
     last_native_observation = {"最近一次只读原生观测", "Last read-only native observation"},
-    stats_abi = {"独立保护器统计 ABI", "Independent guard statistics ABI"},
+    stats_abi = {"保护器统计接口", "Guard statistics ABI"},
     last_private_receipt = {"最近一次私有状态回执", "Last private-state receipt"},
     current_private_cells = {"私有状态单元读数", "Private-state cell observation"},
     mode = {"运行阶段", "Runtime phase"}, loading_mode = {"加载中，保护已启用", "Loading, protection active"},
@@ -67,7 +69,7 @@ local words = {
     skipped_calls = {"省去的重复目录枚举", "Repeated directory enumerations skipped"},
     other_cells_unchanged = {"其他共享单元未改变", "Other shared cells unchanged"},
     original_cell_connected = {"原始共享单元已接回", "Original shared cell reconnected"},
-    restored = {"原始路径已恢复", "Original path restored"}, external_active = {"独立补丁正在运行", "Independent patch active"},
+    restored = {"原始路径已恢复", "Original path restored"}, external_active = {"查表补丁正在运行", "Lookup fix active"},
     closed = {"控制器已关闭", "Controller closed"},
 }
 
@@ -79,7 +81,17 @@ local states = {
     partial = {"保护不完整", "Partial protection"}, waiting_for_factory = {"等待 DirectStorage 初始化", "Waiting for DirectStorage initialization"},
     restart_required = {"需要重启游戏", "Game restart required"}, restore_pending = {"恢复尚未完成", "Restore pending"},
     outcome_unknown = {"调用结果未知，不能确认活动状态", "Outcome unknown; activity cannot be confirmed"},
-    external_owner = {"独立模块接管，WMP 不重复启用", "Independent owner; WMP does not enable a second provider"},
+    not_loaded = {"文件存在，未加载", "File present, not loaded"},
+    loaded_unverified = {"已加载，状态未确认", "Loaded, status unconfirmed"},
+    lifecycle_unavailable = {"加载保护未启用", "Loading protection unavailable"},
+    installing = {"正在安装保护", "Installing protection"},
+    guard_failed = {"文件保护未启用", "File protection inactive"},
+    guard_file_and_retry = {"文件保护和纹理重读已启用", "File protection and texture retry active"},
+    guard_file = {"文件保护已启用", "File protection active"},
+    guard_retry_pending = {"文件保护已启用，纹理重读未就绪", "File protection active, texture retry not ready"},
+    lookup_working = {"查表优化运行中", "Lookup optimization active"},
+    lookup_inactive = {"查表优化未启用", "Lookup optimization inactive"},
+    lookup_unverified = {"查表状态未确认", "Lookup status unconfirmed"},
     patch_not_installed = {"未安装补丁", "Patch not installed"},
     bonesystem_provider_missing = {"可安装优化兼容补丁或独立版", "Install the compatibility pack or standalone patch"},
     bonesystem_provider_invalid = {"补丁接口不匹配", "Incompatible patch provider interface"},
@@ -94,10 +106,10 @@ local states = {
 }
 
 local messages = {
-    guard_probe_unavailable = {"无法读取独立保护器状态，请检查 WMP 文件是否齐全", "LifetimeGuard status reader missing. Check the WMP installation."},
-    guard_probe_failed = {"读取独立保护器状态失败，可刷新重试", "Could not read LifetimeGuard status. Refresh to retry."},
-    guard_provider_not_detected = {"未检测到独立 LifetimeGuard", "Standalone LifetimeGuard not detected"},
-    guard_reply_invalid = {"独立保护器状态格式不明", "Unrecognized LifetimeGuard status"},
+    guard_probe_unavailable = {"无法读取保护器状态，请检查 WMP 文件是否齐全", "LifetimeGuard status reader missing. Check the WMP installation."},
+    guard_probe_failed = {"读取保护器状态失败，可刷新重试", "Could not read LifetimeGuard status. Refresh to retry."},
+    guard_provider_not_detected = {"未检测到 LifetimeGuard", "LifetimeGuard not detected"},
+    guard_reply_invalid = {"保护器状态格式不明", "Unrecognized LifetimeGuard status"},
     native_not_observed = {"尚未取得原生回执", "Native receipt not observed"},
     provider_not_initialized = {"原生适配器尚未初始化", "Native provider not initialized"},
     provider_ready_no_hooks = {"适配器已加载，尚未安装保护", "Provider loaded; protection not installed"},
@@ -107,10 +119,6 @@ local messages = {
     native_initialization_attempted = {"原生初始化已执行，详见各层状态", "Native initialization attempted; see individual layer states"},
     native_callbacks_retained_until_process_restart = {"原生回调保留至游戏重启", "Native callbacks retained until game restart"},
     provider_inventory_unknown_no_hooks = {"无法确认保护器清单，未安装保护", "Provider inventory unknown; no protection installed"},
-    external_provider_loaded_wmp_yielded = {"已加载独立保护器，WMP 让出控制", "Independent provider loaded; WMP yielded control"},
-    external_provider_file_present_not_loaded = {"存在独立保护器文件，但尚未加载；WMP 不接管", "Independent provider file present but not loaded; WMP does not take over"},
-    independent_lookup_fix_not_modified = {"独立查找补丁保持原样", "Independent lookup fix left unchanged"},
-    independent_lifetimeguard_owns_lookup = {"独立 LifetimeGuard 提供查表优化", "Independent LifetimeGuard owns lookup optimization"},
     another_instance_owns_fork = {"隔离单元由其他实例持有", "Isolated cell owned by another instance"},
     owned_fork = {"WMP 持有隔离环境单元", "WMP owns isolated environment cell"},
     restored_original_cell = {"原始共享环境单元已接回", "Original shared environment cell restored"},
@@ -175,73 +183,84 @@ local function localized(value, index, dictionary)
     return found and found[index] or words.unknown[index] .. " (" .. scalar(value, index) .. ")"
 end
 
+function M.can_toggle(record)
+    return type(record) == "table" and record.control == "switch"
+end
+
 function M.summary(record, language)
     local index = (language == "en" or language == "en-US" or language == "English") and 2 or 1
     record = type(record) == "table" and record or {}
     local detail = record.message
     return localized(record.status or "not_started", index, states),
-        detail and detail ~= "" and localized(detail, index, messages) or nil
+        detail and detail ~= "" and detail ~= record.status and localized(detail, index, messages) or nil
 end
 
 local function describe(name, record, language, write)
     local index = (language == "en" or language == "en-US" or language == "English") and 2 or 1
     record = type(record) == "table" and record or {}
     local function line(key, value) write((words[key] or words.unknown)[index] .. ": " .. value) end
-    local function field(key, object, label) line(label or key, scalar(object[key], index)) end
+    local function field(key, object, label)
+        if object[key] ~= nil then line(label or key, scalar(object[key], index)) end
+    end
     local function flag(key, value, on, off)
-        line(key, type(value) == "boolean" and (value and words[on] or words[off])[index] or words.missing[index])
+        if type(value) == "boolean" then line(key, (value and words[on] or words[off])[index]) end
     end
     local function layer(key, value, retry)
         if retry then value = value == 1 and 2 or value == 2 and 1 or value end
-        line(key, value == nil and words.missing[index] or localized(value, index, layers))
+        if value ~= nil then line(key, localized(value, index, layers)) end
     end
     line("status", localized(record.status or "not_started", index, states))
-    if record.message and record.message ~= "" then line("message", localized(record.message, index, messages)) end
+    if record.runtime_source then line("source", localized(record.runtime_source, index, words)) end
+    if record.control == "read_only" then write(words.read_only[index]) end
+    if record.message and record.message ~= "" and record.message ~= record.status then
+        line("message", localized(record.message, index, messages))
+    end
     if record.observation then line("observation", localized(record.observation, index, words)) end
 
     if name == "lifetimeguard" then
         local full = type(record.runtime) == "table"
         local r = full and record.runtime or record
         field("requested_enabled", record, "requested")
-        field("active", record, "wmp_active")
+        if M.can_toggle(record) then field("active", record, "wmp_active") end
         field("restart_required", record, "restart")
         if record.activity_unknown then field("activity_unknown", record, "uncertain") end
         field("source_version", record)
-        line("source", localized(record.runtime_source or "unknown", index, words))
-        if record.runtime_source == "standalone" then write(words.partial_export[index])
-        elseif not full then write(words.old_export[index]) end
         if full then field("available", r, "runtime_available") end
         field("stats_abi", r)
         if record.external_present then field("external_loaded", record) end
         local file = r.file_state or r.install_state
         local resource = r.resource_state or r.resource_install_state
         local retry = r.retry_state or r.retry_install_state
-        local mode = "missing"
+        local mode
         if r.lifecycle_available == false then mode = "not_ready"
         elseif r.lifecycle_available == true and (file == 1 or resource == 1) then
             if r.loading == true then mode = "loading_mode"
             elseif r.loading == false then
-                if r.gameplay_retry == true and retry == 2 then mode = "gameplay_mode"
+                if r.gameplay_retry == nil then mode = "normal_mode"
+                elseif r.gameplay_retry == true and retry == 2 then mode = "gameplay_mode"
                 elseif r.gameplay_retry == false or retry ~= nil and retry ~= 2 then mode = "idle_mode" end
             end
         end
-        line("mode", words[mode][index])
+        if mode then line("mode", words[mode][index]) end
         layer("file", file)
         layer("resource", resource)
         layer("retry", retry, true)
         flag("lifecycle", r.lifecycle_available, "available", "unavailable")
         local entry = ({[0]="not_ready", [1]="native_hook", [2]="fallback_hook"})[r.resource_mode]
-        line("entry", entry and words[entry][index] or r.resource_mode == nil and words.missing[index]
-            or localized(r.resource_mode, index, {}))
+        if r.resource_mode ~= nil then
+            line("entry", entry and words[entry][index] or localized(r.resource_mode, index, {}))
+        end
         flag("cleanup", r.loose_cleanup_ready, "cleanup_ready", "cleanup_unavailable")
         for _, key in ipairs({"loose_cleanup_pairs", "active_leases", "retry_inflight", "gameplay_queued", "retry_backoffs",
             "retry_events_dropped", "retry_queued", "retry_recovered", "retry_failed", "deferred_closes", "texture_recoveries",
             "guarded_requests", "completed_requests", "replayed_closes", "unpaired_requests", "registry_collisions"}) do field(key, r) end
         for _, key in ipairs({"resource_create_status", "resource_enable_status", "retry_create_status", "retry_enable_status"}) do
-            line(key, r[key] == 2147483647 and words.not_attempted[index] or scalar(r[key], index))
+            if r[key] ~= nil then line(key, r[key] == 2147483647 and words.not_attempted[index] or scalar(r[key], index)) end
         end
         for _, key in ipairs({"initialize_state", "iat_state", "lifecycle_state", "loading_generation", "cleanup_profile_failure"}) do field(key, r) end
-        line("failure_log", "data/" .. (record.runtime_source == "standalone" and "DStorageFileLifetimeGuard" or "WMPLifetimeGuard") .. "/failures.log")
+        if record.external_loaded or M.can_toggle(record) then
+            line("failure_log", "data/" .. (M.can_toggle(record) and "WMPLifetimeGuard" or "DStorageFileLifetimeGuard") .. "/failures.log")
+        end
     elseif name == "sks" then
         field("enabled", record)
         field("installed", record)
@@ -252,8 +271,7 @@ local function describe(name, record, language, write)
             local detail = companion[key]
             if record[key] == false then line(key, states.disabled[index])
             elseif type(detail) == "table" and type(detail.bound) == "boolean" then flag(key, detail.bound, "bound", "original_path")
-            elseif record[key] == true then line(key, words.requested_feature[index])
-            else line(key, words.missing[index]) end
+            elseif record[key] == true and record.companion then line(key, words.requested_feature[index]) end
         end
         if type(companion.streaming_cleanup) == "table" then
             for _, key in ipairs({"skipped_full_gc", "already_released", "original_calls"}) do field(key, companion.streaming_cleanup) end
@@ -267,7 +285,8 @@ local function describe(name, record, language, write)
         if record.last_error then field("last_error", record) end
         if record.native_unload then line("native_unload", localized(record.native_unload, index, states)) end
     elseif name == "bonesystem" then
-        for _, key in ipairs({"enabled", "active", "external_active", "skipped_calls", "other_cells_unchanged", "original_cell_connected", "restored", "closed"}) do field(key, record) end
+        if M.can_toggle(record) then field("enabled", record); field("active", record) end
+        for _, key in ipairs({"skipped_calls", "other_cells_unchanged", "original_cell_connected", "restored"}) do field(key, record) end
         if record.activity_unknown then field("activity_unknown", record, "uncertain") end
     end
 end

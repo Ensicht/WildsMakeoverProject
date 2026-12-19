@@ -50,7 +50,7 @@ local function cache_value(value)
 end
 
 function Source.new(sdk, storage)
-    local ok, raw = pcall(storage.load, PATH)
+    local ok, raw = pcall(storage.load_cache or storage.load, PATH)
     local cache = ok and cache_value(raw)
     return setmetatable({sdk=sdk, storage=storage, snapshot=cache or nil,
         status=cache and "cached" or "awaiting_save", cached_at_start=cache ~= nil and cache ~= false}, Source)

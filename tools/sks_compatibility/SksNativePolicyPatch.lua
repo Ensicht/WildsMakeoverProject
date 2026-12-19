@@ -3,12 +3,18 @@ local function native_expression_policy(get, plan)
     local helper = 'local __wmp_native_policy = require("WMPDependencyCompatibility.SksNativePolicy")\n'
     local actors, av = get(names.actors), {}
     local tick = member(actors, "tick", av)
-    find(actors, "pcall(@driver, @rigs[@i], @options", av, tick)
+    actor_driver(actors, av, tick, "driver")
     local drive = actors:func("local function @driver(", nil, av)
     params(actors, drive, av, "rig", "options", "index")
     local ready = find(actors, "if not @valid(@rig) then return false end", av, drive)
     local bind = find(actors, "if @rig.params == nil and @rig.bind_keys then", av, drive)
-    local check = find(actors, "if @update and not @first and @options.paused and @options.paused(@rig) then @update = false end", av, drive)
+    local scene_guard = ""
+    local check = find(actors, "if @update and not @first and @options.paused and @options.paused(@rig) then @update = false end", av, drive, true)
+    if not check then
+        params(actors, drive, av, "rig", "options", "index", "scene")
+        check = find(actors, "if @update and not @first and not @scene and @options.paused and @options.paused(@rig) then @update = false end", av, drive)
+        scene_guard = "not @scene and "
+    end
     local enabled = find(actors, "if @options.expression_enabled ~= false then", av, drive)
     find(actors, "@writer.write_target(@target, @out, false, @options.epsilon, @target.base,", av, drive)
     assert(ready.last < bind.first and bind.last < check.first and check.last < enabled.first,
@@ -23,7 +29,7 @@ local __wmp_native_expression = @options.expression_enabled ~= false and __wmp_n
     add(plan, names.actors, actors, "replace", bind,
         "if __wmp_native_expression and @rig.params == nil and @rig.bind_keys then", av)
     add(plan, names.actors, actors, "replace", check, [[
-if @update and not @first and __wmp_native_policy.visible_paused(__wmp_native_mode, @options.paused, @rig) then
+if @update and not @first and ]] .. scene_guard .. [[__wmp_native_policy.visible_paused(__wmp_native_mode, @options.paused, @rig) then
     @update = false
 end]], av)
     add(plan, names.actors, actors, "replace", enabled, "if __wmp_native_expression then", av)
@@ -97,4 +103,42 @@ M.features[#M.features + 1] = {
     id = "native_expression_policy",
     modules = {names.actors, names.api},
     patch = native_expression_policy,
+}
+
+-- Independent bindings are cached separately. Their native scan keys omit the
+-- source switches. Use the existing settings event and recalculate gains only.
+local function actor_source_controls(get, plan)
+    local actors, av = get(names.actors), {}
+    local tick = member(actors, "tick", av)
+    actor_driver(actors, av, tick, "driver")
+    local fields = find(actors, [[@raw.expression, @raw.eye_settings, @raw.gains, @raw.scales =
+        @expression, @eyes, @gains, @scales]], av)
+    local tune = find(actors, [[@expr.channel_gains(@program, @expression, @eyes.sets,
+        @options.sources or {}, @gains, @scales)]], av)
+    assert(tune.last < fields.first and fields.last < tick.header.first, "unexpected tuning order")
+    local api, pv = get(names.api), {}
+    import(api, core .. "ActorInstances", "actors", pv)
+    local toggled = find(api, [[if @arg.key == "expression_shape_enabled" or @arg.key == "expression_bone_enabled" then
+        @recompute() @state() end]], pv)
+    local compute = find(api, "@recompute()", pv, toggled)
+    local setup = api:func("local function @recompute(", nil, pv)
+    find(api, [[local @sw = @sources() @reads.off = @sw.bones and not @sw.bone]], pv, setup)
+    local update = api:func("local function @sources(", nil, pv)
+    assert(update.finish < setup.header.first and setup.finish < compute.first, "source controls changed scope")
+    add(plan, names.actors, actors, "before", tick.header, [[
+function @api.wmp_update_sources(sources)
+    for _, rig in ipairs(@rigs) do
+        if rig.scales and rig.expression and rig.eye_settings and rig.prog then
+            @expr.channel_gains(rig.prog, rig.expression, rig.eye_settings.sets, sources, rig.gains, rig.scales)
+        end
+    end
+end
+]], av)
+    add(plan, names.api, api, "after", compute, "@actors.wmp_update_sources(@sources())", pv)
+end
+
+M.features[#M.features + 1] = {
+    id = "actor_source_controls",
+    modules = {names.actors, names.api},
+    patch = actor_source_controls,
 }

@@ -13,12 +13,14 @@ local function fixture(options)
         function value:get_address() return self.id end
         return value
     end
+    local resource_type
     local function holder(kind, path)
         local value = object()
         value.path, value.kind = path, kind
         function value:add_ref() self.refs=(self.refs or 0)+1 end
         function value:call(method) assert(method=="get_ResourcePath"); return self.path_readback or self.path end
         function value:get_type_definition()
+            if kind=="Skeleton" then return resource_type end
             return {get_full_name=function() return "via.motion."..kind.."ResourceHolder" end,get_size=function() return 24 end}
         end
         function value:read_qword(offset) assert(offset==16); return self.path and #self.path+1000 end
@@ -86,7 +88,7 @@ local function fixture(options)
         seen.scan(rows,native)
         return rows
     end
-    local scope={native=native,paths=paths,skeleton=skeleton,rig=rig,layer=layer,holder=holder,
+    local scope={policy=options.policy,native=native,paths=paths,skeleton=skeleton,rig=rig,layer=layer,holder=holder,
         selected_actor=actor,no_rig=options.no_rig,empty_rig=options.empty_rig}
     setmetatable(scope,{__index=_G})
     local tick=assert(load([[
@@ -99,8 +101,18 @@ local function fixture(options)
             assert(kind=="skel")
             component:call("set_SkeletonResourceHandle",holder("Skeleton",path))
         end
+        local settings = policy
         local function update_actor(a)
+            if settings and settings.NPC==false then return end
             if not a.body or a.applied and a.worn then return end
+            if a.test_source then
+                a.src={kind=a.test_source.kind,skel=a.test_source.skel,cfg=a.test_source.cfg,t=a.test_source.t}
+                set_if_needed("skel",a.cs,a.src.skel)
+                set_feet(a,a.src.skel)
+                a.native_steps=(a.native_steps or 0)+1
+                if not a.await_face then a.worn,a.applied="same-outfit","loaded" end
+                return
+            end
             if a.test_stock then
                 set_if_needed("skel",a.cs,a.test_author_path or a.own_skel)
                 a.native_steps=(a.native_steps or 0)+1
@@ -115,7 +127,7 @@ local function fixture(options)
         end
         return function(a) native.scan(); update_actor(a) end
     ]],"@UnifiedBonesystem.lua","t",scope))()
-    local resource_type={get_full_name=function() return "via.motion.SkeletonResourceHolder" end,
+    resource_type={get_full_name=function() return "via.motion.SkeletonResourceHolder" end,
         get_size=function() return 24 end,get_parent_type=function()
             return {get_full_name=function() return "via.ResourceHolder" end,get_size=function() return 24 end}
         end}
@@ -358,3 +370,48 @@ mount_stock()
 f.tick()
 assert(f.skeleton.holder.path==paths.bone,"a released WMP owner must return control to UBS")
 print("PASS UBS own fallback preserves only the current verified WMP stock rig and keeps author updates")
+
+do
+    local cfg={NPC=true,Enabled=true}
+    local f=fixture({policy=cfg})
+    assert(f.api.npc_bones_enabled())
+    cfg.NPC=false
+    assert(not f.api.npc_bones_enabled())
+    cfg.NPC=true; cfg.Enabled=false
+    assert(not f.api.npc_bones_enabled())
+    cfg.Enabled=true; cfg.Multiplayer=false
+    assert(f.api.npc_bones_enabled())
+    cfg.NPC=nil
+    assert(f.api.npc_bones_enabled() and fixture({}).api.npc_bones_enabled())
+end
+print("PASS only explicit author NPC or global disable pauses NPC skeleton work")
+
+-- 旧套装在 UBS 留下脸对象地址。新套装没有隐藏配置，不能继承这项旧监视。
+do
+    local function replay(scoped,same,cfg)
+        local f=fixture()
+        local body="ch03_074_0002"
+        f.chest.name=body
+        assert(f.api.dependency_issue()==nil)
+        f.env.WildsMakeoverProject={owns_npc_outfit=function(root,name)
+            return scoped and root==f.root and name==body end}
+        f.actor.test_source={kind="lbs",skel="UniBonesystem/lbs/Example_f.fbxskel",
+            cfg=cfg and "Own" or nil,t=cfg and {BindFace=true} or nil}
+        local key=f.parts:call("getPartsObject",935285574):get_address()
+        f.actor.face_addr=same and key or -1
+        f.actor.applied=nil
+        for i=1,30 do
+            f.tick()
+            if f.actor.face_addr and f.actor.face_addr~=key then f.actor.applied=nil end
+        end
+        return f,key
+    end
+    local shown=assert(replay(true,false,false))
+    assert(shown.actor.native_steps==1 and not shown.actor.face_addr,"previous face kept resetting the whole outfit")
+    assert(shown.api.outfit_profile(shown.root,shown.chest).FbxPath==shown.actor.src.skel)
+    local current,id=replay(true,true,false)
+    assert(current.actor.face_addr==id and current.actor.native_steps==1)
+    assert(replay(false,false,false).actor.face_addr==-1)
+    assert(replay(true,false,true).actor.face_addr==-1)
+    print("PASS UBS face lifetime, native preset with no hiding, live address, other owners and authored hiding")
+end

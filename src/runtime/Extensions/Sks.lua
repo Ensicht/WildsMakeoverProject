@@ -71,11 +71,12 @@ function Sks.factory(bridge)
 
     function Client:snapshot()
         local result = bridge.status()
+        result.runtime_source, result.control = "bundled", "switch"
         result.started, result.closed, result.owned = self.started, self.closed, active_client == self
         result.enabled = self.desired
         result.status = self.closed and "closed" or not self.started and "not_started"
             or not self.desired and "optimization_disabled_policy_active"
-            or result.sks == "companion_loaded" and "ready"
+            or result.sks == "companion_loaded" and (result.policy_active and "working" or "companion_loaded")
             or result.sks == "loaded_without_companion" and "sks_companion_missing" or "waiting_sks_normal"
         return result
     end

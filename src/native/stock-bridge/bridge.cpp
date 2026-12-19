@@ -1,8 +1,6 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <vector>
 #include <string>
 #include <cstddef>
@@ -129,48 +127,51 @@ reframework_plugin_initialize(const REFrameworkPluginInitializeParam *param) {
     return true;
 }
 
-// Re-read the current private state under the host lock; never retain an old state.
-extern "C" __declspec(dllexport) int wmp_bonesystem_bootstrap(lua_State *main_state) {
-    if (!api)
-        return 0;
+// The host supplies the registrar. No Lua state or game object survives this call.
+// 入口随原生桥一起构建。旧的散装入口即使还在磁盘上也不再读取。
+static constexpr unsigned char bootstrap[] = {
+#include "WMPPrivateBootstrap.inc"
+};
+
+extern "C" __declspec(dllexport) const char *wmp_bonesystem_dispatch_checked(
+    lua_State *main_state, bool (*prepare)(lua_State *)) noexcept try {
+    if (!api) return "bonesystem_bridge_not_initialized";
     HMODULE module = GetModuleHandleW(L"BoneSystem.dll");
+    if (!module) return "bonesystem_not_loaded";
     wchar_t path[32768]{};
     std::string hash;
-    if (!module || !GetModuleFileNameW(module, path, 32768) || !hash_file(path, hash) ||
-        hash != expected_hash) {
-        api->log_error("[WMPBoneSystemBridge] refused: original BoneSystem 26.2.10.2 SHA-256 required");
-        return 0;
-    }
+    auto length = GetModuleFileNameW(module, path, 32768);
+    if (!length || length >= 32768 || !hash_file(path, hash))
+        return "bonesystem_file_unreadable";
+    // These private entry points only belong to the verified upstream binary.
+    if (hash != expected_hash) return "bonesystem_host_incompatible";
     auto base = reinterpret_cast<uintptr_t>(module);
-    if (!same_entry_bytes(base, path)) {
-        api->log_error(
-            "[WMPBoneSystemBridge] refused: loaded BoneSystem entry points differ from original file");
-        return 0;
-    }
-    auto state_slot = reinterpret_cast<void *>(base + stock_vm::state_rva);
-    if (!stock_vm::readable(state_slot, sizeof(void *)))
-        return 0;
-    std::ifstream input("reframework/autorun/WMPBoneSystemBridge/bootstrap.lua", std::ios::binary);
-    std::string code((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    if (!input || code.empty() || code.size() > 65536) {
-        api->log_error("[WMPBoneSystemBridge] missing/invalid bootstrap.lua");
-        return 0;
-    }
+    if (!same_entry_bytes(base, path)) return "bonesystem_entry_mismatch";
+    auto slot = reinterpret_cast<void *>(base + stock_vm::state_rva);
+    if (!stock_vm::readable(slot, sizeof(void *))) return "bonesystem_state_unavailable";
+
     std::string error;
-    bool ok = false;
     {
         LuaLock lock;
-        void *state = stock_vm::read<void *>(state_slot, 0);
-        ok = state && state != main_state;
-        if (ok)
-            ok = stock_vm::run(base, state, code.data(), code.size(), true, error);
-        else
-            error = "BoneSystem private state is unavailable or equals main state";
+        void *state = stock_vm::read<void *>(slot, 0);
+        if (!state || state == main_state) return "bonesystem_state_unavailable";
+        if (stock_vm::top(state) < 0 || !prepare || !prepare(static_cast<lua_State *>(state)))
+            return "bonesystem_private_registration_failed";
+        if (!stock_vm::run(base, state, reinterpret_cast<const char *>(bootstrap),
+                           sizeof(bootstrap), true, error)) {
+            api->log_error("[WMPBoneSystemBridge] bootstrap failed: %s", error.c_str());
+            return "bonesystem_private_start_failed";
+        }
     }
-    if (ok)
-        api->log_info(
-            "[WMPBoneSystemBridge] ready: original closures attached in BoneSystem private state");
-    else
-        api->log_error("[WMPBoneSystemBridge] bootstrap failed: %s", error.c_str());
+    api->log_info("[WMPBoneSystemBridge] ready: original closures attached in BoneSystem private state");
+    return nullptr;
+} catch (...) {
+    return "bonesystem_bridge_exception";
+}
+
+// Older hosts expect a Lua result count, including during an uninstall handshake.
+extern "C" __declspec(dllexport) int wmp_bonesystem_dispatch(lua_State *state, bool (*prepare)(lua_State *)) {
+    const auto reason = wmp_bonesystem_dispatch_checked(state, prepare);
+    if (api && reason) api->log_error("[WMPBoneSystemBridge] failed: %s", reason);
     return 0;
 }

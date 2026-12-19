@@ -834,6 +834,78 @@ equal(newly_enabled.baseline_reads(),0,"first assignment and cancellation avoid 
 equal(newly_enabled.driver.count,0,"cancelled first assignment retires projection ownership")
 print("PASS retained original to first live assignment and cancellation without side-loading")
 
+-- The engine can pass the original again to recreate and then setup, even
+-- when the first setup already accepted WMP's live input. During a saved
+-- catalog refresh this state might never have had a published replacement.
+do
+    for _, data in ipairs({{alma,alma_path,alma_source},{nata,nata_path,nata_path}}) do
+        local id,asset,uri=table.unpack(data)
+        local a=assemble({})
+        a.plan.states={{npc=id,asset=asset,source_visual=uri}}
+        local input=visual(id,1,9,0)
+        input.uri=uri
+        local f=live_fixture(a,id,input,{scene_npc=true,typed_key=true,not_loaded=true,baseline_pending=true})
+        -- REF uses string keys in the normal live-observation queue.
+        f.who.id=tostring(f.who.id)
+        f.driver.api=setmetatable({identity=function(o) if o then return tostring(o.id) end end},{__index=f.driver.api})
+        f.driver.native.reload_status=function(self,actor,token)
+            equal(actor,id)
+            equal(token.owner,self:key(f.who))
+            equal(token.actor,f.who.id)
+            equal(token.input,tostring(f.who.current.id))
+            return true
+        end
+        f.who.current=input
+        equal(request_live(f,{outfits={[id]=true}}).status,"not_loaded")
+        f.options.not_loaded=false
+        local first=accept(f.driver,f.who,input)
+        local expected=first.replacement
+        equal(f.baseline_reads(),0)
+        equal(chest_id(expected),99)
+        for _,event in ipairs({"recreate","setup","recreate"}) do
+            local tx,why=f.driver:prepare(event,f.who,input)
+            assert(tx, event .. " lost retained stock input: " .. tostring(why))
+            f.driver:attach(tx)
+            if event=="recreate" then
+                -- The controller can forward its received input to setup.
+                local child=accept(f.driver,f.who,tx.replacement)
+                equal(child.replacement,expected,"nested setup must not clone again")
+            else
+                f.who.current=tx.replacement
+            end
+            f.driver:finish(tx,true)
+            assert(tx.accepted and tx.reused,"same live input must remain accepted")
+            equal(f.who.current,expected,"same original must not trigger a second clone")
+        end
+        equal(f.baseline_reads(),0,"accepted stock input does not require a private baseline")
+        f.advance(); f.reload:work()
+        equal(f.reload.rows[id].status,"applied")
+        equal(f.requests(),0,"no extra native reload is needed")
+        equal(f.driver.count,1)
+        equal(f.driver.stats.built,1)
+        f.service.select=function() return nil,"disabled",7 end
+        request_live(f,{outfits={[id]=true}})
+        equal(f.who.current,input,"restore to the original seen by the game")
+        equal(f.baseline_reads(),0)
+    end
+    -- A different incoming object does not inherit the previous receipt
+    -- just because it advertises the same URI.
+    local a=assemble({})
+    a.plan.states={{npc=alma,asset=alma_path,source_visual=alma_source}}
+    local changed=live_fixture(a,alma,retained_original,{baseline_pending=true})
+    changed.who.current=retained_original
+    request_live(changed,{outfits={[alma]=true}})
+    local another=visual(alma,1,9,0)
+    another.uri=alma_source
+    local before=changed.who.current
+    local tx,reason=changed.driver:prepare("recreate",changed.who,another)
+    equal(tx,nil)
+    equal(reason,"baseline_pending")
+    equal(changed.who.current,before)
+    equal(changed.baseline_reads(),1)
+end
+print("PASS repeated native original after late first setup, retained on two NPCs")
+
 do
     local untouched=live_fixture(retained_assembly,alma,retained_original)
     untouched.who.current=retained_original
@@ -1072,6 +1144,114 @@ for _, options in ipairs({{accept=false},{no_hook=true}}) do
     equal(original.refs,source_refs,"unaccepted projection releases its baseline reference")
 end
 print("PASS explicit hook rejection and missing hook cannot report success")
+
+
+do
+    local late = live_fixture(assemble({{alma,alma_source}}),alma,adopted_original,
+        {baseline_pending=true,not_loaded=true,scene_npc=true,typed_key=true})
+    local info = request_live(late,{outfits={[alma]=true},faces={[alma]=true}})
+    equal(info.status,"not_loaded","no NPC yet")
+    late.who.current = generated
+    local tx, reason = late.driver:prepare("setup",late.who,generated)
+    equal(tx,nil,"no destructive rebuild from an incomplete source")
+    equal(reason,"baseline_pending","original asset is still pending")
+    equal(late.reload:report().pending,true,"preserve the pending event for a later scene actor")
+    late.advance();late.reload:work()
+    equal(late.requests(),0,"wait for actual owner")
+    late.options.not_loaded = false
+    late.advance();late.reload:work()
+    equal(late.requests(),0,"no rebuild until baseline ready")
+    late.options.baseline_pending=false
+    late.advance();late.reload:work()
+    equal(late.requests(),1,"consume the deferred edit when the source is ready")
+    equal(late.options.edit_face,true,"deferred edit retains the face setting")
+    equal(chest_id(late.who.current),99,"new outfit applies after late baseline arrival")
+    late.advance();late.reload:work()
+    equal(late.requests(),1,"no duplicate rebuild")
+    equal(late.reload:report().pending,false,"finish once")
+end
+
+
+for _,variation in ipairs({"accepted","scene","superseded","owner","wrong_asset"}) do
+    local env = live_fixture(assemble({{alma,alma_source}}),alma,adopted_original,
+        {baseline_pending=true,not_loaded=true,scene_npc=true,typed_key=true})
+    request_live(env,{outfits={[alma]=true}})
+    env.who.current=generated
+    env.options.not_loaded=false
+    local tx, reason=env.driver:prepare("setup",env.who,generated)
+    equal(tx,nil,"original baseline still loading")
+    equal(reason,"baseline_pending","original baseline expected")
+    env.options.baseline_pending=false
+    if variation=="accepted" then
+        local tx=accept(env.driver,env.who,generated)
+        env.who.current=tx.replacement
+    elseif variation=="scene" then
+        env.reload:scene()
+    elseif variation=="owner" then
+        env.who.id="another NPC with same name"
+    elseif variation=="wrong_asset" then
+        env.who.current=adopted_original
+    elseif variation=="superseded" then
+        env.reload:configure({outfits={[alma]=true}})
+    end
+    for _=1,4 do env.advance(); env.reload:work() end
+    equal(env.requests(),variation=="superseded" and 1 or 0,"obsolete reload requested after "..variation)
+    equal(env.reload:report().pending,false,"pending state after "..variation)
+end
+print("PASS late original baseline, current inputs, supersession, cancellation and already accepted appearance")
+
+-- 角色先于捏脸资源出现时，原来的全局热修改任务可能已在空场景结束。
+-- 和晚到的原始外观表一样，等待本次实例的输入，不能把全场重做一遍。
+for _, kind in ipairs({"prefab", "source", "forced", "mismatch", "left", "replaced"}) do
+    local env = live_fixture(assemble({{alma,alma_source}}),alma,adopted_original,
+        {not_loaded=true,scene_npc=true,typed_key=true})
+    if kind=="forced" then
+        -- 原始男性外观使用必选猎人脸的装配入口。
+        local male=visual(alma,0,9,0)
+        male.uri=alma_source
+        env.options.baseline_source=male
+    end
+    local native=env.driver.native
+    local source_ready=native.hunter_face_prefab
+    if kind=="source" then
+        env.options.face_pending=true
+    else
+        native.hunter_face_prefab=function()
+            return nil,kind=="mismatch" and "hunter_face_prefab_mismatch" or "hunter_face_prefab_pending"
+        end
+    end
+    local row=request_live(env,{outfits={[alma]=true},faces={[alma]=true}})
+    equal(row.status,"not_loaded","empty scene has no live mesh yet")
+    env.who.current=generated
+    local input,why=env.driver:prepare("setup",env.who,generated)
+    equal(input,nil,"pending face cannot replace current owner")
+    assert(type(why)=="string",kind.." must report the loading reason")
+    if kind=="mismatch" then
+        assert(why:find("mismatch",1,true))
+        equal(env.reload:report().pending,false,"a mismatched prefab is not a load request")
+    else
+        assert(why:find("pending",1,true),kind.." expected pending, got "..why)
+        equal(env.reload:report().pending,true,"late "..kind.." reuses the owner queue")
+        env.options.not_loaded=false
+        env.advance();env.reload:work()
+        equal(env.requests(),0,"never submit before the prefab or selected face is ready")
+        if kind=="left" then env.reload:scene()
+        elseif kind=="replaced" then env.who.current=adopted_original end
+        native.hunter_face_prefab=source_ready
+        env.options.face_pending=false
+        env.advance();env.reload:work()
+        local accepted=kind~="left" and kind~="replaced"
+        equal(env.requests(),accepted and 1 or 0,"only the same still-current actor receives the edit")
+        env.advance();env.reload:work()
+        equal(env.reload:report().pending,false,"consume the pending ticket once")
+        if accepted then
+            equal(env.reload:report().instances[alma].status,"applied","ready state without a second change")
+            equal(env.options.edit_face,true,"keep face edits through async preparation")
+            equal(chest_id(env.who.current),99,"late face gets the selected chest")
+        end
+    end
+end
+print("PASS live face source, required hunter prefab, conflicting owner and scene retirement")
 
 local pending_live=live_fixture(assemble({{alma,alma_source}}),alma,adopted_original,{baseline_pending=true})
 local pending_input=accept(pending_live.driver,pending_live.who,generated).replacement

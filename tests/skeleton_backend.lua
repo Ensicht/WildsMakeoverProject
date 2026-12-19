@@ -39,6 +39,27 @@ for _, case in ipairs({
 end
 assert(select(2,Backend.select({})) == "skeleton_detection_unavailable")
 
+-- A missing binding is different from an installation with no optional skeleton.
+do
+    local calls = 0
+    local visibility = {session_status=function() calls=calls+1;return "session_file_busy",32 end}
+    local scope = setmetatable({require=function(name)
+        if name=="WildsMakeoverProject.SkeletonBackend" then return Backend end
+        if name=="WildsMakeoverProject.OptionalSkeleton" then
+            return {new=function() return {response={backend={}}} end}
+        end
+        error(name)
+    end},{__index=_G})
+    local C=assert(loadfile("src/runtime/SkeletonClient.lua","t",scope))()
+    local busy=C.new({wmp_visibility_predicate_v1=visibility})
+    assert(busy.response.reason=="skeleton_detection_unavailable" and busy.response.backend.win32==32)
+    assert(busy:dependency_issue()=="session_file_busy" and busy:dependency_issue()=="session_file_busy" and calls==1)
+    local optional=environment(false,false)
+    optional.wmp_visibility_predicate_v1=visibility
+    assert(C.new(optional).provider=="none" and calls==1)
+    assert(C.new({}):dependency_issue()=="skeleton_detection_unavailable")
+end
+
 local definitions = assert(loadfile("src/runtime/Extensions/Registry.lua"))()
 local Manager = assert(loadfile("src/runtime/Extensions/Manager.lua","t",setmetatable({
     require=function(name)
@@ -72,9 +93,9 @@ for _, case in ipairs({{true,false,1},{false,true,0},{false,false,0},{true,true,
     env._G = env
     env.loadfile = function(path)
         if path:match("/SkeletonBackend.lua$") then return function() return Backend end end
-        assert(path:match("/Compatibility/BoneSystemLookupEntry.lua$"))
-        return function() invoked = invoked + 1 end
+        error("unexpected script " .. tostring(path))
     end
+    env.WMPStaticSession.bindings = {bonesystem_lookup_bootstrap = function() invoked = invoked + 1 end}
     setmetatable(env,{__index=_G})
     assert(loadfile("src/runtime/BoneSystemLookupEntry.lua","t",env))()
     assert(invoked == case[3])

@@ -1,4 +1,6 @@
 local Client = {}
+-- 骨架接口异常时保留原生装配、菜单与报告，错误由 skeleton_startup 单独记录。
+Client.allow_degraded_startup = true
 Client.__index = Client
 
 function Client.new(env)
@@ -8,6 +10,12 @@ function Client.new(env)
     end
     return setmetatable({ env = env, sequence = 0, busy = false, ready = false,
         session = tostring(os.time()) .. ":" .. tostring({}), last_error = nil }, Client)
+end
+
+function Client:dependency_issue()
+    local reason = self.last_error
+    if reason and (reason:match("^bonesystem_") or reason == "skeleton_response_missing"
+        or reason == "skeleton_command_write_failed") then return reason end
 end
 
 function Client:stop_for_uninstall()
@@ -31,15 +39,34 @@ function Client:request(operation, settings, startup_skeleton_paths)
     local id = self.session .. ":" .. self.sequence
     local ok, result = pcall(function()
         if not self.loader then
-            local loader, err = self.env.package.loadlib("reframework/plugins/WMPBoneSystemBridge.dll", "wmp_bonesystem_bootstrap")
-            self.loader = assert(loader, err)
+            local session = self.env.WMPStaticSession
+            local bindings = session and session.bindings
+            self.loader = bindings and bindings.wmp_bonesystem_bootstrap
+            if type(self.loader) ~= "function" then
+                self.loader = nil
+                error(bindings and bindings.bonesystem_bridge_incompatible
+                    and "bonesystem_bridge_incompatible" or "bonesystem_bridge_unavailable", 0)
+            end
+            self.exchange = bindings.wmp_bonesystem_exchange
+            self.transport = self.exchange and "memory" or "legacy_files"
         end
-        assert(self.env.json.dump_file("WildsMakeoverProject/Skeleton/Command.json",
-            { id = id, operation = operation, settings = settings, startup_skeleton_paths = startup_skeleton_paths }) ~= false, "skeleton_command_write_failed")
-        self.loader()
-        local response = self.env.json.load_file("WildsMakeoverProject/Skeleton/Response.json")
-        assert(type(response) == "table" and response.id == id and type(response.ok) == "boolean"
-            and type(response.reason) == "string", "skeleton_response_missing")
+        local command = {id=id, operation=operation, settings=settings, startup_skeleton_paths=startup_skeleton_paths}
+        local json, response = self.env.json
+        if self.exchange then
+            -- 只使用本次同步返回值。失败后不能读旧回执或重复执行换装。
+            local reply, reason = self.exchange(json.dump_string(command))
+            if type(reply) ~= "string" then error(reason or "skeleton_response_missing", 0) end
+            response = json.load_string(reply)
+        else
+            -- 旧桥接接口没有内存通道，保留同一套请求编号校验。
+            if json.dump_file("WildsMakeoverProject/Skeleton/Command.json", command) == false then
+                error("skeleton_command_write_failed", 0)
+            end
+            self.loader()
+            response = json.load_file("WildsMakeoverProject/Skeleton/Response.json")
+        end
+        if type(response) ~= "table" or response.id ~= id or type(response.ok) ~= "boolean"
+            or type(response.reason) ~= "string" then error("skeleton_response_missing", 0) end
         return response
     end)
     self.busy = false

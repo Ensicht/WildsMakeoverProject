@@ -16,7 +16,7 @@ local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.2"
+Main.VERSION = "1.3.3"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -208,6 +208,7 @@ function Main:install(entry_us)
         if timing then timing:advance("hunter_modules_and_metadata") end
         local hunter_env = m.Hunters.build_environment(env, self.store, self.pool)
         hunter_env.write_report = write_report
+        hunter_env.wmp_version = Main.VERSION
         if timing then hunter_env.startup_timing = timing end
         if startup_paths then hunter_env.startup_avm_paths = startup_paths.avm end
         hunter_env.handles_lbs = self.skeleton.handles_lbs == true
@@ -383,14 +384,17 @@ function Main:install(entry_us)
         -- NpcDriver owns the input ticket and source reference until natural retirement.
         self.driver = m.NpcDriver.new({ api = api, native = native, projection = m.NpcProjection, assembly = self.assembly,
             types = m.NpcTypes, service = self.service, visibility = visibility, outfit_policy = compatibility,
-            owned_wyverian = env.package.loadlib("reframework/plugins/WMPAdultSupport.dll", "wmp_owned_wyverian") })
+            owned_wyverian = env.WMPStaticSession and env.WMPStaticSession.bindings
+                and env.WMPStaticSession.bindings.wmp_owned_wyverian })
         self.service.native = self.driver
         self.driver.wake = function() self.hunters:wake() end
         self.live_reload = LiveReload.new({driver=self.driver, reader=reader, now=clock,
             variant_outfits=function(id) return self:variant_outfits(id) end,
-            ready=function() return not (self.outfit_sources and self.outfit_sources.job)
-                and not runtime.event_loading and not runtime.wait_fade
-                and not runtime.driver.faulted and not native:loading() end,
+            ready=function()
+                if runtime.driver.faulted then return false, "driver_faulted" end
+                return not (self.outfit_sources and self.outfit_sources.job)
+                    and not runtime.event_loading and not runtime.wait_fade and not native:loading()
+            end,
             complete=function(id,token,revision,submitted)
                 return self:complete_npc_reload(id,token,revision,submitted)
             end,
@@ -573,6 +577,7 @@ function Main:snapshot(full, startup)
         model_lifetime = { available = false, reason = "simple_load" },
         scene_reclamation = full and self.scene_reclamation and self.scene_reclamation:report() or nil,
         skeleton = self.skeleton and self.skeleton.response or nil, errors = self.errors,
+        skeleton_transport = self.skeleton and self.skeleton.transport or nil,
         compatibility = self.compatibility and self.compatibility:snapshot(full == true) or nil,
         expression_policy = self.expression_policy and self.expression_policy:snapshot() or nil,
         performance_configuration = self.performance_configuration,

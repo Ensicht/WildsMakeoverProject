@@ -2,14 +2,14 @@
 -- Inputs are transforms in the same world basis after their native solves.
 local Sole = {}
 
-local function heading(q)
-    local lateral_x = 1 - 2*(q.y*q.y + q.z*q.z)
-    local lateral_z = 2*(q.x*q.z - q.y*q.w)
+local function axes(x, y, z, w)
+    local lateral_x = 1 - 2*(y*y + z*z)
+    local lateral_z = 2*(x*z - y*w)
     local length = math.sqrt(lateral_x*lateral_x + lateral_z*lateral_z)
     if length <= 1e-8 then
         -- At a vertical side axis the forward axis defines the ground heading.
-        lateral_x = 1 - 2*(q.x*q.x + q.y*q.y)
-        lateral_z = -2*(q.x*q.z + q.y*q.w)
+        lateral_x = 1 - 2*(x*x + y*y)
+        lateral_z = -2*(x*z + y*w)
         length = math.sqrt(lateral_x*lateral_x + lateral_z*lateral_z)
     end
     if length > 0 and length < math.huge then
@@ -17,13 +17,21 @@ local function heading(q)
     end
 end
 
+local function heading(q)
+    return axes(q.x,q.y,q.z,q.w)
+end
+
+-- 保留原来的乘加顺序和零项，贴近竖直或含负零时也得到相同的旋转。
+local function product(ax,ay,az,aw,bx,by,bz,bw)
+    return aw*bx+ax*bw+ay*bz-az*by,
+           aw*by+ay*bw+az*bx-ax*bz,
+           aw*bz+az*bw+ax*by-ay*bx,
+           aw*bw-ax*bx-ay*by-az*bz
+end
+
 local function multiply(a, b)
-    return {
-        x=a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,
-        y=a.w*b.y+a.y*b.w+a.z*b.x-a.x*b.z,
-        z=a.w*b.z+a.z*b.w+a.x*b.y-a.y*b.x,
-        w=a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z,
-    }
+    local x,y,z,w = product(a.x,a.y,a.z,a.w,b.x,b.y,b.z,b.w)
+    return {x=x,y=y,z=z,w=w}
 end
 
 local function translate(frame, offset)
@@ -46,14 +54,40 @@ end
 
 -- Compute the heel proxy's rotation relative to the live native ankle.
 -- Instep and Toe already carry the source frame in their private binds.
-function Sole.local_heel(reference, driven)
-    local ax, az = heading(reference)
-    local bx, bz = heading(driven)
+local function heel_values(driven, rx,ry,rz,rw, ax,az)
+    local dx,dy,dz,dw = driven.x,driven.y,driven.z,driven.w
+    local bx,bz = axes(dx,dy,dz,dw)
     if not ax or not bx then return end
     local half = math.atan(az*bx-ax*bz, ax*bx+az*bz)*.5
-    local yaw = {x=0,y=math.sin(half),z=0,w=math.cos(half)}
-    local inverse = {x=-driven.x,y=-driven.y,z=-driven.z,w=driven.w}
-    return multiply(inverse,multiply(yaw,reference))
+    local x,y,z,w = product(0,math.sin(half),0,math.cos(half),rx,ry,rz,rw)
+    return product(-dx,-dy,-dz,dw,x,y,z,w)
+end
+
+function Sole.local_heel(reference, driven)
+    local rx,ry,rz,rw = reference.x,reference.y,reference.z,reference.w
+    local x,y,z,w = heel_values(driven,rx,ry,rz,rw,axes(rx,ry,rz,rw))
+    if x then return {x=x,y=y,z=z,w=w} end
+end
+
+local function same(a,kind,b)
+    return a == b and kind == math.type(b) and (a ~= 0 or 1/a == 1/b)
+end
+
+-- 每只鞋只预计算参考朝向。调用方原地改动参考四元数时重新计算，
+-- 整数零与浮点零相乘的符号规则不同，正负零也会影响 atan 方向。驱动脚踝始终逐帧求解。
+function Sole.bind_heel(reference)
+    local rx,ry,rz,rw = reference.x,reference.y,reference.z,reference.w
+    local ax,az = axes(rx,ry,rz,rw)
+    local tx,ty,tz,tw = math.type(rx),math.type(ry),math.type(rz),math.type(rw)
+    return function(driven)
+        local x,y,z,w = reference.x,reference.y,reference.z,reference.w
+        if not (same(rx,tx,x) and same(ry,ty,y) and same(rz,tz,z) and same(rw,tw,w)) then
+            rx,ry,rz,rw = x,y,z,w
+            ax,az = axes(x,y,z,w)
+            tx,ty,tz,tw = math.type(x),math.type(y),math.type(z),math.type(w)
+        end
+        return heel_values(driven,rx,ry,rz,rw,ax,az)
+    end
 end
 
 function Sole.fit(reference, ankle)

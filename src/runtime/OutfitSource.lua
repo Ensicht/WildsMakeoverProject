@@ -141,6 +141,10 @@ function Source:activate(job, runtime)
     ok, reason = main.replacement.options.changed(before,old_index,main.store.value,main.store.index,changed)
     if not ok then return false, reason end
     self.overridden = self.overridden or changed
+    -- 只在新清单已正式交给两个规则入口后更新诊断。这里不把清单可用算作逐人装配成功。
+    if main.assembly and main.assembly.saved_outfits_deferred then
+        main.assembly.reason = next(catalog.by_id) and "live_catalog_ready" or "live_catalog_empty"
+    end
     self.first, self.applied = false, true
     return true
 end

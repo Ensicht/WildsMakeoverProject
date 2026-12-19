@@ -17,11 +17,13 @@ local deps = {
             rig.W[1], rig.W[2] = 0.55 + count("compute") * 0.05, 0.8
         end,
     },
-    ["ShapeKeySystem_Core.Guard"]={STABLE_FRAMES=1, mesh_ready=function() return true end},
+    ["ShapeKeySystem_Core.Guard"]={STABLE_FRAMES=1, SETTLE_FRAMES=3, mesh_ready=function() return true end,
+        mesh_still_ready=function() note("stable");return true end},
     ["ShapeKeySystem_Core.Writer"]={
         write_target=function(_, weights, _, _, _, mix, skip)
             assert(mix == "sculpt-mix" and skip and skip[2])
             output = {weights[1], weights[2]}
+            return 1, 0
         end,
         set_weight=function(_, index, weight)
             manual[index] = weight
@@ -82,11 +84,13 @@ assert(companion.registration_changed("additional") and count("native_admission"
 
 local view = env.require("WMPDependencyCompatibility.SksView")
 local actor = assert(loadfile(directory .. "/ShapeKeySystem_Core.ActorInstances.lua", "t", env))()
-actor.init({
+local scene_active = false
+local adapter = {
     primary_scene_face=true, additional_faces=function() error("unexpected actor discovery") end,
-    skip_empty_actors=true, rewrite_active_weights=true, instances_ready=function() return true end,
+    skip_empty_actors=true, rewrite_active_weights=true, instances_ready=function() return true, scene_active end,
     bind=function() note("bind"); return {} end,
-})
+}
+actor.init(adapter)
 
 local function upvalue(fn, name)
     for i = 1, math.huge do
@@ -148,6 +152,21 @@ upstream_paused = false
 step(paused)
 assert(count("upstream_view") == 2 and count("compute") == 3 and previous ~= paused.W[1])
 assert(count("policy_require") == 1, "compatibility helper was resolved again while driving actors")
+
+-- The newer actor loop has an idle fast path and bypasses the gameplay view test in scenes.
+if count("stable") > 0 then
+    local empty = new_rig(nil)
+    adapter.actor_search = {written=function() note("written") end}
+    empty.actor, empty.targets, empty.manual = nil, {}, {}
+    local p = count("policy")
+    step(empty)
+    assert(count("policy")==p and count("written")==0 and empty.params==nil)
+    upstream_paused, scene_active = true, true
+    step(paused)
+    assert(count("upstream_view")==2 and count("compute")==4 and count("written")==1)
+    upstream_paused, scene_active = false, false
+    adapter.actor_search = nil
+end
 
 deps["ShapeKeySystem_Core.MotionScan"] = {
     new=function() return {} end,

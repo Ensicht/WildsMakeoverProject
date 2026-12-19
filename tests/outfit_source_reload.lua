@@ -49,7 +49,7 @@ local function fixture(options)
     local saved={status="ready",snapshot={schema="wmp.saved-outfits.v1",role=0,rows={row}}}
     function saved:refresh()
         self.status=env.save_ready and "ready" or "awaiting_save"
-        if env.save_ready then self.snapshot={schema="wmp.saved-outfits.v1",role=env.role,rows={Values.copy(row)}} end
+        if env.save_ready then self.snapshot={schema="wmp.saved-outfits.v1",role=env.role,rows=env.empty and {} or {Values.copy(row)}} end
         return env.save_ready
     end
     function saved:index(prefixes)
@@ -153,8 +153,20 @@ end
 
 do
     local e,m=fixture({source="saved",frozen="saved",deferred=true})
-    m.outfit_sources:refresh();e.finish()
+    m.assembly.stage, m.assembly.reason="deferred","waiting_for_saved_outfits"
+    e.save_ready=false
+    m.outfit_sources:refresh();e.tick()
+    assert(m.assembly.reason=="waiting_for_saved_outfits" and e.requests==0)
+    e.save_ready=true;e.finish()
     assert(e.display.Body.id==57 and m.outfit_sources.overridden,"uncached saved startup still needed a restart")
+    assert(m.assembly.reason=="live_catalog_ready" and m.assembly.stage=="deferred")
+    e.empty=true;m.outfit_sources:refresh();e.finish()
+    assert(not e.display and m.assembly.reason=="live_catalog_empty","empty catalog retained a previous outfit")
+    e.empty=false;m.outfit_sources:refresh();e.finish()
+    assert(e.display.Body.id==57 and m.assembly.reason=="live_catalog_ready")
+    local count=e.requests
+    m.outfit_sources:refresh();e.finish()
+    assert(e.requests==count,"refreshing the unchanged save rebuilt existing outfits")
 end
 
 do
