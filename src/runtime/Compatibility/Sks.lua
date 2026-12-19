@@ -68,6 +68,25 @@ function M.allow_native_sks_admission(subject)
     return decide(native_admission, subject)
 end
 
+-- 私有批次只合并已识别玩家的纯数值入队。实际提交仍按当前策略核验。
+local admit_mesh = M.allow_native_sks_admission
+function M.can_queue_player_weights(subject)
+    if not installed or not enabled or context_failed or not policy or not native_admission
+        or M.allow_native_sks_admission ~= admit_mesh or policy.allow_native_sks_admission ~= native_admission
+        or type(policy.cached_sks_player) ~= "function" then return false end
+    local ok, value = pcall(policy.cached_sks_player, policy, subject)
+    return ok and value == true
+end
+
+-- 只用于已经准入的一次私有数值批次。普通表达式、挂起、唤醒和出画策略不复用该结果。
+function M.can_queue_batch_weights(subject)
+    if not installed or not enabled or context_failed or not policy or not native_admission
+        or M.allow_native_sks_admission ~= admit_mesh or policy.allow_native_sks_admission ~= native_admission
+        or type(policy.cached_sks_weight_owner) ~= "function" then return false end
+    local ok, value = pcall(policy.cached_sks_weight_owner, policy, subject)
+    return ok and value == true
+end
+
 function M.native_sks_mode(subject)
     if not installed or context_failed or not native_mode then return nil end
     local ok, mode = pcall(native_mode, policy, subject, enabled)
@@ -118,6 +137,14 @@ function M.scene_lifetime()
         and type(rawget(lifetime, "begin")) == "function" and type(rawget(lifetime, "state")) == "function"
         and type(rawget(lifetime, "drain")) == "function"
         and type(rawget(lifetime, "cancel")) == "function" then return lifetime end
+end
+
+-- 已加载且已接管场景生命周期时才读取当前表情接口。这里不会提前加载外部脚本。
+function M.scene_face_hold()
+    local modules = package and package.loaded
+    if M.scene_lifetime() and type(modules) == "table" then
+        return rawget(modules, "ShapeKeySystem_Core.FaceHold")
+    end
 end
 
 local startup

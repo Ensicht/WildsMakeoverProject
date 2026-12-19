@@ -89,7 +89,7 @@ local Binding = assert(loadfile(path.."NpcAdultSoleBinding.lua","t",setmetatable
     Quaternion={new=function(w,x,y,z) return quat(x,y,z,w) end}
 },{__index=_G})))()
 local function address(j) return j end
-local function fixture(math_api,profile)
+local function fixture(math_api,profile,access)
     local state = {reads=0,writes=0,current=true}
     local root = {}
     for _,side in ipairs({"L","R"}) do
@@ -116,10 +116,66 @@ local function fixture(math_api,profile)
             return {call=write}
         end}
     end}
-    local function owns() return state.current end
-    function state.bind() return Binding.new(sdk,read,root,owns,math_api,profile) end
+    local function owns()
+        if access then state.probes = (state.probes or 0)+1 end
+        return state.current
+    end
+    if access then sdk.to_ptr = address end
+    function state.bind() return Binding.new(sdk,read,root,owns,math_api,profile,access) end
     state.tick,state.reset = state.bind()
     return state
+end
+
+-- 兼容只有旧式三参数入口的插件。合并检查若已明确要求重绑，禁止重复执行旧提交。
+do
+    local mode, attempts, commits = "ok", 0, 0
+    local profile = reference.idle
+    local access = {
+        actor={}, motion={}, sequence=0,
+        read_bind=function() return true end, read=function() end,
+        rotate_bind=function() return function() error("unexpected submit") end end,
+    }
+    function access.drive(target,owner,source,root,motion,count)
+        if mode=="old" then
+            if root then return end
+            return function(a,b)
+                assert(a==target and b==source)
+                commits=commits+1
+                return true
+            end
+        end
+        assert(root==access.actor and motion==access.motion and count==0)
+        return function(left,right)
+            assert(left==profile.L.foot and right==profile.R.foot)
+            attempts=attempts+1
+            if mode=="unavailable" then return end
+            if mode=="partial" then error("partial") end
+            if mode=="ok" then commits=commits+1; return true end
+            return false,mode
+        end, true
+    end
+    local s=fixture(Sole,profile,access)
+    assert(s.tick()=="applied" and not s.probes and commits==1)
+    for _,reason in ipairs({"rebind","retired"}) do
+        mode=reason
+        assert(s.tick()==reason and not s.probes)
+    end
+    mode=2
+    assert(s.tick()=="pending" and s.probes==1)
+    mode="partial"
+    assert(not pcall(s.tick) and attempts==5 and commits==1 and s.writes==0 and s.probes==1)
+    mode="unavailable"
+    assert(s.tick()=="applied" and s.probes==2 and s.writes==2 and s.reads==2)
+    s.current=false
+    assert(s.tick()=="rebind" and s.writes==2)
+    s.reset()
+    assert(s.writes==2)
+    mode="old"
+    local b=fixture(Sole,profile,access)
+    assert(b.tick()=="applied" and b.probes==1 and commits==2)
+    b.current=false
+    assert(b.tick()=="rebind" and b.probes==2 and commits==2)
+    print("PASS owned heel outcome, fallback, no double commit, legacy interface")
 end
 
 local fallback = {local_heel=original}

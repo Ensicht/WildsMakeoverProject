@@ -16,7 +16,7 @@ local AvmPresets = require("WildsMakeoverProject.AvmPresets")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.4"
+Main.VERSION = "1.3.5-test1"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -285,7 +285,11 @@ function Main:install(entry_us)
             if self.outfit_sources and self.outfit_sources:requested() == "saved" then
                 self.outfit_sources:refresh()
             end
-            if runtime:queue_catalog_warmup() then self.hunters:wake() end
+            local opts = self.expression_policy and self.expression_policy.options
+            local face = SksCompatibility.scene_face_hold
+            local pending = reclamation and face and reclamation:setup_ready(self.driver, runtime,
+                face(), opts and opts.context, face)
+            if runtime:queue_catalog_warmup() or pending then self.hunters:wake() end
         end)
         local value = self.store.value
         local matching = value.face_matching
