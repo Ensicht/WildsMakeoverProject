@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test56"
+CURRENT_VERSION = "1.1.1-test61"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -2333,6 +2333,24 @@ def main():
         code = merge_channels(legacy, code, upstream, channels, results, args.expect_126)
         from replay_sculpt_native import replay as replay_native_sculpt
         results["1.28.0"]["proofs"]["NativeSculpt"] = replay_native_sculpt(legacy, code, official_sources(channels))
+        from DetachedFace import detached_faces, verify_detached, verify_contracts
+        previous = code
+        code = detached_faces(legacy, code)
+        sources = legacy.official_sources()
+        results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
+            "1.24": sources, "1.26": official_sources(upstream), "1.28": official_sources(channels)})
+        old_api = legacy.decisions(code, sources, "1.24.0")
+        results["1.24.0"]["candidate"] = old_api
+        results["1.24.0"]["candidate_matched"] = sum(x["state"] == "matched" for x in old_api.values())
+        for label, raw, emit in (("1.26.0", upstream, write_transformed),
+                                  ("1.28.0", channels, write_channel_sources)):
+            probe = legacy.decisions(code, official_sources(raw), label)
+            old = results[label]["candidate"]
+            if any(probe[name]["state"] != row["state"] for name, row in old.items()):
+                raise ValueError("unexpected feature change on " + label)
+            results[label]["candidate"] = probe
+            results[label]["candidate_matched"] = sum(x["state"] == "matched" for x in probe.values())
+            verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
         version = CURRENT_VERSION
         if not args.readme:
             args.readme = HERE / "README.md"
