@@ -439,7 +439,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "6a65b3617bdcd8bca6dc639ac5354517f140e8958a1cd2dbf9e21edc86c48359",
+      "sha256": "8dace4564a2efd66f2d2779092dd33b4118c8e51bb755982deba4543724e92bb",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
@@ -911,7 +911,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "22755cff30cc353426c54bb33c7a5e6a647bbbeb83922ac167d8f69e04c3c01c",
+      "sha256": "5a0413244e4a7afac18ced1dc70dcc7311ce6ac128cabe0d6136e83c02b926b7",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
@@ -919,7 +919,7 @@
       "source": "assets/runtime/reframework/plugins/WMPStockFaceGate.dll"
     },
     "reframework/plugins/WMPUninstall.exe": {
-      "sha256": "3e0cd8e278d86dd8c0b6c2c36cf25291d26872ddea56bd716081f9bafca2bcdb",
+      "sha256": "1fe50ab08e006db7797243a019dd6b07961e45e1c08b05a974ce68bf0b0aca56",
       "source": "artifacts/native/WMPUninstall.exe"
     },
     "reframework/plugins/WMPVisibility.dll": {

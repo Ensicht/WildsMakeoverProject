@@ -8,15 +8,21 @@
 #include <stdexcept>
 
 namespace fixture {
-DWORD standard_error{}, id_error{}, directory_error{}, volume_error{};
+DWORD id_error{}, directory_error{}, volume_error{};
+unsigned standard_queries{}, volume_queries{}, name_queries{}, id_queries{};
 bool no_junctions{};
 BOOL WINAPI information(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind, LPVOID data, DWORD bytes) {
-    const DWORD reason = kind == FileIdInfo ? id_error : kind == FileStandardInfo ? standard_error : 0;
-    if (reason) { SetLastError(reason); return FALSE; }
+    if (kind == FileStandardInfo) { ++standard_queries; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (kind == FileIdInfo) {
+        ++id_queries;
+        if (id_error) { SetLastError(id_error); return FALSE; }
+    }
     return GetFileInformationByHandleEx(file, kind, data, bytes);
 }
 BOOL WINAPI volume(HANDLE file, LPWSTR label, DWORD size, LPDWORD serial, LPDWORD component,
                    LPDWORD flags, LPWSTR format, DWORD count) {
+    ++volume_queries;
+    if (format || count || label || size) ++name_queries;
     if (volume_error) { SetLastError(volume_error); return FALSE; }
     const auto ok = GetVolumeInformationByHandleW(file, label, size, serial, component, flags, format, count);
     if (ok && flags) {
@@ -59,8 +65,8 @@ int wmain(int argc, wchar_t** argv) try {
                             ERROR_CALL_NOT_IMPLEMENTED, ERROR_INVALID_LEVEL}) {
         id_error = code;
         SessionGuard session(root);
-        require(bool(session) && session.diagnosis().legacy_error == id_error, "old ID blocked registration");
-        require(!session.diagnosis().runtime_only, "missing ID changed working static mode");
+        require(bool(session), "old ID blocked registration");
+        require(!session.runtime_only(), "missing ID changed working static mode");
         id_error = 0;
         busy();
         session.retire();
@@ -70,20 +76,19 @@ int wmain(int argc, wchar_t** argv) try {
     {
         SessionGuard session(root);
         require(bool(session), "live marker unavailable");
-        id_error = standard_error = ERROR_INVALID_PARAMETER;
+        id_error = ERROR_INVALID_PARAMETER;
         busy();
     }
     {
         SessionGuard session(root);
-        require(bool(session) && session.diagnosis().standard_error == 87 && session.diagnosis().legacy_error == 87,
-                "diagnosis lost one of two errors");
+        require(bool(session), "unavailable information classes blocked registration");
         busy();
     }
-    id_error = standard_error = 0;
+    id_error = 0;
     {
         directory_error = ERROR_INVALID_PARAMETER;
         SessionGuard session(root);
-        require(bool(session) && session.diagnosis().directory_error == 87, "directory query prevented registration");
+        require(bool(session) && !session.runtime_only(), "directory query prevented registration");
         require(!CleanupGuard(root), "cleanup accepted unpinned root");
         directory_error = 0;
         busy();
@@ -92,15 +97,19 @@ int wmain(int argc, wchar_t** argv) try {
     {
         no_junctions = true;
         SessionGuard session(root);
-        require(bool(session) && session.diagnosis().runtime_only, "unsupported mount mode");
+        require(bool(session) && session.runtime_only(), "unsupported mount mode");
         no_junctions = false;
         volume_error = ERROR_INVALID_PARAMETER;
         SessionGuard unknown(root);
-        require(bool(unknown) && !unknown.diagnosis().runtime_only && unknown.diagnosis().volume_error == 87,
+        require(bool(unknown) && !unknown.runtime_only(),
                 "unknown capabilities were interpreted as unsupported");
         volume_error = 0;
     }
-    std::cout << "PASS volume capabilities, unknown query keeps existing selection\n";
+    require(standard_queries == 0 && name_queries == 0, "unexpected diagnostic-only query");
+    require(id_queries && volume_queries, "legacy interlock or volume capability probe missing");
+    const auto before_cleanup = volume_queries;
+    require(bool(CleanupGuard(root)) && volume_queries == before_cleanup, "cleanup queried volume capabilities");
+    std::cout << "PASS no diagnostic queries, flag-only volume check, unknown volume preserves static mode\n";
     {
         const auto path = root / L"test.txt";
         std::ofstream(path) << "unrelated";
