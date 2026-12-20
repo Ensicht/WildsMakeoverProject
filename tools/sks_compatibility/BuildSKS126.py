@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test51"
+CURRENT_VERSION = "1.1.1-test53"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1547,7 +1547,8 @@ def replay_split_motion(legacy, sources, upstream, code, control, root, proofs):
     hold = "ShapeKeySystem_Core.FaceHold.lua"
     batch = "WMPDependencyCompatibility.SksAnimatedPoseBatch.lua"
     for script, args in [
-            ("TestSignalLocal", [root/batch]),
+            ("TestPoseRows", [old/batch,root/batch]),
+        ("TestSignalLocal", [root/batch]),
             ("TestSignalMath", [old/"ShapeKeySystem_Core.BoneReads.lua", root/"ShapeKeySystem_Core.BoneReads.lua"]),
             ("TestHoldInputs", [old, root, HERE, "split"]),
             ("ReplayCompactReader", [old/hold, root/hold, root/batch, old/batch, "untrimmed"])]:
@@ -1565,6 +1566,34 @@ def replay_split_motion(legacy, sources, upstream, code, control, root, proofs):
         assert changed[feature]["state"] != "matched"
     for feature in ("expired_source_joints", "held_signal_rows"):
         assert changed[feature]["state"] == "matched"
+
+
+
+def buffered_rows(legacy, source):
+    """Only the private numeric producer and its three consumers change."""
+    def edit(text, old, new):
+        return legacy.edit_helper(text, "SksAnimatedPoseBatch", old, new)
+    reader=(HERE/"PoseRows.lua").read_text("ascii").rstrip()
+    code=edit(source, "local verified_at, can_defer",
+              "local verified_at, can_defer\n"+reader)
+    code=edit(code, "local row = read and read(addr, name)",
+              "local row = read and read_channels(read(addr, name))")
+    code=edit(code, "local row = read and read(binding.face, spec.bone or name)",
+              "local row = read and read_channels(read(binding.face, spec.bone or name))")
+    code=edit(code, "function M.materialize(row)\n    if row[1] == pending then",
+              "function M.materialize(row)\n    if read_channels(row)[1] == pending then")
+    code=edit(code, "if saved.revision ~= revision then\n        saved.revision = revision",
+              "if saved.revision ~= revision then\n        finish_rows(p)\n        saved.revision = revision")
+    block=(HERE/"SksWatchScalar.lua").read_text("ascii").rstrip()
+    branch='        if read then\n'
+    header=block.split(branch)[0]
+    loop='    for i, index in ipairs(saved.watched) do\n'
+    changed=legacy.once(header,loop,'    local buffer = read and type(animated) == "userdata"\n'+loop)
+    return edit(code,header+branch,changed+"""        if buffer then
+            if not prior then prior = {}; p[key] = prior end
+            prior[1], prior[2], prior[3], prior[4] = packed_pose, animated, index, read
+        elseif read then
+""")
 
 
 def merge_channels(legacy, code, upstream, channels, results, required):
@@ -1595,6 +1624,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
                                   (HERE/"BaseHeldSignals.lua").read_text("ascii").rstrip())
     before_motion = add_feature(legacy, before_channels.encode("ascii"), "LiveNativeKeys.lua")
     source = adjust_motion(legacy, source)
+    source = buffered_rows(legacy, source)
     combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]
