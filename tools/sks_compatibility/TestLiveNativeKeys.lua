@@ -72,7 +72,7 @@ local function new(program)
         for k in pairs(cache()) do n=n+1 end
         assert(n<=16)
     end
-    return {probe=A.signature,entry=entry,node=node,period=period,measure=measure,count=attempts,env=env,meta=meta,roots=roots,watch=watch}
+    return {cache=cache,probe=A.signature,entry=entry,node=node,period=period,measure=measure,count=attempts,env=env,meta=meta,roots=roots,watch=watch}
 end
 local function dense(text,n,rounds,partial)
     local b=new(text)
@@ -142,3 +142,42 @@ collectgarbage("collect")
 assert(not weak[1] and not weak[2],"a departed actor was retained")
 b.measure(rigs)
 print("PASS primary cache, party churn, same address, face and children, no native shortcut, invalid input, full check cadence, release")
+
+-- A matching full examination must still take place. Keep its equal strings
+-- and row only if no replacement intervened. Include a long path and an
+-- opaque child key to avoid testing only interned strings.
+assert(input.current:find("local function __wmp_read_key(",1,true))
+do
+    local old,cur = new(input.old),new(input.current)
+    local roots={old.entry(22).parent,cur.entry(22).parent}
+    local actors={old,cur}
+    for j,t in ipairs(actors) do
+        local unwrapped=t.env.sks_native.child_key
+        t.env.sks_native.child_key=function(addr,val)
+            local key=unwrapped(addr,val)
+            if key then return (key..string.rep("LONG",80)) end
+        end
+        t.meta[roots[j]].path=string.rep("root",80)
+    end
+    local function compare()
+        local expect=old.probe(roots[1])
+        local current=cur.probe(roots[2])
+        assert(expect==current and old.count.full==cur.count.full and old.count.native==cur.count.native)
+    end
+    compare()
+    local saved=cur.cache()[220]
+    assert(saved and saved.reuse==0)
+    for j=1,3*(cur.period+1) do
+        compare()
+        assert(cur.cache()[220]==saved)
+    end
+    local visited=cur.count.full
+    for j,t in ipairs(actors)do t.meta[roots[j]].path="replacement" end
+    for i=1,cur.period+1 do compare() end
+    assert(cur.count.full>visited and cur.cache()[220]~=saved)
+    for j,t in ipairs(actors)do t.meta[roots[j]].bad=true end
+    compare()
+    for j,t in ipairs(actors)do t.meta[roots[j]].bad=false;t.meta[roots[j]].degrade=true end
+    for i=1,2*(cur.period+1)do compare() end
+end
+print("PASS matching entries retained after full examination; changed and failing keys still refresh")

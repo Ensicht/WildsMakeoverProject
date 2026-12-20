@@ -12,6 +12,37 @@ do
         local declaration = find(d,"local sig_cache = {}",{})
         find(d,'local native = rawget(_G, "sks_native")',{},signature)
         find(d,"local k = native.child_key(addr, owner ~= nil)",{},signature)
+        -- Avoid opening a protected closure (and two upvalues) for every key.
+        -- This optional fast path requires the full body, including discovery
+        -- when SKS cannot supply a native child key.
+        local body=[=[
+        local addr = root:get_address()
+        local native = rawget(_G, "sks_native")
+        if type(native) == "table" and type(native.child_key) == "function" then
+            local k = native.child_key(addr, owner ~= nil)
+            if type(k) == "string" then return addr, owner and (tostring(owner.face) .. "," .. k) or k end
+        end
+        local addrs = {}
+        if owner then
+            addrs[1] = owner.face
+            visit_parts(root, function(node) addrs[#addrs + 1] = node:get_address() end)
+        else
+            local child = root:call("get_Child")
+            while child do
+                addrs[#addrs + 1] = child:get_address()
+                child = child:call("get_Next")
+            end
+        end
+        return root:get_address(), table.concat(addrs, ",")
+]=]
+        local once=find(d,"local owner=npc_roots[root] local ok, root_addr, key = pcall(function() "..body.." end)",{},signature,true)
+        if once and not d.occurrences.__wmp_read_key then
+            add(plan,k,d,"before",signature.header,"local function __wmp_read_key(root,owner)\n"..body.."end",{})
+            add(plan,k,d,"replace",once,[=[
+local owner=npc_roots[root]
+local ok,root_addr,key=pcall(__wmp_read_key,root,owner)
+]=],{})
+        end
         local check = find(d, [=[
 if not ok then root_addr, key = nil, nil end
 local e = root_addr and sig_cache[root_addr]
@@ -77,6 +108,12 @@ end
 ]=],{})
         add(plan,k,d,"before",store,[=[
 if __wmp_current and __wmp_live_sig[root] == __wmp_current then
+    -- The full examination just ran. Identical content can keep its old
+    -- strings instead of making another already-lived pair unreachable.
+    if e and e.key==key and e.sig==sig then
+        e.reuse=0
+        return e.sig
+    end
     -- Stagger only the first refresh. No actor waits longer for a full
     -- mesh review than it would in an ordinary unsaturated SKS cache.
     local start = 0
@@ -84,6 +121,9 @@ if __wmp_current and __wmp_live_sig[root] == __wmp_current then
         start = (__wmp_current-1) % (SIG_FULL_EVERY+1)
     end
     __wmp_live_sig[root] = {address=root_addr,key=key,sig=sig,reuse=start}
+elseif not __wmp_current and e and sig_cache[root_addr]==e and e.key==key and e.sig==sig then
+    e.reuse=0
+    return e.sig
 else
 ]=],{})
         add(plan,k,d,"after",store,"end",{})
