@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.5-test11.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.5-test11` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.5-test12.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.5-test12` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -49,7 +49,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test55 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test56 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 

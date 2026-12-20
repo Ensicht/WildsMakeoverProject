@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test55"
+CURRENT_VERSION = "1.1.1-test56"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1322,6 +1322,9 @@ def write_channel_sources(legacy, code, upstream, destination, *, with_adapter=T
 
     tail = """
 local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances", "ShapeKeySystem_Core.Scene", "ShapeKeySystem_Core.FaceHold"}
+if state.features.sculpt_scan_indices and state.features.sculpt_scan_indices.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.Sculpt"
+end
 for i, name in ipairs(modules) do
     if i ~= 1 then assert(pkg.preload[name])(name) end
     assert(delivered[name], name .. " did not execute its transformed chunk")
@@ -1518,6 +1521,28 @@ end
     return legacy.once(text, 'requires={"deferred_watched_pose","expired_source_joints"}', 'requires={"native_facehold_animated_pose_batch","expired_source_joints"}')
 
 
+def native_rebuild_indices(legacy, source):
+    """Keep historical payloads intact. Extend only the final merged reader."""
+    once = legacy.once
+    original = (HERE / "DynamicIndex37.lua").read_text("ascii").rstrip()
+    guard = (HERE / "NativeMeshRemoval.lua").read_text("ascii")
+    anchor = "        local function check("
+    reader = once(original, anchor, guard + anchor)
+    reader = once(reader, 'id="sculpt_scan_indices",requires={"sculpt_single_owner"},',
+                  'id="sculpt_scan_indices",')
+    source = once(source, original, reader)
+    rows = (HERE / "CopyRows39.lua").read_text("ascii").rstrip()
+    # Only the legacy owner callback has a third Sculpt.K.targets access.
+    first = rows.index("            find(api,[=[")
+    end = rows.index('            find(api,"if cfg.enabled', first)
+    limit = rows.index("        assert(not api.occurrences.items", end)
+    check = rows[first:end].strip().removesuffix(",")
+    native = rows[:first] + rows[end:limit] + (
+        "        if d.occurrences.__wmp_save_warm then\n"
+        "            allowed[#allowed+1]=" + check + "\n        end\n") + rows[limit:]
+    return once(source, rows, native)
+
+
 def actorproof(legacy,sources,before,root,here):
     key="ShapeKeySystem_Core.ActorInstances.lua"
     original=(before/key).read_text("utf-8")
@@ -1625,6 +1650,7 @@ def merge_channels(legacy, code, upstream, channels, results, required):
     before_motion = add_feature(legacy, before_channels.encode("ascii"), "LiveNativeKeys.lua")
     source = adjust_motion(legacy, source)
     source = buffered_rows(legacy, source)
+    source = native_rebuild_indices(legacy, source)
     combined = add_feature(legacy, source.encode("ascii"), "LiveNativeKeys.lua")
     for label, summary in replay(legacy, legacy.payload(), combined, upstream, required).items():
         old = results[label]["candidate"]
@@ -2305,6 +2331,8 @@ def main():
     if args.channels:
         channels = pinned(args.channels, CHANNELS_SHA256)
         code = merge_channels(legacy, code, upstream, channels, results, args.expect_126)
+        from replay_sculpt_native import replay as replay_native_sculpt
+        results["1.28.0"]["proofs"]["NativeSculpt"] = replay_native_sculpt(legacy, code, official_sources(channels))
         version = CURRENT_VERSION
         if not args.readme:
             args.readme = HERE / "README.md"
