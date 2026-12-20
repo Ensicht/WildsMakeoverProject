@@ -6,6 +6,7 @@
 #include <winternl.h>
 #include <bit>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
@@ -171,6 +172,47 @@ inline Walk inspect(Open call, HANDLE root, const Segments& parts, std::size_t c
     }
     return path;
 }
+
+// 一轮发布预检中只复用已打开的普通父目录。父句柄一直持有，名称按原文区分。
+// 缺失、拒绝访问、重解析点和文件本身都不缓存。写入和挂载仍用独立的逐级检查。
+class PlanningDirectories {
+    using Key = std::pair<std::uintptr_t, std::wstring>;
+    std::map<Key, Handle> held_;
+    Open call_;
+    HANDLE root_;
+public:
+    PlanningDirectories(Open call, HANDLE root) : call_(call), root_(root) {}
+
+    enum class Kind { missing_parent, blocked_parent, missing_leaf, occupied };
+    struct Probe {
+        Kind kind;
+        std::size_t depth;
+        bool conflict() const { return kind == Kind::blocked_parent || kind == Kind::occupied; }
+    };
+
+    Probe check(const Segments& path) {
+        auto dir = root_;
+        std::size_t i = 0;
+        for (; i + 1 < path.size(); ++i) {
+            Key key{reinterpret_cast<std::uintptr_t>(dir), path[i]};
+            if (const auto hit = held_.find(key); hit != held_.end()) {
+                dir = hit->second.value;
+                continue;
+            }
+            NTSTATUS status{};
+            auto next = open(call_, dir, path[i], read_directory, FILE_SHARE_READ, open_existing, directory, status);
+            if (!next || !ordinary(next.value))
+                return {!next && missing(status) ? Kind::missing_parent : Kind::blocked_parent, i};
+            dir = next.value;
+            held_.emplace(std::move(key), std::move(next));
+        }
+        NTSTATUS status{};
+        const auto leaf = open(call_, dir, path.back(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, open_existing, 0, status);
+        return {!leaf && missing(status) ? Kind::missing_leaf : Kind::occupied, i};
+    }
+    void release() { held_.clear(); }
+};
 
 inline std::vector<std::string> segments(std::string_view raw) {
     if (raw.empty() || raw.size() >= 180) return {};
@@ -728,19 +770,15 @@ class ProcessResourcePublisher {
         for (auto& entry : result.settlement_reasons) if (!entry) entry = reason;
     }
 
-    static void plan_target(detail::Open call, HANDLE root, detail::Target& target,
+    static void plan_target(detail::PlanningDirectories& dirs, detail::Target& target,
                             const char*& reason, bool equipment, std::size_t minimum_depth = 5) {
-        const auto parent = detail::inspect(call, root, target.path, target.path.size() - 1);
-        if (parent.blocked) reason = equipment ? "private_parent_conflict" : "visual_parent_conflict";
-        else if (parent.absent && parent.depth >= minimum_depth) target.boundary = parent.depth;
-        else if (parent.absent) reason = "shared_ancestor_missing";
-        else {
-            NTSTATUS status{};
-            const auto leaf = detail::open(call, parent.parent(root), target.path.back(), FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, detail::open_existing, 0, status);
-            if (leaf || !detail::missing(status)) reason = equipment ? "private_path_conflict" : "visual_path_conflict";
-            else reason = equipment ? "no_private_lease_directory" : "no_visual_lease_directory";
-        }
+        using Kind = detail::PlanningDirectories::Kind;
+        const auto probe = dirs.check(target.path);
+        if (probe.kind == Kind::blocked_parent) reason = equipment ? "private_parent_conflict" : "visual_parent_conflict";
+        else if (probe.kind == Kind::missing_parent && probe.depth >= minimum_depth) target.boundary = probe.depth;
+        else if (probe.kind == Kind::missing_parent) reason = "shared_ancestor_missing";
+        else if (probe.kind == Kind::occupied) reason = equipment ? "private_path_conflict" : "visual_path_conflict";
+        else reason = equipment ? "no_private_lease_directory" : "no_visual_lease_directory";
     }
 
     static const char* prepare_group(detail::Open call, const fs::path& payload_path, HANDLE payload,
@@ -854,17 +892,12 @@ class ProcessResourcePublisher {
         return end_left == left.end() || end_right == right.end();
     }
 
-    static const char* source_conflict(detail::Open call, HANDLE root, const pak::Conflicts& conflicts,
+    static const char* source_conflict(detail::PlanningDirectories& dirs, const pak::Conflicts& conflicts,
                 const std::vector<std::pair<detail::Segments, std::uint64_t>>& sources) {
         using namespace detail;
         for (const auto& [path, key] : sources) {
             if (conflicts.custom.contains(key) || conflicts.changed.contains(key)) return "shared_source_pak_conflict";
-            const auto parent = inspect(call, root, path, path.size() - 1);
-            if (parent.absent) continue;
-            NTSTATUS status{};
-            if (parent.blocked || open(call, parent.parent(root), path.back(), FILE_READ_ATTRIBUTES,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, open_existing, 0, status) || !missing(status))
-                return "shared_source_loose_conflict";
+            if (dirs.check(path).conflict()) return "shared_source_loose_conflict";
         }
         return nullptr;
     }
@@ -1301,6 +1334,7 @@ class ProcessResourcePublisher {
             admitted_content.merge(additional);
             return true;
         };
+        PlanningDirectories dirs(call, base.value);
         for (std::size_t i = 0; i < pairs.size(); ++i) {
             auto& reason = result.reasons[i];
             if (reason) continue;
@@ -1321,42 +1355,37 @@ class ProcessResourcePublisher {
                 if (reason) break;
                 if (conflicts.custom.contains(key) || conflicts.changed.contains(key)) reason = "shared_parent_pak_conflict";
             }
-            if (!reason) reason = source_conflict(call, base.value, conflicts, pair.shared_sources);
+            if (!reason) reason = source_conflict(dirs, conflicts, pair.shared_sources);
             for (const auto& [path, key] : pair.face_dependencies) {
                 if (reason) break;
                 if (conflicts.custom.contains(key) || conflicts.changed.contains(key)) {
                     reason = "face_source_pak_conflict";
                     break;
                 }
-                const auto parent = inspect(call, base.value, path, path.size() - 1);
-                if (parent.absent) continue;
-                NTSTATUS status{};
-                if (parent.blocked || open(call, parent.parent(base.value), path.back(), FILE_READ_ATTRIBUTES,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, open_existing, 0, status) || !missing(status))
-                    reason = "face_source_loose_conflict";
+                if (dirs.check(path).conflict()) reason = "face_source_loose_conflict";
             }
             if (!reason && std::any_of(pair.author_dependencies.begin(),pair.author_dependencies.end(),[&](const auto key) {
                     return conflicts.custom.contains(key) || conflicts.changed.contains(key);
                 })) reason = "author_dependency_pak_conflict";
             if (reason) continue;
-            if (!pair.setup_only || pair.shared) plan_target(call, base.value, pair.visual, reason, pair.shared);
-            if (!reason) plan_target(call, base.value, pair.equipment, reason, true);
+            if (!pair.setup_only || pair.shared) plan_target(dirs, pair.visual, reason, pair.shared);
+            if (!reason) plan_target(dirs, pair.equipment, reason, true);
             if (!reason && pair.shared && anchor(pair.visual) != anchor(pair.equipment))
                 reason = "shared_private_atomic_lease_unavailable";
             if (!reason && !pair.setup_visual.path.empty()) {
-                plan_target(call, base.value, pair.setup_visual, reason, true);
+                plan_target(dirs, pair.setup_visual, reason, true);
                 if (!reason && anchor(pair.setup_visual) != anchor(pair.equipment))
                     reason = "private_setup_lease_unavailable";
             }
             if (!reason && !pair.face.path.empty()) {
                 const char* face_failure = nullptr;
-                plan_target(call, base.value, pair.face, face_failure, true);
+                plan_target(dirs, pair.face, face_failure, true);
                 if (face_failure || pair.face.boundary != pair.equipment.boundary)
                     reason = "private_face_lease_unavailable";
             }
             for (auto& [asset, _] : pair.auxiliary) {
                 if (reason) break;
-                plan_target(call, base.value, asset, reason, true);
+                plan_target(dirs, asset, reason, true);
                 if (reason || anchor(asset) != anchor(pair.equipment)) reason = "private_auxiliary_lease_unavailable";
             }
             for (auto& [asset, _] : pair.parents) {
@@ -1369,7 +1398,7 @@ class ProcessResourcePublisher {
                 }
                 const auto minimum = (pair.cohort || (catalog_batch && !catalog_relay)) ? asset.path.size() - 2 :
                     catalog_relay ? (catalog_batch ? 4u : 3u) : 5u;
-                plan_target(call, base.value, asset, reason, false, minimum);
+                plan_target(dirs, asset, reason, false, minimum);
                 if (!reason && !pair.cohort && !catalog_batch && anchor(asset) != anchor(pair.parents.front().first))
                     reason = "shared_parent_atomic_lease_unavailable";
             }
@@ -1429,7 +1458,7 @@ class ProcessResourcePublisher {
                 }
                 auto& variant = selected->second;
                 auto& elected = pairs[cohort.members.front()];
-                const char* reason = source_conflict(call, base.value, conflicts, variant.shared_sources);
+                const char* reason = source_conflict(dirs, conflicts, variant.shared_sources);
                 const auto inspect_planned = [&](auto& group, bool equipment) {
                     for (auto& [target, key] : group) {
                         if (reason) break;
@@ -1439,7 +1468,7 @@ class ProcessResourcePublisher {
                             reason = "duplicate_relay_cohort_resource_path";
                         else {
                             const auto minimum = equipment ? 5 : !cohort.catalog.empty() ? 4 : target.path.size() - 2;
-                            plan_target(call, base.value, target, reason, equipment, minimum);
+                            plan_target(dirs, target, reason, equipment, minimum);
                             if (!reason && equipment && anchor(target) != anchor(elected.equipment))
                                 reason = "private_auxiliary_lease_unavailable";
                         }
@@ -1536,10 +1565,11 @@ class ProcessResourcePublisher {
             else {
                 // The typed player-accessory branch is separate from NPC and
                 // Catalog leases. A vacant ancestor can hold several prefabs.
-                plan_target(call, base.value, target, reason, false, 3u);
+                plan_target(dirs, target, reason, false, 3u);
                 if (!reason) settlement_groups[anchor(target)].push_back(i);
             }
         }
+        dirs.release();
         result.verify_destinations_us = phase();
         if (private_groups.empty())
             return fail_all(result, "no_leasable_resources");

@@ -911,7 +911,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "7eff2df7c2cfc6ca9a4755167c32ff810277e78cc9418d45997b84154533c207",
+      "sha256": "5345a63da8b2af6b562ff6b129c869daff7aaad4878c4c3209a422970161e684",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
