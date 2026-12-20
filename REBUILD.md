@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.5-test13.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.5-test13` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.5-test14.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.5-test14` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -84,6 +84,8 @@ lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP�
 ## 静态 NPC 接管回归
 
 在项目根目录用 Lua 5.4 运行 `lua54 tests/npc_static_input.lua`。测试覆盖游戏先持有原始 USER、有无访问日志、资源晚就绪、原生装配接受与回滚，以及场景或实例变化时取消过期提交。自动装配回归同时核对同一角色的不同状态、仅有相遇抽选时的启动、发布冲突保留和只换脸时沿用本次抽中的套装。`python -B tests/frozen_faces.py` 使用 `lupa.lua54` 核对冻结脸源和真实脸部图谱的合成。
+
+`tests/native_publisher_parents.cpp` 在独立的 NTFS 测试目录验证静态发布前的目录复用。使用 C++20，包含 `src/native/session/generated` 并链接 `bcrypt.lib`。把一个尚未创建的绝对目录作为唯一参数。测试会检查中文路径、访问被拒、临时目录联接、晚出现的文件及释放后重新查找。
 
 `tests/native_static_setup.cpp` 使用 Session 的生产编译输入，验证真实 PAK 支持的静态发布。将测试程序命名为 `MonsterHunterWilds.exe`，分别在与游戏同盘的两个新目录内运行，参数为已安装游戏的绝对路径和 `observed` 或 `unobserved`。测试在独立目录硬链接原版 PAK，核对公共入口、缓存后只发布私有资源和第三方外观冲突。游戏验收仍需核对实际控制器采用的 USER、装备和捏脸。
 
