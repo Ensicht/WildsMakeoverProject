@@ -128,6 +128,7 @@ constexpr const char* stages[] = {"empty", "selected", "frozen", "active", "fail
 };
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
 std::atomic_bool initial_lua_seen = false;
+static uninstall::SessionGuard* active_installation{};
 #endif
 
 int error_result(lua_State* state, const char* code) {
@@ -158,6 +159,10 @@ const char* select_mode(const char* requested, const char*& effective, uint32_t&
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                 reinterpret_cast<LPCWSTR>(&session), &retained)) return "owner_unavailable";
         session.mode = requested;
+#ifndef WMP_ALMA_CARRIER_QUALIFICATION
+        // 仅在卷明确不支持静态入口时沿用运行时装配。保持用户原有的选择和配置。
+        if (active_installation && active_installation->runtime_only()) session.mode = "dynamic";
+#endif
         session.seed = random;
         session.stage = Stage::selected;
     }
@@ -2744,7 +2749,6 @@ int with_global_frame(lua_State* state) {
 }
 
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
-static uninstall::SessionGuard* active_installation{};
 static bool cleanup_capable = false;
 int uninstall_pending(lua_State* state) {
     lua_pushboolean(state, uninstall::pending.load());
@@ -3018,7 +3022,7 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
         !init->functions->lock_lua || !init->functions->unlock_lua || !init->functions->on_lua_state_created)
         return false;
 #ifndef WMP_ALMA_CARRIER_QUALIFICATION
-    // 与退出清理器共享安装目录标识。一般启动只登记一次；旧进程正在清理时才等待。
+    // 与清理器共享 Windows 活动会话标记。每次启动只登记一次。
     if (const auto root = personal_face::current_game_root()) {
         static uninstall::SessionGuard active_session(*root);
         active_installation = &active_session;
@@ -3050,7 +3054,8 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
                 ref->log_info("[WMPStaticSession] Archived %llu retired payloads before autorun in %lld us",
                               static_cast<unsigned long long>(moved), static_cast<long long>(elapsed));
             }
-            try_stock_ref_startup(*root, init->sdk);
+            if (!active_installation || !active_installation->runtime_only())
+                try_stock_ref_startup(*root, init->sdk);
             // 本轮首批装配优先。慢速清理异步运行，缺少工具不能妨碍正常换装。
             if (cleanup_capable && uses_game_plugin_directory(*root) &&
                 !uninstall::schedule(*root, recovered.blocked==0) && ref->log_info)

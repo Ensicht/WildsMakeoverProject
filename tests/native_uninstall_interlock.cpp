@@ -127,7 +127,7 @@ int wmain(int argc, wchar_t** argv) {
             Child first(root, L"session");
             first.ready();
             busy(root);
-            require(bool(CleanupGuard(other)), "second installation incorrectly blocked");
+            busy(other); // 机器上只要有活动会话，另一份安装的清理也暂缓。
             fs::rename(dll, dll.parent_path() / L"old.dll");
             std::ofstream(dll) << "new";
             busy(root);
@@ -137,7 +137,7 @@ int wmain(int argc, wchar_t** argv) {
             busy(root);
             second.stop();
             require(bool(CleanupGuard(root)), "last session handle not released");
-            std::cout << "PASS same root, DLL replacement, concurrent sessions, alias and independent root\n";
+            std::cout << "PASS same root, DLL replacement, concurrent sessions, alias and machine-wide guard\n";
         }
         {
             Child restarted(root, L"session");
@@ -154,7 +154,8 @@ int wmain(int argc, wchar_t** argv) {
             Child cleaner(root, mode);
             cleaner.ready();
             busy(root);
-            require(bool(SessionGuard(other, 0)), "cleanup blocked a different installation");
+            SessionGuard busy_elsewhere(other, 0);
+            require(!busy_elsewhere && busy_elsewhere.error() == ERROR_BUSY, "other root ignored active cleanup");
             SessionGuard limited(root, 75);
             require(!limited && limited.error() == ERROR_TIMEOUT, "bounded wait was not enforced");
             Child waiter(root, L"session");

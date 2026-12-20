@@ -12,7 +12,7 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test44"
+VERSION = "1.1.1-test60"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
@@ -400,16 +400,23 @@ def main():
     baseline = legacy.payload()
     if baseline not in members[COMPANION]:
         raise ValueError("1.1.0 source does not match the sealed companion")
-    code = candidate(legacy, baseline)
+    from DetachedFace import detached_faces, verify_detached, verify_contracts
+    previous = candidate(legacy, baseline)
+    code = detached_faces(legacy, previous, needs_pose_guard=True)
     results = replay(legacy, baseline, code, upstream, args.expect_126)
     if args.channels:
         check_channels(legacy, code, pinned(args.channels, CHANNELS_SHA256), results)
+        verify_detached(legacy, code, pinned(args.channels, CHANNELS_SHA256), write_transformed, results["1.28.0"]["proofs"])
+        results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
+            "1.24": legacy.official_sources(), "1.26": official_sources(upstream),
+            "1.28": official_sources(pinned(args.channels, CHANNELS_SHA256))})
+    verify_detached(legacy, code, upstream, write_transformed, results["1.26.0"])
     if args.match:
         report = results
     else:
         report = package(legacy, code, members, results, args.out.resolve(), args.readme)
     if args.transformed_out:
-        report["transformed_source"] = write_transformed(legacy, code, upstream, args.transformed_out.resolve())
+        report["transformed_source"] = write_transformed(legacy, code, args.channels.read_bytes() if args.channels else upstream, args.transformed_out.resolve())
     encoded = json.dumps(report, indent=2)
     if not args.match:
         (args.out.resolve() / "build.json").write_text(encoded + "\n", encoding="utf-8")

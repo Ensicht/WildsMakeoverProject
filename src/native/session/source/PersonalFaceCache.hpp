@@ -2,6 +2,7 @@
 
 #include "FaceStore.hpp"
 #include "ProcessResourcePublisher.hpp"
+#include "FileIdentity.hpp"
 
 namespace wmp::static_npc::personal_face {
 namespace fs = std::filesystem;
@@ -102,9 +103,15 @@ inline const char* directory_for(const fs::path& root, Directory& result, bool c
 inline bool private_file(HANDLE file) {
     FILE_STANDARD_INFO size{};
     FILE_ATTRIBUTE_TAG_INFO kind{};
-    return GetFileInformationByHandleEx(file, FileStandardInfo, &size, sizeof(size)) && size.NumberOfLinks == 1 &&
-        GetFileInformationByHandleEx(file, FileAttributeTagInfo, &kind, sizeof(kind)) &&
-        !(kind.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    if (GetFileInformationByHandleEx(file, FileStandardInfo, &size, sizeof(size))) {
+        if (size.NumberOfLinks != 1) return false;
+        if (GetFileInformationByHandleEx(file, FileAttributeTagInfo, &kind, sizeof(kind)))
+            return !(kind.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+    }
+    if (!file_identity::unsupported(GetLastError())) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    return GetFileInformationByHandle(file, &info) && info.nNumberOfLinks == 1 &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
 }
 
 inline const char* known_bytes(HANDLE file, std::string& result) {

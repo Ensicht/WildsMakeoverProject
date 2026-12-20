@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.3.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.3` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.4.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.4` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -22,6 +22,8 @@ python -B tools/build_release.py --native native-inputs --out dist --check
 ### 会话清理器与静态装配模块
 
 `WMPUninstall.exe` 和 `WMPStaticSession.dll` 配套发布。两者共用静态资源清理代码，DLL 启动清理器前还会核对 EXE 的 SHA-256。游戏启动后由 WMP 在后台启动配套清理器，回收旧会话的装配目录，随后休眠等待信号。正常退出后清理本轮发布目录、原版外观副本和可再生鞋底约束，保留设置和派生骨架。菜单二次确认卸载后，WMP 先停用并解除本轮发布，再由清理器在游戏运行期间处理配置、缓存和派生文件，返回进度或失败状态。无需手动运行。
+
+1.3.4 起使用 Windows 命名互斥量和活动事件保护会话。目录编号可用时同时兼容旧清理器。若同一台电脑上还有其他活动 WMP 会话，退出清理会暂缓。只有系统明确报告所在卷不支持目录联接时，才切换到运行时装配。
 
 上述两个目标用 MSVC 14.44.35207 和 Windows SDK 10.0.26100.0 编译。下面的命令在项目根目录运行。将示例路径换成本机工具目录。`--mingw` 是构建器的必填参数，这两个目标都由 MSVC 编译。
 
@@ -47,7 +49,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test44 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test60 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -71,6 +73,8 @@ lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP�
 
 `--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
 
+补丁回放覆盖整组面部关节失效、部分失效、重复换人、同地址重建和多人独立表情。还会核对 SKS 定期检查时能否识别 WMP 登记的 NPC 脸部变化。以上检查通过接口和调用顺序识别能力，测试版本号仅用于标记输入。
+
 发行源码里已固定兼容 ZIP 字节。普通 WMP 源码重建直接使用该文件。要测试改过的兼容补丁，请在 `compatibility/manifest.json` 更新对应 ZIP 名和 SHA-256，使用上文构建器接口核对。SKS 本体仍由玩家单独安装。
 
 切图回收由 WMP 的原生加载回调协调。已匹配的 SKS 兼容入口以同一次切图的票据确认原有退场流程收尾，随后 WMP 最多发起一次 REF 主 Lua 收集。过期确认交给 REF 常规回收。场景内单个角色退场仍走实例级清理，兼容模块按原生接口和源码结构识别能力。UBS 路线中，WMP 会在原生加载期释放主 Lua 内已隔离的旧骨架登记。BoneSystem 路线的独立 Lua 继续由其原有入口管理。
@@ -80,6 +84,8 @@ lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP�
 ## 静态 NPC 接管回归
 
 在项目根目录用 Lua 5.4 运行 `lua54 tests/npc_static_input.lua`。测试覆盖游戏先持有原始 USER、有无访问日志、资源晚就绪、原生装配接受与回滚，以及场景或实例变化时取消过期提交。自动装配回归同时核对同一角色的不同状态、仅有相遇抽选时的启动、发布冲突保留和只换脸时沿用本次抽中的套装。`python -B tests/frozen_faces.py` 使用 `lupa.lua54` 核对冻结脸源和真实脸部图谱的合成。
+
+`tests/native_publisher_parents.cpp` 在独立的 NTFS 测试目录验证静态发布前的目录复用。使用 C++20，包含 `src/native/session/generated` 并链接 `bcrypt.lib`。把一个尚未创建的绝对目录作为唯一参数。测试会检查中文路径、访问被拒、临时目录联接、晚出现的文件及释放后重新查找。
 
 `tests/native_static_setup.cpp` 使用 Session 的生产编译输入，验证真实 PAK 支持的静态发布。将测试程序命名为 `MonsterHunterWilds.exe`，分别在与游戏同盘的两个新目录内运行，参数为已安装游戏的绝对路径和 `observed` 或 `unobserved`。测试在独立目录硬链接原版 PAK，核对公共入口、缓存后只发布私有资源和第三方外观冲突。游戏验收仍需核对实际控制器采用的 USER、装备和捏脸。
 

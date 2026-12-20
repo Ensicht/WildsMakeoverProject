@@ -3,8 +3,6 @@
 #include <filesystem>
 #include <string>
 
-// Shared by the plug-in and the after-exit helper. A directory's volume serial
-// and 128-bit file ID survive DLL replacement, aliases and a version change.
 namespace wmp::static_npc::uninstall {
 namespace interlock {
 constexpr DWORD startup_limit_ms = 15000;
@@ -21,34 +19,67 @@ struct Handle {
     }
 };
 
+// 同步只使用 Windows 内核对象。每台机器的启动和退出清理共用这对名字。
+// Gate 短暂串行化登记和清理，Active 由所有仍在使用资源的游戏进程持有。
 class Gate {
-    Handle directory_, mutex_;
-    bool owned_{};
+    Handle directory_, primary_, legacy_;
+    bool primary_owned_{}, legacy_owned_{};
+    std::wstring old_active_;
+
+    static DWORD take(Handle& mutex, bool& owned, const wchar_t* name, DWORD wait_ms) noexcept {
+        mutex.value = CreateMutexExW(nullptr, name, 0, SYNCHRONIZE | MUTEX_MODIFY_STATE);
+        if (!mutex.value) return GetLastError();
+        switch (WaitForSingleObject(mutex.value, wait_ms)) {
+        case WAIT_OBJECT_0:
+        case WAIT_ABANDONED:
+            owned = true;
+            return ERROR_SUCCESS;
+        case WAIT_TIMEOUT: return wait_ms ? ERROR_TIMEOUT : ERROR_BUSY;
+        case WAIT_FAILED: return GetLastError();
+        default: return ERROR_GEN_FAILURE;
+        }
+    }
+
 public:
-    std::wstring active;
+    static constexpr auto active = L"Global\\WildsMakeoverProject.Session.Active";
+    const wchar_t* old_active() const noexcept { return old_active_.empty() ? nullptr : old_active_.c_str(); }
     ~Gate() { release(); }
 
+    // 仅在卷明确不支持目录联接时换用运行时装配。查询失败仍使用默认路径。
+    bool runtime_only() const noexcept {
+        DWORD flags{};
+        return directory_.value && directory_.value != INVALID_HANDLE_VALUE &&
+               GetVolumeInformationByHandleW(directory_.value, nullptr, 0, nullptr, nullptr, &flags, nullptr, 0) &&
+               !(flags & FILE_SUPPORTS_REPARSE_POINTS);
+    }
+
     void release() noexcept {
-        if (owned_) {
-            ReleaseMutex(mutex_.value);
-            owned_ = false;
-        }
-        mutex_.reset();
+        if (legacy_owned_) ReleaseMutex(legacy_.value);
+        if (primary_owned_) ReleaseMutex(primary_.value);
+        legacy_owned_ = primary_owned_ = false;
+        legacy_.reset();
+        primary_.reset();
         directory_.reset();
     }
 
-    DWORD enter(const std::filesystem::path& root, DWORD wait_ms) noexcept try {
+    DWORD enter(const std::filesystem::path& root, DWORD wait_ms, bool cleanup) noexcept try {
         if (!root.is_absolute()) return ERROR_INVALID_NAME;
-        // A session holds this handle only for registration. The helper pins
-        // the root against renames for the duration of its cleanup.
+        const auto attrs = GetFileAttributesW(root.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) return GetLastError();
+        if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_DIRECTORY;
+        const auto started = GetTickCount64();
+        const auto err = take(primary_, primary_owned_, L"Global\\WildsMakeoverProject.Session.Gate", wait_ms);
+        if (err) return err;
+
+        // 清理器在操作期间固定根目录。游戏只借句柄查询能力，登记本身不要求磁盘支持文件 ID。
         directory_.value = CreateFileW(root.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-        if (directory_.value == INVALID_HANDLE_VALUE) return GetLastError();
-        FILE_STANDARD_INFO info{};
+        if (directory_.value == INVALID_HANDLE_VALUE) return cleanup ? GetLastError() : ERROR_SUCCESS;
+
+        // 仅供与已在运行的旧版清理器/游戏互认。即使驱动不提供 FileIdInfo，新版仍共用主锁。
         FILE_ID_INFO id{};
-        if (!GetFileInformationByHandleEx(directory_.value, FileStandardInfo, &info, sizeof(info)) ||
-            !GetFileInformationByHandleEx(directory_.value, FileIdInfo, &id, sizeof(id))) return GetLastError();
-        if (!info.Directory) return ERROR_DIRECTORY;
+        if (!GetFileInformationByHandleEx(directory_.value, FileIdInfo, &id, sizeof(id)))
+            return ERROR_SUCCESS;
         std::wstring name = L"Global\\WildsMakeoverProject.Install.";
         constexpr wchar_t hex[] = L"0123456789abcdef";
         for (int shift = 60; shift >= 0; shift -= 4)
@@ -57,64 +88,56 @@ public:
             name += hex[byte >> 4];
             name += hex[byte & 15];
         }
-        active = name + L".Active";
+        old_active_ = name + L".Active";
         name += L".Gate";
-        mutex_.value = CreateMutexExW(nullptr, name.c_str(), 0, SYNCHRONIZE | MUTEX_MODIFY_STATE);
-        if (!mutex_.value) return GetLastError();
-        // An abandoned owner no longer has a cleaning thread. The activity
-        // event is still checked under the newly acquired mutex.
-        switch (WaitForSingleObject(mutex_.value, wait_ms)) {
-        case WAIT_OBJECT_0:
-        case WAIT_ABANDONED:
-            owned_ = true;
-            return ERROR_SUCCESS;
-        case WAIT_TIMEOUT: return wait_ms ? ERROR_TIMEOUT : ERROR_BUSY;
-        case WAIT_FAILED: return GetLastError();
-        default: return ERROR_GEN_FAILURE;
-        }
+        const auto elapsed = GetTickCount64() - started;
+        return take(legacy_, legacy_owned_, name.c_str(), elapsed >= wait_ms ? 0 : wait_ms - static_cast<DWORD>(elapsed));
     } catch (...) {
         return ERROR_NOT_ENOUGH_MEMORY;
     }
 };
 } // namespace interlock
 
-// Keep one per plug-in lifetime. The event is only a presence marker. The last
-// process to close its handle removes it automatically, including on a crash.
 class SessionGuard final {
-    interlock::Handle active_;
+    interlock::Handle active_, old_active_;
+    bool runtime_only_{};
     DWORD error_{};
 public:
     explicit SessionGuard(const std::filesystem::path& root, DWORD wait_ms = interlock::startup_limit_ms) noexcept {
         interlock::Gate gate;
-        error_ = gate.enter(root, wait_ms > interlock::startup_limit_ms ? interlock::startup_limit_ms : wait_ms);
-        if (error_ != ERROR_SUCCESS) return;
-        active_.value = CreateEventExW(nullptr, gate.active.c_str(), CREATE_EVENT_MANUAL_RESET, SYNCHRONIZE);
-        if (!active_.value) error_ = GetLastError();
+        error_ = gate.enter(root, wait_ms > interlock::startup_limit_ms ? interlock::startup_limit_ms : wait_ms, false);
+        if (error_) return;
+        active_.value = CreateEventExW(nullptr, gate.active, CREATE_EVENT_MANUAL_RESET, SYNCHRONIZE);
+        if (!active_.value) { error_ = GetLastError(); return; }
+        if (gate.old_active()) {
+            old_active_.value = CreateEventExW(nullptr, gate.old_active(), CREATE_EVENT_MANUAL_RESET, SYNCHRONIZE);
+            if (!old_active_.value) { error_ = GetLastError(); retire(); return; }
+        }
+        runtime_only_ = gate.runtime_only();
     }
     explicit operator bool() const noexcept { return error_ == ERROR_SUCCESS; }
     DWORD error() const noexcept { return error_; }
-    // 仅在用户确认停用且全部发布句柄已关闭后交还本会话的标记。
-    void retire() noexcept { active_.reset(); }
+    bool runtime_only() const noexcept { return runtime_only_; }
+    // 主动停用时，调用者已撤销发布。正常退出和异常终止由 Windows 关闭两个句柄。
+    void retire() noexcept { old_active_.reset(); active_.reset(); }
 };
 
-// Construct and destroy on the cleaning thread. Refuse immediately on conflict
-// or uncertainty. Only a successful guard owns the mutex until cleanup ends.
 class CleanupGuard final {
     interlock::Gate gate_;
     DWORD error_{};
+    static DWORD check(const wchar_t* name) noexcept {
+        interlock::Handle event;
+        event.value = OpenEventW(SYNCHRONIZE, FALSE, name);
+        if (event.value) return ERROR_BUSY;
+        const auto reason = GetLastError();
+        return reason == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : reason;
+    }
 public:
     explicit CleanupGuard(const std::filesystem::path& root) noexcept {
-        error_ = gate_.enter(root, 0);
-        if (error_ == ERROR_SUCCESS) {
-            interlock::Handle active;
-            active.value = OpenEventW(SYNCHRONIZE, FALSE, gate_.active.c_str());
-            if (active.value) error_ = ERROR_BUSY;
-            else {
-                const DWORD reason = GetLastError();
-                if (reason != ERROR_FILE_NOT_FOUND) error_ = reason;
-            }
-        }
-        if (error_ != ERROR_SUCCESS) gate_.release();
+        error_ = gate_.enter(root, 0, true);
+        if (!error_) error_ = check(gate_.active);
+        if (!error_ && gate_.old_active()) error_ = check(gate_.old_active());
+        if (error_) gate_.release();
     }
     explicit operator bool() const noexcept { return error_ == ERROR_SUCCESS; }
     DWORD error() const noexcept { return error_; }

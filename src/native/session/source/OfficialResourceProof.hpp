@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProcessResourcePublisher.hpp"
+#include "FileIdentity.hpp"
 
 namespace wmp::static_npc::publication {
 struct StoredProof {
@@ -47,7 +48,7 @@ class StoredRangeCache {
     std::span<const pak::OfficialPak> official_;
     detail::Open open_;
     Handle root_handle_;
-    FILE_ID_INFO root_id_{};
+    file_identity::Identity root_id_{};
     std::map<std::string, Archive, std::less<>> archives_;
     std::uint64_t index_budget_ = 2'000'000;
     pak::VerifiedStock verified_;
@@ -118,7 +119,7 @@ public:
             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
         if (root_handle_ && (!publication::detail::ordinary(root_handle_.value) ||
-            !GetFileInformationByHandleEx(root_handle_.value, FileIdInfo, &root_id_, sizeof(root_id_))))
+            file_identity::read(root_handle_.value, root_id_) != ERROR_SUCCESS))
             root_handle_ = Handle{};
     }
 
@@ -127,12 +128,9 @@ public:
         const Handle current(CreateFileW(root_.c_str(), FILE_READ_ATTRIBUTES,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
-        FILE_ID_INFO identity{};
+        file_identity::Identity identity{};
         return current && publication::detail::ordinary(current.value) &&
-            GetFileInformationByHandleEx(current.value, FileIdInfo, &identity, sizeof(identity)) &&
-            identity.VolumeSerialNumber == root_id_.VolumeSerialNumber &&
-            std::equal(std::begin(identity.FileId.Identifier), std::end(identity.FileId.Identifier),
-                       std::begin(root_id_.FileId.Identifier));
+            file_identity::read(current.value, identity) == ERROR_SUCCESS && identity == root_id_;
     }
 
 
