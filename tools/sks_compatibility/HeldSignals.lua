@@ -4,7 +4,7 @@ do
     local function scalar_channels(d, key, v, read, plan)
         -- check_signal_math has checked both callers and the complete private math.
         -- Keep bind-time references as tables and return numbers to the live reader.
-        for _, id in ipairs({"__wmp_pose_at", "__wmp_methods", "__wmp_local_channel", "__wmp_live", "__wmp_x", "__wmp_y", "__wmp_z"}) do
+        for _, id in ipairs({"__wmp_pose_at", "__wmp_methods", "__wmp_local_channel", "__wmp_begin_chain", "__wmp_chain_read", "__wmp_live", "__wmp_x", "__wmp_y", "__wmp_z"}) do
             if d.occurrences[id] then return false end
         end
         -- At binding the private callback ignores all but the joint. A different
@@ -20,8 +20,8 @@ end)
         params(d, compose, c, "chain", "sample")
         local index = find(d, "@sample(@part)", c, compose)
         local finish = find(d, "return { @x, @y, @z }", c, compose)
-        add(plan, key, d, "before", at(compose.args_end), ", __wmp_live, __wmp_methods", c)
-        add(plan, key, d, "replace", index, "@sample(@part, __wmp_live, __wmp_methods)", c)
+        add(plan, key, d, "before", at(compose.args_end), ", __wmp_live, __wmp_methods, __wmp_chain_read", c)
+        add(plan, key, d, "replace", index, "@sample(@part, __wmp_live, __wmp_methods, __wmp_chain_read)", c)
         add(plan, key, d, "before", finish, "if __wmp_live then return @x, @y, @z end", c)
 
         local twist = assert(d:func("local function " .. v.twist .. "("))
@@ -67,20 +67,24 @@ end
         local extra = contract and 'require("WMPDependencyCompatibility.SksAnimatedPoseBatch").signal_local' or "nil"
         add(plan, key, d, "before", read.header, "local __wmp_local_channel = "..extra..[=[
 
-local function __wmp_pose_at(@node, @handle, @m)
+local __wmp_begin_chain = __wmp_local_channel and require("WMPDependencyCompatibility.SksAnimatedPoseBatch").signal_round
+local function __wmp_pose_at(@node, @handle, @m, __wmp_chain_read)
     local @p, @q, @scale = __wmp_signal_pose(@holder, @handle.addr, @node.name)
-    if not @p and not @scale and __wmp_local_channel then return __wmp_local_channel(@node, @m) end
+    if not @p and not @scale and __wmp_local_channel then return __wmp_local_channel(@node, @m, __wmp_chain_read) end
     if not @p then @p, @q = @m.lpos:call(@node.joint), @m.lrot:call(@node.joint) end
     return @p, @q, @scale or (@m.lscl and @m.lscl:call(@node.joint))
 end
 ]=], v)
+        local entry = find(d, "local @hp, @hq if not @held then", v, read)
+        add(plan, key, d, "before", entry,
+            "local __wmp_chain_read = @held and __wmp_begin_chain and __wmp_begin_chain(@holder)", v)
         local old = find(d, "local @at if @held then", v, read)
         local edge = find(d, "@off) / @s.full", v, read)
         add(plan, key, d, "replace", {first=old.first, last=edge.last}, [=[
 local __wmp_x, __wmp_y, __wmp_z
 if @held then
     if @b.chain then
-        __wmp_x, __wmp_y, __wmp_z = @compose(@b.chain, __wmp_pose_at, @handle, @m)
+        __wmp_x, __wmp_y, __wmp_z = @compose(@b.chain, __wmp_pose_at, @handle, @m, __wmp_chain_read)
     end
 elseif @hp and @hq then
     local @p = @m.pos:call(@b.j)

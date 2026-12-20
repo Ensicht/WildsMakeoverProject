@@ -44,13 +44,35 @@ local function check_node(node, methods, pos, rot, scale)
         and same(q.x,rot.x) and same(q.y,rot.y) and same(q.z,rot.z) and same(q.w,rot.w)
         and same(s.x,scale.x) and same(s.y,scale.y) and same(s.z,scale.z) then return value end
 end
-function M.signal_local(node,methods)
+-- A head node may occur in many channels. Only the internal FaceHold
+-- reader gets a serial. Distinct evaluations never share a local sample.
+local sequence, used = 0, setmetatable({}, {__mode="kv"})
+function M.signal_round(holder)
+    if readers[holder.pose] then
+        sequence=sequence+1
+        return sequence
+    end
+end
+function M.signal_local(node,methods,round)
+    if round and round==sequence then
+        local row=used[node.joint]
+        if row and row.round==round and row.a==methods.lpos and row.b==methods.lrot
+            and row.c==methods.lscl and sdk.to_ptr==pointer then
+            return row.p,row.q,row.s
+        end
+    end
     local value = local_inputs[node]
     if value then
         if rawequal(node.joint,value.joint) and methods.lpos==value.a and methods.lrot==value.b
             and methods.lscl==value.c and sdk.to_ptr==pointer then
             local p,q,s = copy_local(value)
-            if p then return p,q,s end
+            if p then
+                if round and round==sequence then
+                    value.round=round
+                    used[node.joint]=value
+                end
+                return p,q,s
+            end
             local_inputs[node]=false
         else
             local_inputs[node],value=nil,nil

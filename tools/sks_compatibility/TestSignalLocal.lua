@@ -7,6 +7,7 @@ assert(trial)
 local flags = {ref=0, sdk=0, builds=0}
 local compiled = assert(load([[
 local api = ...
+local readers=api.readers
 local M,native,sdk,pointer,numeric_reader = api.M,api.native,api.sdk,api.sdk.to_ptr,api.valid
 local function type(x) if api.joints[x] then return "userdata" end return _G.type(x) end
 ]] .. trial:match("(.-)\nfunction M.materialize"),"=current","t"))
@@ -39,7 +40,9 @@ local function run()
         return {p.x+state.delta,p.y,p.z,q.x,q.y,q.z,q.w,s.x,s.y,s.z}
     end
     function native.at(v,i) assert(i==1);return table.unpack(v) end
-    compiled{joints=joints,M=M,native=native,sdk=sdk,valid=function()return state.ok end}
+    local custom, public={},{}
+    local holder={pose=custom}
+    compiled{readers={[custom]=true},joints=joints,M=M,native=native,sdk=sdk,valid=function()return state.ok end}
     local function check(node)
         state.t=state.t+1
         local p,q,s=M.signal_local(node,methods)
@@ -66,6 +69,41 @@ local function run()
         state[fail]=v;check(nextnode)
     end
     assert(flags.ref==33)
+    local child,other={joint=j1},{joint=j1}
+    unique[child],unique[other]=true,true
+    check(child);check(other)
+    local reads=flags.sdk
+    for i=1,1024 do
+        local frame=assert(M.signal_round(holder))
+        state.t=i
+        for j=1,17 do
+            local a,b,c=M.signal_local(j%2==1 and child or other,methods,frame)
+            assert(a.x==i and b.x==i+1 and c.y==i/2)
+        end
+    end
+    assert(flags.sdk==reads+1024)
+    local outer=M.signal_round(holder)
+    local function sample(t,node,k)
+        state.t=t
+        local a=M.signal_local(node,methods,k)
+        assert(a.x==t)
+    end
+    sample(9,child,outer)
+    local inner=M.signal_round(holder)
+    sample(10,other,inner)
+    sample(11,child,outer)
+    -- If the same input changed during a nested evaluator, the old read
+    -- must not populate a cache for the following invocation.
+    sample(12,child,M.signal_round(holder))
+    holder.pose=public
+    assert(M.signal_round(holder)==nil)
+    sample(13,child,nil);sample(14,other,nil)
+    holder.pose=custom
+    local s=M.signal_round(holder)
+    sample(16,other,s)
+    child.joint=j2
+    sample(17,child,s)
+    print('PASS 17408 same-evaluation inputs, 1024 captures, fresh evaluations and new identities')
 end
 local ok, why=pcall(run)
 assert(ok,why)
