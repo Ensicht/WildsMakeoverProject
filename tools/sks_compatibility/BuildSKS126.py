@@ -12,7 +12,8 @@ import sys
 from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
-VERSION = "1.1.1-test60"
+VERSION = "1.1.1-test62"
+ACTORS_SHA256 = "9725feb57a2a48b2b1716a3a1d131be4fa10f6c2bcbfa88e041a7b449241e817"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
@@ -188,7 +189,9 @@ def candidate(legacy, baseline: bytes) -> bytes:
     source = legacy.install_extra(source, retirement, {
         "WMPDependencyCompatibility.SksActorRetirement": (HERE / "SksActorRetirement.lua").read_bytes(),
     })
+    from SksActorScopes import support_scoped_expressions
     source = actors_and_channels(legacy, source)
+    source = support_scoped_expressions(legacy, source)
     roster = (HERE / "LoadingRoster.lua").read_text(encoding="ascii").rstrip()
     code = legacy.once(source, boundary, "\n" + roster + "\n" + boundary).encode("ascii")
     legacy.build_sks.check_syntax(code)
@@ -311,7 +314,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results):
+def check_channels(legacy, code, upstream, results, key="1.28.0"):
     import tempfile
 
     sources = official_sources(upstream)
@@ -339,7 +342,7 @@ def check_channels(legacy, code, upstream, results):
             if proof.returncode:
                 raise ValueError(f"{test}: " + proof.stderr.decode("utf-8", errors="replace"))
             proofs[test] = proof.stdout.decode("utf-8", errors="replace").strip()
-    results["1.28.0"] = {"candidate": after, "candidate_matched": sum(
+    results[key] = {"candidate": after, "candidate_matched": sum(
         item["state"] == "matched" for item in after.values()), "proofs": proofs}
 
 
@@ -380,6 +383,7 @@ def main():
     parser.add_argument("--legacy-project", type=Path, required=True,
                         help="WMPDependencyCompatibility source directory")
     parser.add_argument("--upstream", type=Path, required=True, help="official 1.26.0 ZIP used only for replay")
+    parser.add_argument("--actors", type=Path, help="optional official actor-scoped SKS archive for replay")
     parser.add_argument("--channels", type=Path, help="optional official 1.28.0 ZIP for source-channel replay")
     parser.add_argument("--out", type=Path, help="destination for the compatibility candidate")
     parser.add_argument("--readme", type=Path, help="README for the candidate")
@@ -410,13 +414,21 @@ def main():
         results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
             "1.24": legacy.official_sources(), "1.26": official_sources(upstream),
             "1.28": official_sources(pinned(args.channels, CHANNELS_SHA256))})
+    if args.actors:
+        from SksActorScopes import verify_actor_contracts
+        actors = pinned(args.actors, ACTORS_SHA256)
+        check_channels(legacy, code, actors, results, key="1.29.0")
+        row = results["1.29.0"]
+        verify_detached(legacy, code, actors, write_transformed, row["proofs"])
+        row["scope_contracts"] = verify_actor_contracts(legacy, code, official_sources(actors), row["candidate"])
     verify_detached(legacy, code, upstream, write_transformed, results["1.26.0"])
     if args.match:
         report = results
     else:
         report = package(legacy, code, members, results, args.out.resolve(), args.readme)
     if args.transformed_out:
-        report["transformed_source"] = write_transformed(legacy, code, args.channels.read_bytes() if args.channels else upstream, args.transformed_out.resolve())
+        report["transformed_source"] = write_transformed(legacy, code, (args.actors or args.channels or args.upstream).read_bytes(),
+                                                          args.transformed_out.resolve())
     encoded = json.dumps(report, indent=2)
     if not args.match:
         (args.out.resolve() / "build.json").write_text(encoded + "\n", encoding="utf-8")
