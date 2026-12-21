@@ -67,9 +67,11 @@ AVM 独立分发。WMP 安装包只带上述兼容模块，普通重建无需额
 从 [SKS 1.26.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 与 [SKS 1.28.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.28.0) 发布页下载原版安装 ZIP 供构建器回放。回放只读取脚本，无需安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
 
 ~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
+python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --actors <ShapeKeySystem-1.29.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
+
+可另外从 [SKS 1.29.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.29.0) 下载原版 ZIP。命令中的 --actors 用于回放角色独立表情、大小写不同的同名通道和播片切段清理。省略这个参数也会构建相同的补丁。运行时只检查用到的接口，SKS 已提供启动文件索引时沿用其原生索引。
 
 `--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
 

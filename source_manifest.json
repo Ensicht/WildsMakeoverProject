@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "1c126b1bbc30530cdf9997fc6ac046b184aa9224a7728b5a3071399861ff5bff",
+      "sha256": "74f7934681572faacc65c31124f1ccc86a1272b434137528b4817341c24b7cbb",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -331,7 +331,7 @@
       "source": "src/runtime/Compatibility/NpcFace.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/Sks.lua": {
-      "sha256": "5ff3975e70472b539e29c1cbf8bcce45632829e4cbf9cd95488bdbc15e218fae",
+      "sha256": "311bdbd7fa4cc2096d82147cdfdf76486d1b8295881941351075b8fd2711c951",
       "source": "src/runtime/Compatibility/Sks.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/StatusView.lua": {
@@ -387,7 +387,7 @@
       "source": "src/runtime/ExpressionNative.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ExpressionPolicy.lua": {
-      "sha256": "aff8bd71775a59b013f209ab3f0a0865bc930080f6768221f75bb0383a7ffc11",
+      "sha256": "f2cb99d6c67b279267963039a58fd81d99d53d60c242ea8c1212281f88d4490e",
       "source": "src/runtime/ExpressionPolicy.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ExpressionRoles.lua": {
@@ -439,7 +439,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "83c77f28aa7b1f03d1254058cd8890741327cc90b8f378c823f2c161505abd19",
+      "sha256": "72c219464d04df2690250314259226e5be26d4cc19dbcb155d04418716be7a1e",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.5-test16"
+  "version": "1.3.5-test17"
 }

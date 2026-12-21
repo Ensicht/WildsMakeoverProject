@@ -78,3 +78,10 @@ def verify_actor_contracts(legacy, code, modules, decisions):
                 raise ValueError("unrelated actor behavior changed: " + active)
         results[feature] = status[feature]
     return results
+
+
+def preserve_segment_cleanup(legacy, code):
+    return legacy.once(code, '    find(d, "@sculpt.clear_targets()", v, drop)', '''    -- Preserve the author layout check and order of cleanup.
+    if not find(d, "@sculpt.clear_targets()", v, drop, true) then
+        find(d, "@sculpt.clear_targets(@ctx.cs_scene_search and @api.adapter.segment_settle)", v, drop)
+    end''')

@@ -10,10 +10,7 @@ local function scene_lifetime(get, plan)
     find(d, "__wmp_sks.release_streaming_refs(@guard)", v, drop)
     find(d, "@actors.release(", v, drop)
     find(d, "@scene.forget_search()", v, drop)
-    -- Preserve the author layout check and order of cleanup.
-    if not find(d, "@sculpt.clear_targets()", v, drop, true) then
-        find(d, "@sculpt.clear_targets(@ctx.cs_scene_search and @api.adapter.segment_settle)", v, drop)
-    end
+    find(d, "@sculpt.clear_targets()", v, drop)
     find(d, "@ctx.rigs, @ctx.parts, @ctx.instances, @ctx.pending_zero = {}, {}, {}, {}", v, drop)
     local boundary = d:func("local function retire_rig(")
     local shutdown = member(d, "shutdown", v)
@@ -55,3 +52,4 @@ M.features[#M.features + 1] = {
     modules = {names.api},
     patch = scene_lifetime,
 }
+
