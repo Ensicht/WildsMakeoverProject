@@ -1,6 +1,6 @@
 # 从源码重建
 
-WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.5-test14.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.5-test14` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
+WMP 对 BoneSystem 和 UBS 始终构建同一个安装包 `WildsMakeoverProject_v1.3.4.zip`，与项目 LICENSE、licenses/ 共用一个 `WildsMakeoverProject_v1.3.4` 文件夹。安装包从源码读取 `README.md` 与 `README_ADVANCED.md`。改好说明后，先在 `source_manifest.json` 中更新对应文件的 SHA-256，再重建安装 ZIP。
 
 交付的 `WildsMakeoverProject_v<版本>_Source.zip` 包含源码和 `native-inputs/`。在解压后的项目目录运行。默认构建中文包，重建无需读取游戏目录。
 
@@ -49,7 +49,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test61 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
+`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test60 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
 
 随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
 
@@ -67,9 +67,11 @@ AVM 独立分发。WMP 安装包只带上述兼容模块，普通重建无需额
 从 [SKS 1.26.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 与 [SKS 1.28.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.28.0) 发布页下载原版安装 ZIP 供构建器回放。回放只读取脚本，无需安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
 
 ~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
+python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --actors <ShapeKeySystem-1.29.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
+
+可另外从 [SKS 1.29.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.29.0) 下载原版 ZIP。命令中的 --actors 用于回放角色独立表情、大小写不同的同名通道和播片切段清理。省略这个参数也会构建相同的补丁。运行时只检查用到的接口，SKS 已提供启动文件索引时沿用其原生索引。
 
 `--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
 

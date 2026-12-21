@@ -11,11 +11,11 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "7e2312b07e3a1f6c17102c62d8482fa6fa4e3f5b8b51e226f02737610f8b8088",
+      "sha256": "61926199d5023c5fa7a0cbf196882d399118d17bff02d9bdf4d227c20849c10c",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
-      "sha256": "f127fc50e27b65a2ffd89f3ecad2c7dca8938075910bda0b61a66de2d085f653",
+      "sha256": "3c6c592178bff160eb4e32a8cd7a4d11755699007b008ee10d77f0c8ba99e857",
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "07537873ceba5712deb8f3a636e8ccab64d59282f71a92bc4b11b298ee89d980",
+      "sha256": "14fb5d7fff953029173cdbd9c7de3159ff3b2845f508ab5267613cf68621ca38",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -439,8 +439,12 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "9980e3ca0972cadd615a6f6db1b8a87ea8e77cf3a1898f08d1cd076d5e50bd6a",
+      "sha256": "d18ffee2d54023f5d8e0021b9e9c1407d19f85487595e9a393c9038dc667dbfb",
       "source": "src/runtime/Main.lua"
+    },
+    "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
+      "sha256": "7547bfaa9f297eab24b7b6d9369a97b7de131e85c9b46a0860ba3228b261f399",
+      "source": "src/runtime/ManagedAccess.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
       "sha256": "604808451abfb5db397eaa809d2bbed37df8970f3fb434da26c035db65c692d1",
@@ -925,10 +929,6 @@
     "reframework/plugins/WMPVisibility.dll": {
       "sha256": "ac99bd8b41f5208ac5b94147e24a2730773903bafc0d00957ac086bf30db98a5",
       "source": "assets/runtime/reframework/plugins/WMPVisibility.dll"
-    },
-    "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
-      "source": "src/runtime/ManagedAccess.lua",
-      "sha256": "7547bfaa9f297eab24b7b6d9369a97b7de131e85c9b46a0860ba3228b261f399"
     }
   },
   "frozen_baseline_version": "0.5.0-test112",
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.5-test14"
+  "version": "1.3.5-test19"
 }

@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test61"
+CURRENT_VERSION = "1.1.1-test64"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -60,6 +60,7 @@ TEST5_VERSION = "1.1.1-test5"
 TEST4_VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
+ACTORS_SHA256 = "9725feb57a2a48b2b1716a3a1d131be4fa10f6c2bcbfa88e041a7b449241e817"
 CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
 COMPANION = "reframework/plugins/WMPSKSCompatibility.dll"
@@ -1033,7 +1034,25 @@ def build_frame_companion(legacy, code: bytes, root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     orig = legacy.HERE.parents[1] / "src"
     bootstrap = (orig / "Bootstrap.cpp").read_text("utf8")
+    # An anonymous namespace embeds the build path in MSVC COMDAT names.
+    bootstrap = legacy.once(bootstrap, 'namespace {\nconst REFrameworkPluginFunctions* functions =',
+                            'namespace wmp_sks_runtime {\nconst REFrameworkPluginFunctions* functions =')
+    export = 'extern "C" __declspec(dllexport) void reframework_plugin_required_version'
+    bootstrap = legacy.once(bootstrap, export, 'using namespace wmp_sks_runtime;\n\n'+export)
     reader = (orig / "SksSourceReader.hpp").read_text("utf8")
+    # A local lambda also derives its COMDAT name from the absolute source path.
+    # Keep the reader's one-time initialization, empty return and allowlist.
+    reader = legacy.once(reader, """const std::filesystem::path& autorun_root() {
+    static const auto root = []() -> std::filesystem::path {""",
+                         "static std::filesystem::path locate_autorun_directory() {")
+    reader = legacy.once(reader, """    }();
+    return root;
+}""", """}
+
+const std::filesystem::path& autorun_root() {
+    static const auto root = locate_autorun_directory();
+    return root;
+}""")
     marker = '        L"ShapeKeySystem_Core/API.lua",'
     extra = ''.join(f'\n        L"ShapeKeySystem_Core/{name}.lua",' for name in FRAME_MODULES)
     (root / "SksSourceReader.hpp").write_text(legacy.once(reader, marker, marker + extra), "utf8")
@@ -1368,7 +1387,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None):
+def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, source_label="1.28.0"):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1458,7 +1477,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
         for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
                              ("TestActorPolicy", None),
                              ("TestChannels", "Expression")):
-            label = "1.28.0"
+            label = source_label
             if author:
                 label = root / f"{author}.original.lua"
                 label.write_bytes(sources[f"ShapeKeySystem_Core/{author}.lua"])
@@ -1467,7 +1486,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
             if proof.returncode:
                 raise ValueError(f"{test}: " + proof.stderr.decode("utf-8", errors="replace"))
             proofs[test] = proof.stdout.decode("utf-8", errors="replace").strip()
-    results["1.28.0"] = {"candidate": after, "candidate_matched": sum(
+    results[source_label] = {"candidate": after, "candidate_matched": sum(
         item["state"] == "matched" for item in after.values()), "proofs": proofs}
 
 
@@ -1938,6 +1957,7 @@ def main():
     parser.add_argument("--upstream", type=Path, required=True, help="official 1.26.0 ZIP used only for replay")
     parser.add_argument("--out", type=Path, help="destination for the compatibility candidate")
     parser.add_argument("--readme", type=Path, help="README for the candidate")
+    parser.add_argument("--actors", type=Path, help="optional actor-scoped archive for replay with --channels")
     parser.add_argument("--channels", type=Path, help="include the split-source compatibility and replay official modules")
     parser.add_argument("--match", action="store_true", help="replay without compiling or writing output")
     parser.add_argument("--expect-126", action="append", default=[], metavar="MECHANISM",
@@ -1980,6 +2000,8 @@ def main():
     controls.add_argument("--test5", action="store_true", help="rebuild the unmodified 1.1.1-test5 control")
     controls.add_argument("--test4", action="store_true", help="rebuild the unmodified 1.1.1-test4 control")
     args = parser.parse_args()
+    if args.actors and not args.channels:
+        parser.error("--actors requires --channels")
     if args.channels:
         args.test43 = True
     if args.test43:
@@ -2336,6 +2358,10 @@ def main():
         from DetachedFace import detached_faces, verify_detached, verify_contracts
         previous = code
         code = detached_faces(legacy, code)
+        from SksActorScopes import support_scoped_expressions, preserve_segment_cleanup, verify_actor_contracts
+        source = support_scoped_expressions(legacy, code.decode("ascii"))
+        code = preserve_segment_cleanup(legacy, source).encode("ascii")
+        legacy.build_sks.check_syntax(code)
         sources = legacy.official_sources()
         results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
             "1.24": sources, "1.26": official_sources(upstream), "1.28": official_sources(channels)})
@@ -2351,6 +2377,12 @@ def main():
             results[label]["candidate"] = probe
             results[label]["candidate_matched"] = sum(x["state"] == "matched" for x in probe.values())
             verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
+        if args.actors:
+            actors = pinned(args.actors, ACTORS_SHA256)
+            check_channels(legacy, code, actors, results, source_label="1.29.0")
+            row = results["1.29.0"]
+            verify_detached(legacy, code, actors, write_channel_sources, row["proofs"])
+            row["scope_contracts"] = verify_actor_contracts(legacy, code, official_sources(actors), row["candidate"])
         version = CURRENT_VERSION
         if not args.readme:
             args.readme = HERE / "README.md"
@@ -2361,7 +2393,7 @@ def main():
     if args.transformed_out:
         if args.channels:
             report["transformed_source"] = write_channel_sources(
-                legacy, code, channels, args.transformed_out.resolve())
+                legacy, code, actors if args.actors else channels, args.transformed_out.resolve())
         else:
             report["transformed_source"] = write_transformed(legacy, code, upstream, args.transformed_out.resolve())
     encoded = json.dumps(report, indent=2)
