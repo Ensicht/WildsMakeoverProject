@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test63"
+CURRENT_VERSION = "1.1.1-test64"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -1034,7 +1034,25 @@ def build_frame_companion(legacy, code: bytes, root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     orig = legacy.HERE.parents[1] / "src"
     bootstrap = (orig / "Bootstrap.cpp").read_text("utf8")
+    # An anonymous namespace embeds the build path in MSVC COMDAT names.
+    bootstrap = legacy.once(bootstrap, 'namespace {\nconst REFrameworkPluginFunctions* functions =',
+                            'namespace wmp_sks_runtime {\nconst REFrameworkPluginFunctions* functions =')
+    export = 'extern "C" __declspec(dllexport) void reframework_plugin_required_version'
+    bootstrap = legacy.once(bootstrap, export, 'using namespace wmp_sks_runtime;\n\n'+export)
     reader = (orig / "SksSourceReader.hpp").read_text("utf8")
+    # A local lambda also derives its COMDAT name from the absolute source path.
+    # Keep the reader's one-time initialization, empty return and allowlist.
+    reader = legacy.once(reader, """const std::filesystem::path& autorun_root() {
+    static const auto root = []() -> std::filesystem::path {""",
+                         "static std::filesystem::path locate_autorun_directory() {")
+    reader = legacy.once(reader, """    }();
+    return root;
+}""", """}
+
+const std::filesystem::path& autorun_root() {
+    static const auto root = locate_autorun_directory();
+    return root;
+}""")
     marker = '        L"ShapeKeySystem_Core/API.lua",'
     extra = ''.join(f'\n        L"ShapeKeySystem_Core/{name}.lua",' for name in FRAME_MODULES)
     (root / "SksSourceReader.hpp").write_text(legacy.once(reader, marker, marker + extra), "utf8")
@@ -1369,7 +1387,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None):
+def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, key="1.28.0"):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1459,7 +1477,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
         for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
                              ("TestActorPolicy", None),
                              ("TestChannels", "Expression")):
-            label = "1.28.0"
+            label = key
             if author:
                 label = root / f"{author}.original.lua"
                 label.write_bytes(sources[f"ShapeKeySystem_Core/{author}.lua"])
@@ -1468,7 +1486,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
             if proof.returncode:
                 raise ValueError(f"{test}: " + proof.stderr.decode("utf-8", errors="replace"))
             proofs[test] = proof.stdout.decode("utf-8", errors="replace").strip()
-    results["1.28.0"] = {"candidate": after, "candidate_matched": sum(
+    results[key] = {"candidate": after, "candidate_matched": sum(
         item["state"] == "matched" for item in after.values()), "proofs": proofs}
 
 
@@ -2361,9 +2379,8 @@ def main():
             verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
         if args.actors:
             actors = pinned(args.actors, ACTORS_SHA256)
-            by_actor = {}
-            check_channels(legacy, code, actors, by_actor)
-            row = results["1.29.0"] = by_actor["1.28.0"]
+            check_channels(legacy, code, actors, results, key="1.29.0")
+            row = results["1.29.0"]
             verify_detached(legacy, code, actors, write_channel_sources, row["proofs"])
             row["scope_contracts"] = verify_actor_contracts(legacy, code, official_sources(actors), row["candidate"])
         version = CURRENT_VERSION
