@@ -254,8 +254,13 @@ struct PoseSubmission {
     using Set = void* (*)(Context,Object,void*);
     Set commands[2]{};
     const ChannelReads& owner;
-    explicit PoseSubmission(const Binding& b,const FrameRead& read,bool needed):owner(read.typed) {
-        if(!needed || !owner.available) return;
+    bool resolved = false;
+    explicit PoseSubmission(const FrameRead& read) : owner(read.typed) {}
+
+    // 无差异时不解析写入方法。先前的正常回放也能使用与初次提交相同的经验证接口。
+    void resolve(const Binding& b) {
+        resolved = true;
+        if (!owner.available) return;
         try {
             for(int i=0;i<2;++i) {
                 const auto fn=b.api->method->get_function(b.write[i]);
@@ -277,8 +282,9 @@ struct PoseSubmission {
         }
     }
     template<std::size_t field>
-    Outcome apply(const Binding& b,void* j,const float* v,bool& known,bool& ready) const {
+    Outcome apply(const Binding& b,void* j,const float* v,bool& known,bool& ready) {
         if constexpr(field<2) {
+            if (!resolved) resolve(b);
             if(commands[field]) {
                 try {
                     if (!known) {
@@ -474,8 +480,7 @@ int apply(lua_State* state) {
 #ifdef WMP_SKS_JOINT_CHANNELS
 #ifdef WMP_SKS_SUBMIT
     FrameRead reader(binding,state);
-    // 约束后通常没有改动，末次复查不解析写入接口，仍按原方法提交差异。
-    PoseSubmission submission(binding,reader,restore || !test_current);
+    PoseSubmission submission(reader);
 #else
     FrameRead reader(binding,state,test_current);
 #endif
@@ -497,13 +502,16 @@ int apply(lua_State* state) {
             std::array<float, 4> observed;
             if (current && same_value<field>(wanted, current.rows[index].data() + position)) return true;
 #ifdef WMP_SKS_JOINT_CHANNELS
-            if (test_current && reader.get<field>(ready,binding, joints[index], observed.data())
+            const bool observed_now = test_current && reader.get<field>(ready, binding, joints[index], observed.data());
 #else
-            if (test_current && read_value<field>(binding, joints[index], observed.data())
+            const bool observed_now = test_current && read_value<field>(binding, joints[index], observed.data());
 #endif
-                && same_value<field>(wanted, observed.data())) return true;
+            if (observed_now && same_value<field>(wanted, observed.data())) return true;
 #ifdef WMP_SKS_SUBMIT
-            const auto result = submission.apply<field>(binding,joints[index],wanted,known,ready);
+            // 常规回放本次读不到关节时沿用原来的反射写入。恢复时逐项重试的语义不变。
+            const auto result = (restore || !test_current || observed_now)
+                ? submission.apply<field>(binding, joints[index], wanted, known, ready)
+                : write_value<field>(binding, joints[index], wanted);
 #else
             const auto result = write_value<field>(binding, joints[index], wanted);
 #endif
