@@ -1387,7 +1387,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, key="1.28.0"):
+def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, source_label="1.28.0"):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1477,7 +1477,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
         for test, author in (("TestNativeRebuild", "API"), ("TestNativeFaceHold", "FaceHold"),
                              ("TestActorPolicy", None),
                              ("TestChannels", "Expression")):
-            label = key
+            label = source_label
             if author:
                 label = root / f"{author}.original.lua"
                 label.write_bytes(sources[f"ShapeKeySystem_Core/{author}.lua"])
@@ -1486,7 +1486,7 @@ assert(load({lit((HERE / 'TestExpiredSource.lua').read_bytes())}, "=hold-renew",
             if proof.returncode:
                 raise ValueError(f"{test}: " + proof.stderr.decode("utf-8", errors="replace"))
             proofs[test] = proof.stdout.decode("utf-8", errors="replace").strip()
-    results[key] = {"candidate": after, "candidate_matched": sum(
+    results[source_label] = {"candidate": after, "candidate_matched": sum(
         item["state"] == "matched" for item in after.values()), "proofs": proofs}
 
 
@@ -2379,7 +2379,7 @@ def main():
             verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
         if args.actors:
             actors = pinned(args.actors, ACTORS_SHA256)
-            check_channels(legacy, code, actors, results, key="1.29.0")
+            check_channels(legacy, code, actors, results, source_label="1.29.0")
             row = results["1.29.0"]
             verify_detached(legacy, code, actors, write_channel_sources, row["proofs"])
             row["scope_contracts"] = verify_actor_contracts(legacy, code, official_sources(actors), row["candidate"])
