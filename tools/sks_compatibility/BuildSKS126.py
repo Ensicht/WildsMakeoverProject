@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test65"
+CURRENT_VERSION = "1.1.1-test75"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -60,7 +60,11 @@ TEST5_VERSION = "1.1.1-test5"
 TEST4_VERSION = "1.1.1-test4"
 BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
-ACTORS_SHA256 = "9725feb57a2a48b2b1716a3a1d131be4fa10f6c2bcbfa88e041a7b449241e817"
+# Offline replay inputs only. The plugin selects capabilities on actual calls.
+ACTOR_SAMPLES = {
+    "9725feb57a2a48b2b1716a3a1d131be4fa10f6c2bcbfa88e041a7b449241e817": "1.29.0",
+    "0976333b5a3f05f843ba00245083eab1b168666fcbb0dfbf1ee55ae17773a4fb": "1.30.0",
+}
 CHANNELS_SHA256 = "4cb302cf9a0ddd4e4110242d801109cb8e27ee41540148b861922c1535aacf33"
 UPSTREAM_SHA256 = "7e0a4a8eb650c90a57bd855113d35154ff8299cf83386ff5c801aef47e6fba1a"
 COMPANION = "reframework/plugins/WMPSKSCompatibility.dll"
@@ -939,6 +943,9 @@ end
 if state.features.scene_channel_keys and state.features.scene_channel_keys.state=="matched" then
     modules[#modules+1]="ShapeKeySystem_Core.Names"
 end
+if state.features.ready_mesh_status and state.features.ready_mesh_status.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.Guard"
+end
 if state.features.sculpt_scan_indices and state.features.sculpt_scan_indices.state=="matched" then
     modules[#modules+1]="ShapeKeySystem_Core.Sculpt"
 end
@@ -1055,6 +1062,7 @@ const std::filesystem::path& autorun_root() {
 }""")
     marker = '        L"ShapeKeySystem_Core/API.lua",'
     extra = ''.join(f'\n        L"ShapeKeySystem_Core/{name}.lua",' for name in FRAME_MODULES)
+    extra += '\n        L"ShapeKeySystem_Core/ActorView.lua",'
     (root / "SksSourceReader.hpp").write_text(legacy.once(reader, marker, marker + extra), "utf8")
     (root / "Bootstrap.cpp").write_text(bootstrap, "utf8")
     rows = [",".join(map(str, code[i:i+40])) for i in range(0, len(code), 40)]
@@ -1341,6 +1349,9 @@ def write_channel_sources(legacy, code, upstream, destination, *, with_adapter=T
 
     tail = """
 local modules = {"ShapeKeySystem_Core.API", "ShapeKeySystem_Core.ActorInstances", "ShapeKeySystem_Core.Scene", "ShapeKeySystem_Core.FaceHold"}
+if state.features.ready_mesh_status and state.features.ready_mesh_status.state=="matched" then
+    modules[#modules+1]="ShapeKeySystem_Core.Guard"
+end
 if state.features.sculpt_scan_indices and state.features.sculpt_scan_indices.state=="matched" then
     modules[#modules+1]="ShapeKeySystem_Core.Sculpt"
 end
@@ -1414,6 +1425,39 @@ def check_channels(legacy, code, upstream, results, before_retirement=None, befo
         assert probe["native_child_cast_signature"]["state"] != "matched"
         assert probe["expired_source_joints"]["state"] == "matched"
         lit = legacy.build_sks.lua
+        if source_label in ACTOR_SAMPLES.values() and b"ready_mesh_status" in code:
+            mesh_key = "ready_mesh_status"
+            if after.get(mesh_key, {}).get("state") != "matched":
+                raise ValueError("Guard status reader unavailable")
+            src = "ShapeKeySystem_Core/Guard.lua"
+            inputs = [sources[src], (root / "ShapeKeySystem_Core.Guard.lua").read_bytes()]
+            ctrl = dict(sources)
+            ctrl[src] = ctrl[src].replace(b"get_MeshReady", b"DifferentField")
+            other = legacy.decisions(code, ctrl, "unknown mesh readiness")
+            assert other[mesh_key]["state"] != "matched" and other["native_expression_policy"]["state"] == "matched"
+            script = "assert(load("+lit((HERE/"TestStatus.lua").read_bytes())+"))("+",".join(map(lit,inputs))+")"
+            proc = subprocess.run(["lua","-E","-"],input=script.encode("ascii"),capture_output=True)
+            if proc.returncode or b"PASS mesh validation" not in proc.stdout:
+                raise ValueError("status reads: "+proc.stderr.decode("utf-8",errors="replace"))
+            proofs["TestStatus"] = proc.stdout.decode("ascii").strip()
+        if after.get("idle_instance_status",{}).get("state")=="matched":
+            na = "ShapeKeySystem_Core/ActorInstances.lua"
+            base = sources[na]
+            mutated = base.replace(b"label = rig.label, profile", b"extra = true, label = rig.label, profile", 1)
+            assert base != mutated
+            observed = legacy.decisions(code, dict(sources, **{na: mutated}), "new instance field")
+            assert observed["idle_instance_status"]["state"] != "matched"
+            view = (root / "ShapeKeySystem_Core.ActorInstances.lua").read_bytes()
+            util = sources["ShapeKeySystem_Core/Util.lua"]
+            a = util.index(b"function U.copy(")
+            b = util.index(b"\nend",a)+4
+            snippet = f"""assert(load({lit((HERE/"TestIdleRows.lua").read_bytes())},"=check","t"))({lit(view)},{lit(util[a:b])})"""
+            run = subprocess.run(["lua","-E","-"], input=snippet.encode("ascii"), capture_output=True)
+            if run.returncode or b"PASS idle" not in run.stdout:
+                raise ValueError("TestIdleRows: "+run.stderr.decode("utf-8",errors="replace"))
+            proofs["TestIdleRows"]=run.stdout.decode("utf8").strip()
+        elif source_label in ACTOR_SAMPLES.values():
+            raise ValueError("idle view: "+str(after.get("idle_instance_status")))
         active = f"""
 assert(load({lit((HERE / 'TestLiveNativeKeys.lua').read_bytes())}, "=active", "t"))({{
     old={lit(sources[key])},
@@ -2361,6 +2405,30 @@ def main():
         from SksActorScopes import support_scoped_expressions, preserve_segment_cleanup, verify_actor_contracts
         source = support_scoped_expressions(legacy, code.decode("ascii"))
         code = preserve_segment_cleanup(legacy, source).encode("ascii")
+        code = add_feature(legacy, code, "IdleRows.lua")
+        code = add_feature(legacy, code, "StableReads.lua")
+        # Retain the historical payloads for reproducible comparison. Only extend
+        # the current reader for the verified optional adapter producer.
+        provider = (HERE / "HoldProvider.lua").read_text(encoding="ascii").rstrip()
+        code = legacy.once(code.decode("ascii"), "        count(h, update, v.list, 1)", provider).encode("ascii")
+        legacy.build_sks.check_syntax(code)
+        # Register the optional mesh status reader only after the usual API entry.
+        late = b"""
+        -- Optional readers are not loader triggers. Leave preloaded modules
+        -- untouched, including older recovery-only variants of Guard.
+        for key, name in pairs(Mechanisms.status_readers or {}) do
+            local row = receipt.features[key]
+            local mod = compiled[name]
+            if mod and row and row.state=="matched" and pkg.preload[name]==nil and pkg.loaded[name]==nil then
+                pkg.preload[name] = function()
+                    receipt.loaded[name] = true
+                    return mod.chunk(name, mod.path)
+                end
+            end
+        end
+"""
+        mark = b"        published = compiled\n"
+        code = legacy.once(code,mark,late+mark)
         legacy.build_sks.check_syntax(code)
         sources = legacy.official_sources()
         results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
@@ -2378,9 +2446,15 @@ def main():
             results[label]["candidate_matched"] = sum(x["state"] == "matched" for x in probe.values())
             verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
         if args.actors:
-            actors = pinned(args.actors, ACTORS_SHA256)
-            check_channels(legacy, code, actors, results, source_label="1.29.0")
-            row = results["1.29.0"]
+            actors = args.actors.read_bytes()
+            actor_label = ACTOR_SAMPLES.get(digest(actors))
+            if not actor_label:
+                raise ValueError(f"unrecognized replay archive: {args.actors}")
+            check_channels(legacy, code, actors, results, source_label=actor_label)
+            row = results[actor_label]
+            for name in ("native_facehold_lists", "hold_object_address"):
+                if row["candidate"][name]["state"] != "matched":
+                    raise ValueError(f"actor sample lost a FaceHold optimization: {name}")
             verify_detached(legacy, code, actors, write_channel_sources, row["proofs"])
             row["scope_contracts"] = verify_actor_contracts(legacy, code, official_sources(actors), row["candidate"])
         version = CURRENT_VERSION

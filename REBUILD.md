@@ -71,7 +71,7 @@ python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependency
 lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
 ~~~
 
-可另外从 [SKS 1.29.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.29.0) 下载原版 ZIP。命令中的 --actors 用于回放角色独立表情、大小写不同的同名通道和播片切段清理。省略这个参数也会构建相同的补丁。运行时只检查用到的接口，SKS 已提供启动文件索引时沿用其原生索引。
+可另外从 [SKS 1.29.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.29.0) 或 [SKS 1.30.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.30.0) 下载原版 ZIP。用后一版时把 --actors 的文件名改成 ShapeKeySystem-1.30.0.zip。命令中的 --actors 用于回放角色独立表情、大小写不同的同名通道和播片切段清理。省略这个参数也会构建相同的补丁。运行时只检查用到的接口，SKS 已提供启动文件索引时沿用其原生索引。
 
 `--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
 
