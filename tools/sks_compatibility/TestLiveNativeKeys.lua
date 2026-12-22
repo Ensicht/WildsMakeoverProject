@@ -6,7 +6,7 @@ local function region(src,from,to)
     local b=assert(src:find(to,a+#from,true))
     return src:sub(a,b-1)
 end
-local function new(program)
+local function new(program,installer)
     local meta=setmetatable({}, {__mode="k"})
     local roots=setmetatable({}, {__mode="k"})
     local attempts={native=0,full=0}
@@ -24,6 +24,18 @@ local function new(program)
     local visit=region(program,"local function visit_parts(","function A.parts(")
     local core=region(program,"local sig_cache","function A.eye_joints(")
     local body=visit.."\n"..core.."\nreturn function()return sig_cache end,SIG_FULL_EVERY"
+    if installer then
+        installer(env,meta)
+        local function child_key(addr,npc)
+            attempts.native=attempts.native+1
+            local at=assert(env.lookup[addr])
+            local rows=npc and {tostring(addr)..","} or {}
+            local child=meta[at].child
+            while child do rows[#rows+1]=meta[child].id..",";child=meta[child].right end
+            return table.concat(rows)
+        end
+        env.sks_native={child_key=child_key}
+    end
     local cache,period=assert(load(body,"=actual signature","t",env))()
     local function at(root,key)return meta[root][key] end
     local methods={}
@@ -40,7 +52,8 @@ local function new(program)
         return n
     end
     local byid=setmetatable({}, {__mode="v"})
-    env.sks_native={child_key=function(addr,npc)
+    env.lookup=byid
+    env.sks_native=env.sks_native or {child_key=function(addr,npc)
         attempts.native=attempts.native+1
         local r=assert(byid[addr])
         if meta[r].bad then error("not ready") end
@@ -181,3 +194,103 @@ do
     for i=1,2*(cur.period+1)do compare() end
 end
 print("PASS matching entries retained after full examination; changed and failing keys still refresh")
+
+-- Split native keys must compare both columns for the small transient
+-- roster and for stable actors. Never retain a parent or a mesh as a key.
+for _,size in ipairs({1,16,17,34}) do
+    local env=new(input.current)
+    local pool={}
+    for i=1,size do pool[i]=env.entry(i,i%6==0) end
+    env.watch(pool)
+    local anchor=pool[1].parent
+    local native=env.env.sks_native.child_key
+    local id=env.meta[anchor].id
+    local child=assert(native(id,true))
+    local start=env.probe(anchor)
+    if size<=16 then
+        local e=env.cache()[id]
+        assert(e.key==child and e.face==env.roots[anchor].face)
+    end
+    local reads=env.count.full
+    env.meta[anchor].degrade=true
+    assert(env.probe(anchor)==start and env.count.full==reads)
+    env.meta[anchor].degrade=nil
+    assert(env.probe(anchor)==start and env.count.full==reads)
+    env.roots[anchor].face=id
+    assert(env.probe(anchor)~=start and env.count.full>reads)
+    local changed=env.probe(anchor)
+    env.meta[anchor].child=env.node(id+97)
+    assert(env.probe(anchor)~=changed)
+    env.meta[anchor].bad=true
+    local live=env.probe(anchor)
+    env.meta[anchor].bad=nil
+    assert(env.probe(anchor)==live)
+    env.watch(nil)
+end
+print("PASS independent face and child keys, ordinary and saturated casts, intermittent reader")
+
+-- Drive the direct-child fast path with a replaceable mock for the
+-- existing checked SDK reader. Its result never replaces a full review.
+for _,n in ipairs({3,34})do
+    local hits,attempted,fail=0,0
+    local function installer(env,meta)
+        env.sdk={to_ptr=function(v)return v end}
+        env.debug={getinfo=function()return {what="C"} end}
+        env.sks_void_setter={bind_direct_signature=function()
+            return function(root,ids,addr)
+                attempted=attempted+1
+                if fail then error("reader unavailable") end
+                assert(addr==meta[root].id)
+                local child=meta[root].child
+                for _,id in ipairs(ids) do
+                    if not child or meta[child].id~=id then return end
+                    child=meta[child].right
+                end
+                if not child then hits=hits+1;return true end
+            end
+        end}
+    end
+    local b=new(input.current,installer)
+    local pool={}
+    for i=1,n do pool[i]=b.entry(i,true) end
+    local anchor=pool[1].parent
+    local p=b.meta[anchor]
+    b.watch(pool)
+    local a=b.probe(anchor)
+    for _=1,5 do assert(b.probe(anchor)==a) end
+    assert(hits==4,hits)
+    local child=p.child
+    local second=b.node(11111)
+    b.meta[child].right=second
+    local b2=b.probe(anchor)
+    assert(b2~=a)
+    for _=1,3 do assert(b.probe(anchor)==b2) end
+    b.meta[child].right=nil
+    p.child=second
+    b.meta[second].right=child
+    local swapped=b.probe(anchor)
+    assert(swapped~=b2)
+    for _=1,3 do assert(b.probe(anchor)==swapped) end
+    fail=true
+    local prev=b.count.native
+    assert(b.probe(anchor)==swapped and b.count.native>prev)
+    fail=false
+    local ctl=attempted
+    local original=b.env.sks_native.child_key
+    b.env.sks_native.child_key=function(addr,npc)return original(addr,npc) end
+    assert(b.probe(anchor)==swapped and ctl==attempted)
+    b.env.sks_native.child_key=original
+    local saved=b.env.sdk.to_ptr
+    b.env.sdk.to_ptr=nil
+    assert(b.probe(anchor)==swapped and ctl==attempted)
+    b.env.sdk.to_ptr=saved
+    b.meta[second].channels=0
+    for _=1,b.period+1 do b.probe(anchor) end
+    assert(b.probe(anchor)~=swapped)
+    b.roots[anchor]={face=p.id}
+    local direct=attempted
+    b.probe(anchor)
+    assert(direct==attempted)
+    b.watch(nil)
+end
+print("PASS ordered siblings, append, reorder, channel refresh, changed reader and missing SDK")
