@@ -8,6 +8,7 @@
 #include "SksWatchedPose.hpp"
 #ifdef WMP_SKS_ORDERED
 #include "SksChildSignature.hpp"
+#include "SksStableReads.hpp"
 #endif
 #endif
 
@@ -28,6 +29,7 @@ int install(lua_State* state) {
         sks::watched_pose::add(state, sdk);
 #ifdef WMP_SKS_ORDERED
         sks::child_signature::add(state, sdk);
+        sks::stable_reads::add(state, sdk);
 #endif
 #endif
     }

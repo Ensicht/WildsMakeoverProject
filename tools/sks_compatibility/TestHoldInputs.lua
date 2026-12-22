@@ -17,12 +17,14 @@ local api, hold = "ShapeKeySystem_Core.API", "ShapeKeySystem_Core.FaceHold"
 local function files(path)
     return {[api]=read(path.."/"..api..".lua"), [hold]=read(path.."/"..hold..".lua")}
 end
+local override
 local baseline, optimized = files(prior), files(current)
 -- The split input shape has its own negative contract tests in the builder.
 if arg[4] ~= "split" then
     local E = assert(loadfile(dep.."/src/SksLuaEdit.lua"))()
     local m = read(dep.."/src/SksMechanisms.lua")
     local patch = read(here.."HoldInputsPatch.lua")
+    patch = replace(patch,"        count(h, update, v.list, 1)",read(here.."HoldProvider.lua"):gsub("%s+$",""))
     local rules = assert(load(replace(m, "\nreturn M", "\n"..patch.."\nreturn M"),"checks"))()
     local feature = rules.features[#rules.features]
     assert(feature.id=="native_facehold_lists" and feature.after_patches)
@@ -39,6 +41,23 @@ if arg[4] ~= "split" then
     end
     check(baseline,true)
     check(optimized,false)
+    local seen = "local seen = {}"
+    local prefix = "if adapter.hold_faces then list = adapter.hold_faces() end\n"
+    local supported = { [api]=baseline[api], [hold]=replace(baseline[hold],seen,prefix..seen) }
+    local docs, edits = {}, {}
+    for name,body in pairs(supported) do docs[name]=E.document(body) end
+    feature.patch(function(k) return docs[k] end,edits)
+    override = {}
+    for name,body in pairs(supported) do override[name]=E.render(body,edits[name]) end
+    assert(override[hold]:find(prefix,1,true))
+    for _, line in ipairs({
+        "if adapter.hold_faces then list = adapter.hold_faces(list) end\n",
+        "if adapter.hold_faces then list = adapter.replace() end\n",
+        "saved = list\n"..prefix, "register(list)\n", "list = {}\n",
+        "if adapter.hold_faces then targets = adapter.hold_faces() end\n",
+    }) do
+        check({ [api]=baseline[api], [hold]=replace(baseline[hold],seen,line..seen) }, false)
+    end
     local cases = {
         {api,"local ready = {}","local ready = {}; publish(ready)"},
         {api,"local faces, targets = {}, {}","local faces, targets = {}, {}; retain(targets)"},
@@ -101,6 +120,7 @@ local function world(src,events)
         w.starts=w.starts+1
         return face.joints
     end,face_layers=function(face) return face.layers end}}
+    w.adapter=SKS.adapter
     local batch={record_pose_reader=nothing,hold=nothing,restore=nothing,reapply=nothing,materialize=nothing,
         initial_sample=nothing,near_neutral=nothing,restore_initial=nothing}
     local env=setmetatable({
@@ -182,6 +202,27 @@ local function world(src,events)
     return w
 end
 
+if override then
+    local w=world(override)
+    local a,b=w.new(112),w.new(245)
+    w.H.watch({"Jaw"})
+    w.C.rigs={a}
+    local list={b.face}
+    local calls=0
+    w.adapter.hold_faces=function()
+        calls=calls+1
+        return list
+    end
+    w.pump(14)
+    assert(w.H.pose(245,"Jaw") and not w.H.pose(112,"Jaw"))
+    assert(calls>0 and #list==1 and list[1]==b.face)
+    assert(w.check())
+    w.adapter.hold_faces=nil
+    w.pump(14)
+    assert(w.H.pose(112,"Jaw") and not w.H.pose(245,"Jaw"))
+    assert(#list==1 and list[1]==b.face and w.check())
+    print("PASS FaceHold accepts optional adapter list; preserves its contents and restores normal routing")
+end
 local function exercise(src)
     local events={}
     local w=world(src,events)
