@@ -334,7 +334,12 @@ function Native.new(sdk, shared, owner_native, options)
 end
 
 function Adapter:_id(obj) return self.shared.identity(obj) end
-function Adapter:_same(a, b) return a == nil and b == nil or a ~= nil and b ~= nil and self:_id(a) == self:_id(b) end
+function Adapter:_same(a, b)
+    if a == nil or b == nil then return a == nil and b == nil end
+    local id = self.shared.object_id
+    if id then return id(a) == id(b) end
+    return self:_id(a) == self:_id(b)
+end
 function Adapter:_is(obj, n)
     return obj ~= nil and self.sdk.is_managed_object(obj) and obj:get_type_definition():is_a(self.defs[n]) == true
 end

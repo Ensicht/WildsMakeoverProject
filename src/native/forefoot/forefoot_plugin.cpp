@@ -7,7 +7,7 @@
 #include "forefoot_core.hpp"
 #include "forefoot_heel_mapping.hpp"
 #include "host_layout.hpp"
-#include "host_resolver.hpp"
+#include "../forefoot/SharedRigChecks.hpp"
 #include "resource_helper.hpp"
 #include "rotation_reader.hpp"
 
@@ -80,6 +80,7 @@ bool reject_host(const char* reason, uintptr_t detail = 0) {
 // PE 只负责体系结构和边界，不以编译时间戳/整文件大小认定兼容性。
 // 所有探测均限定在镜像节内，失败不调用原生代码，不靠试加锁验证布局。
 struct ImageContract {
+    wmp_rig_checks::LookupRanges* scope = nullptr;
     const IMAGE_NT_HEADERS64* nt = nullptr;
     const IMAGE_SECTION_HEADER* sections = nullptr;
     bool read(const Memory& memory) {
@@ -121,6 +122,10 @@ struct ImageContract {
             if (rva < s.VirtualAddress || rva - s.VirtualAddress > s.Misc.VirtualSize ||
                 size > s.Misc.VirtualSize - (rva - s.VirtualAddress)) continue;
             const bool executable = (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0;
+            if (scope) {
+                if (!(s.Characteristics & IMAGE_SCN_MEM_READ) || executable != code) return false;
+                return scope->contains(game_base, game_base + rva, size, code);
+            }
             if (!(s.Characteristics & IMAGE_SCN_MEM_READ) || executable != code ||
                 !memory.range(game_base + rva, size, false)) return false;
             MEMORY_BASIC_INFORMATION region{};
@@ -136,6 +141,34 @@ struct ImageContract {
 
 // 首次使用解析 SDK 入口及关联的接口/布局证据，成功与失败均缓存，不新增帧扫描。
 // UpdateTransform 仅检查 REFramework 未挂钩的内部窗口；不调用或覆盖它。
+host_resolver::Warmup preparation{};
+bool warm_step() {
+    if (!host || host_state) return false;
+    if (!game_base) game_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"MonsterHunterWilds.exe"));
+    Memory m;
+    ImageContract image;
+    if (!game_base || !image.read(m)) return false;
+    LARGE_INTEGER q0{}, q1{}, freq{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&q0);
+    host_resolver::Resolver<ImageContract, Memory> resolver(game_base, image, m);
+    bool more;
+    do {
+        more = resolver.advance(preparation);
+        QueryPerformanceCounter(&q1);
+    } while (more && (q1.QuadPart - q0.QuadPart) * 1000 < freq.QuadPart);
+    static double total = 0;
+    static double peak = 0;
+    static unsigned calls = 0;
+    const auto elapsed = double(q1.QuadPart - q0.QuadPart) * 1000 / double(freq.QuadPart);
+    peak = (std::max)(elapsed, peak);
+    total += elapsed;
+    ++calls;
+    if (!more && host->functions && host->functions->log_info)
+        host->functions->log_info("[WMP-RigTrial] warm steps=%u total=%.3fms peak=%.3fms", calls, total, peak);
+    return more;
+}
+
 bool supported_host() {
     if (host_state) return host_state > 0;
     if (!host) return false;
@@ -149,6 +182,8 @@ bool supported_host() {
     Memory m;
     ImageContract image;
     if (!image.read(m)) return reject_host("invalid x64 PE structure");
+    wmp_rig_checks::LookupRanges local_ranges;
+    image.scope = &local_ranges;
     const auto tdb = host->sdk->functions->get_tdb();
     if (!tdb) return reject_host("TDB unavailable");
     const char* names[] = {"set_LocalPosition", "set_LocalRotation", "set_LocalScale",
@@ -178,8 +213,25 @@ bool supported_host() {
         typed[i] = address - game_base;
         if (i < setters.size()) setters[i] = reinterpret_cast<Setter>(fn);
     }
-    host_resolver::Resolver<ImageContract, Memory> resolver(game_base, image, m);
-    if (!resolver.run(typed, resolved_host)) return reject_host("native structure unresolved or ambiguous; stage", resolver.stage);
+    LARGE_INTEGER q0{}, q1{}, freq{};
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&q0);
+    using Check = host_resolver::Resolver<ImageContract, Memory>;
+    Check resolver(game_base, image, m);
+    wmp_rig_checks::Candidates prior{};
+    const bool shared = wmp_rig_checks::acquire(game_base, typed, prior);
+    const bool warmed = !shared && preparation.step != 0;
+    if (shared) resolver.reuse(prior);
+    else if (warmed) resolver.reuse(preparation.ready);
+    const bool from_first = resolver.run(typed, resolved_host);
+    if (!from_first) {
+        if (!shared && !warmed) return reject_host("native structure unresolved or ambiguous; stage", resolver.stage);
+        // 即使先前的线索已过期，本次仍可从头独立验证。
+        image.scope = nullptr;
+        Check retry(game_base, image, m);
+        resolved_host = {};
+        if (!retry.run(typed, resolved_host)) return reject_host("native structure unresolved or ambiguous; stage", retry.stage);
+    }
     const auto kernel = GetModuleHandleW(L"kernel32.dll");
     const uintptr_t imports[] = {resolved_host.enter_iat, resolved_host.leave_iat};
     const char* import_names[] = {"EnterCriticalSection", "LeaveCriticalSection"};
@@ -188,6 +240,11 @@ bool supported_host() {
         if (!expected || forefoot::value<uintptr_t>(game_base + imports[i]) != reinterpret_cast<uintptr_t>(expected))
             return reject_host("scene lock import mismatch", imports[i]);
     }
+    if (!shared && from_first) wmp_rig_checks::publish(game_base, typed, resolver.results());
+    QueryPerformanceCounter(&q1);
+    if (host && host->functions && host->functions->log_info)
+        host->functions->log_info("[WMP-RigTrial] forefoot shared=%d reused=%u span=%.3fms", int(shared), resolver.reused_count(),
+            1000.0 * double(q1.QuadPart - q0.QuadPart) / double(freq.QuadPart));
     host_state = 1;
     return true;
 }
@@ -395,7 +452,9 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
 }
 extern "C" __declspec(dllexport) int wmp_forefoot_probe(lua_State* state) {
     Arguments args;
-    return args.parse(state) ? args.finish(8) : 0;
+    if (!args.parse(state)) return 0;
+    // 零参数探测仍按原约定返回 8。仅预备请求返回 9 表示下帧可继续。
+    return args.finish(args.values[1] == 1 && warm_step() ? 9 : 8);
 }
 extern "C" __declspec(dllexport) int wmp_forefoot_apply(lua_State* state) {
     Arguments args;

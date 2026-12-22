@@ -265,6 +265,7 @@ function Runtime:_index_owner(record)
     local entry, index = record.entry, { settings = {}, creators = {}, regions = {}, accessories = {}, objects = {}, object_count = 0 }
     if record.skin_tint or record.head_adaptation then index.armors = {} end
     assert(self.native:owns_input(entry.info, entry.replacement) == true, "visibility wake owner changed")
+    local id, object_type = self.api.object_id, self.api.object_type
     local function object(go)
         if not go then return end
         assert(self.sdk.is_managed_object(go) and go:get_type_definition():is_a(self.object_type)
@@ -279,11 +280,13 @@ function Runtime:_index_owner(record)
         assert(math.type(count) == "integer" and count >= 0 and count <= MAX_COMPONENTS, "visibility route component budget")
         for i = 0, count - 1 do
             local component = self.get_component:call(all, i)
-            assert(component and self.sdk.is_managed_object(component)
-                and component:get_type_definition():is_a(self.component_type)
+            assert(component and self.sdk.is_managed_object(component), "visibility wake component invalid")
+            -- 一个组件只取一次类型，后续仍逐项检查语义与实例有效性。
+            local td = object_type and object_type(component) or component:get_type_definition()
+            assert(td:is_a(self.component_type)
                 and self.component_valid:call(component) == true, "visibility wake component invalid")
             for _, semantic in ipairs(self.semantic) do
-                if component and component:get_type_definition():is_a(semantic.td) then
+                if td:is_a(semantic.td) then
                     if semantic.region then index.regions[self.api.identity(component)] = true end
                     if semantic.accessory then index.accessories[self.api.identity(component)] = true end
                     local setting = semantic.field:get_data(component)
@@ -300,8 +303,9 @@ function Runtime:_index_owner(record)
         assert(self.sdk.is_managed_object(value) and value:get_type_definition():is_a(self.creator_type),
             "visibility creator invalid")
         local input = self.creator_input:get_data(value)
-        if not input or self.api.identity(input) ~= self.api.identity(entry.replacement) then return end
-        local creator_id = tonumber(self.api.identity(value), 16)
+        local identify = id or self.api.identity
+        if not input or identify(input) ~= identify(entry.replacement) then return end
+        local creator_id = id and id(value) or tonumber(self.api.identity(value), 16)
         assert(math.type(creator_id) == "integer" and creator_id > 0, "visibility creator identity")
         if armor_slot ~= nil then
             assert(index.creators[creator_id] == nil, "visibility armor route duplicate")

@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test75"
+CURRENT_VERSION = "1.1.1-test76"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -2407,6 +2407,7 @@ def main():
         code = preserve_segment_cleanup(legacy, source).encode("ascii")
         code = add_feature(legacy, code, "IdleRows.lua")
         code = add_feature(legacy, code, "StableReads.lua")
+        code = add_feature(legacy, code, "IdleQuestStop.lua")
         # Retain the historical payloads for reproducible comparison. Only extend
         # the current reader for the verified optional adapter producer.
         provider = (HERE / "HoldProvider.lua").read_text(encoding="ascii").rstrip()

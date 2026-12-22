@@ -13,10 +13,11 @@ local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
+local ManagedAccess = require("WildsMakeoverProject.ManagedAccess")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.5-test31"
+Main.VERSION = "1.3.5-test53"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -349,7 +350,7 @@ function Main:install(entry_us)
         local next_static_check = 0
         if timing then timing:advance("npc_metadata_and_hook_install") end
         -- Resolve metadata once, before activating the creation-input hooks.
-        local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes)
+        local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes, ManagedAccess)
         assert(api, failure)
         local expression = m.ExpressionNative.new(env.sdk, function() return reader:origin() end)
         expression.now, expression.settings = self.hunters.runtime.now, self.store.value.performance

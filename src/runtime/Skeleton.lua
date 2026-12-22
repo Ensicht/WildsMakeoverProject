@@ -8368,9 +8368,16 @@ install_event_model_npc_hook()
 
 if re and re.on_application_entry then
     re.on_application_entry("LateUpdateBehavior", nonhuman_forefoot.update_small_linked)
+    -- 只在启动初期分摊已有校验。未就绪、旧版接口和辅助模块缺失时均走原装配入口。
+    local prime = config.enabled and config.auto_apply_bone and API.native("wmp_forefoot_probe")
+    local function prime_step()
+        local ok, more = pcall(prime, 0x42534638, 1, 0, 0, 0, 0, 0)
+        if not ok or more ~= 9 then prime = nil end
+    end
     if scene_transition_hook_installed then
         re.on_application_entry("UpdateMotion", function()
             if API.uninstall_pending then return end
+            if prime then prime_step() end
             scene_transition.initialize_context()
             if scene_transition.update() then
                 return
@@ -8383,6 +8390,7 @@ if re and re.on_application_entry then
     else
         re.on_application_entry("UpdateMotion", function()
             if API.uninstall_pending then return end
+            if prime then prime_step() end
             update_scene_generation_fallback()
             if scene_transition.update() then
                 return

@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <algorithm>
+#include <iterator>
 #include <cstring>
 #include "host_patterns.hpp"
 #include "SignatureSearch.hpp"
@@ -20,11 +22,21 @@ struct Matches {
     }
 };
 
+using Candidates = std::array<Matches, host_patterns::values.size()>;
+inline constexpr unsigned shared_ids[] = {12u, 13u, 16u, 17u, 19u, 22u, 23u};
+struct Warmup {
+    Candidates ready{};
+    Matches pending{};
+    uintptr_t cursor = 0;
+    unsigned step = 0;
+};
 template<class Image, class Memory> class Resolver {
     uintptr_t base;
     const Image& image;
     const Memory& memory;
-    std::array<Matches, host_patterns::values.size()> found{};
+    Candidates found{};
+    const Candidates* prior = nullptr;
+    unsigned reused = 0;
     bool scan_error = false;
     bool matches(unsigned id, uintptr_t at) const {
         const auto& pattern = host_patterns::values[id];
@@ -35,6 +47,17 @@ template<class Image, class Memory> class Resolver {
         return true;
     }
     bool scan(unsigned id, uintptr_t scope_begin = 0, uintptr_t scope_end = 0) {
+        // 仍按自己的定义逐项验证；局部查询总是重新执行，避免复用不同边界的结果。
+        if (prior && !scope_begin && !scope_end) {
+            const auto& row = (*prior)[id];
+            bool ok = row.count && row.count <= row.items.size();
+            for (unsigned i = 0; ok && i < row.count; ++i) ok = matches(id, row.items[i]);
+            if (ok) {
+                found[id] = row;
+                ++reused;
+                return true;
+            }
+        }
         const auto& pattern = host_patterns::values[id];
         size_t seed = 0, length = 0;
         for (size_t i = 0; i < pattern.mask.size();) {
@@ -84,12 +107,20 @@ template<class Image, class Memory> class Resolver {
         }
         return found[id].count != 0;
     }
-    uintptr_t function(uintptr_t at) const {
+    // 同一次结构校验里复用已校验的只读函数表范围；每个地址仍单独查表。
+    const RUNTIME_FUNCTION* function_table = nullptr;
+    size_t function_count = 0;
+    bool load_function_table() {
         const auto& directory = image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-        if (!directory.VirtualAddress || directory.Size % sizeof(RUNTIME_FUNCTION) ||
-            !image.range(memory, directory.VirtualAddress, directory.Size, false)) return 0;
-        const auto* table = reinterpret_cast<const RUNTIME_FUNCTION*>(base + directory.VirtualAddress);
-        size_t begin = 0, end = directory.Size / sizeof(RUNTIME_FUNCTION);
+        if (!directory.VirtualAddress || !directory.Size || directory.Size % sizeof(RUNTIME_FUNCTION) ||
+            !image.range(memory, directory.VirtualAddress, directory.Size, false)) return false;
+        function_table = reinterpret_cast<const RUNTIME_FUNCTION*>(base + directory.VirtualAddress);
+        function_count = directory.Size / sizeof(RUNTIME_FUNCTION);
+        return true;
+    }
+    uintptr_t function(uintptr_t at) const {
+        const auto* table = function_table;
+        size_t begin = 0, end = function_count;
         while (begin < end) {
             const auto mid = begin + (end - begin) / 2;
             if (table[mid].BeginAddress <= at) begin = mid + 1; else end = mid;
@@ -98,15 +129,14 @@ template<class Image, class Memory> class Resolver {
         return table[begin - 1].BeginAddress;
     }
     uintptr_t function_end(uintptr_t start) const {
-        const auto& directory = image.nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-        if (!start || !image.range(memory, directory.VirtualAddress, directory.Size, false)) return 0;
-        const auto* table = reinterpret_cast<const RUNTIME_FUNCTION*>(base + directory.VirtualAddress);
-        size_t begin = 0, end = directory.Size / sizeof(RUNTIME_FUNCTION);
+        if (!start) return 0;
+        const auto* table = function_table;
+        size_t begin = 0, end = function_count;
         while (begin < end) {
             const auto mid = begin + (end - begin) / 2;
             if (table[mid].BeginAddress < start) begin = mid + 1; else end = mid;
         }
-        return begin < directory.Size / sizeof(RUNTIME_FUNCTION) && table[begin].BeginAddress == start ? table[begin].EndAddress : 0;
+        return begin < function_count && table[begin].BeginAddress == start ? table[begin].EndAddress : 0;
     }
     uintptr_t relative(uintptr_t at, unsigned displacement, unsigned next) const {
         if (!image.range(memory, at, next, true)) return 0;
@@ -118,11 +148,41 @@ template<class Image, class Memory> class Resolver {
     }
 public:
     unsigned stage = 0;
+    // 只预备原有的全域查询。边界的起点恰好属于一段，跨界尾部仍按完整长度核对。
+    // 未完成的项从不对外可见，开始挂骨时可直接沿用同步检查。
+    bool advance(Warmup& w) {
+        constexpr unsigned total = 2 + std::size(shared_ids);
+        if (w.step >= total) return false;
+        const unsigned id = w.step == 0 ? 0u : w.step == 1 ? 5u : shared_ids[w.step - 2];
+        const auto length = host_patterns::values[id].bytes.size();
+        constexpr uintptr_t batch = 4 * 1024 * 1024;
+        const auto limit = uintptr_t(image.nt->OptionalHeader.SizeOfImage);
+        const auto end = (std::min)(limit, w.cursor + batch + length - 1);
+        found[id] = w.pending;
+        scan(id, w.cursor, end);
+        if (scan_error) {
+            w.step = total;
+            return false;
+        }
+        if (end == limit) {
+            w.ready[id] = found[id];
+            w.pending = {};
+            w.cursor = 0;
+            ++w.step;
+        } else {
+            w.pending = found[id];
+            w.cursor += batch;
+        }
+        return w.step < total;
+    }
+    void reuse(const Candidates& input) { prior = &input; }
+    const Candidates& results() const { return found; }
+    unsigned reused_count() const { return reused; }
     Resolver(uintptr_t b, const Image& i, const Memory& m) : base(b), image(i), memory(m) {}
     bool run(const std::array<uintptr_t, 6>& typed, Resolution& output) {
         output = {};
         stage = 1;
-        if (!scan(0) || found[0].count != 1) return false;
+        if (!scan(0) || found[0].count != 1 || !load_function_table()) return false;
         const auto mapping_start = function(found[0].items[0]);
         const auto mapping_end = function_end(mapping_start);
         if (!mapping_start || !mapping_end) return false;
@@ -158,7 +218,7 @@ public:
             if (scan_error) return false;
         }
         if (!found[6].count) return false;
-        for (unsigned i : {12u, 13u, 16u, 17u, 19u, 22u, 23u}) {
+        for (unsigned i : shared_ids) {
             stage = 100 + i;
             if (!scan(i)) return false;
         }

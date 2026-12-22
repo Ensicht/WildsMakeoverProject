@@ -23,11 +23,12 @@ local function decode(data)
         local at = start + 64*i + 1
         local ptr, _, parent = string.unpack("<I8I4i2", data, at)
         assert(ptr == cursor-1 and parent >= -1 and parent < i)
-        local finish = cursor
-        while finish+1 <= #data and finish-cursor <= 512 and string.unpack("<I2", data, finish) ~= 0 do
-            finish = finish + 2
+        -- UTF-16 的零字节可能跨两个字符，只有对齐的零码元才是结尾。
+        local finish = data:find("\0\0", cursor, true)
+        while finish and finish - cursor <= 512 and (finish - cursor) % 2 == 1 do
+            finish = data:find("\0\0", finish + 1, true)
         end
-        assert(finish+1 <= #data and finish-cursor <= 512)
+        assert(finish and finish - cursor <= 512)
         local name = names[data:sub(cursor, finish+1)]
         if name then
             assert(not found[name])
@@ -87,9 +88,9 @@ local function replace_floats(data, edits)
     return table.concat(chunks)
 end
 
-local function derive(data, rotated)
+local function derive(data, rotated, decoded)
     local ok, output, reason = pcall(function()
-        local joints, edits = decode(data), {}
+        local joints, edits = decoded or decode(data), {}
         for _, side in ipairs({ "L_", "R_" }) do
             local thigh, knee, shin, foot = joints[side.."Thigh"], joints[side.."Knee"],
                 joints[side.."Shin"], joints[side.."Foot"]
@@ -228,8 +229,9 @@ end
 
 function Module.derive_reach(data, reference)
     local good, output, why = pcall(function()
-        local base = Module.derive(data) or data
-        local joints = decode(base)
+        -- 基础修正只覆写等长的浮点字段，关节索引、名称、父子关系及偏移全部不变。
+        local joints = decode(data)
+        local base = derive(data, false, joints) or data
         local legs, hip = geometry(function(name, previous)
             local row = assert(joints[name])
             assert(not previous or row.parent == joints[previous].index)
@@ -256,8 +258,8 @@ end
 
 local function matches_reach(original,current)
     if #original ~= #current then return false end
-    local base = Module.derive(original) or original
-    local joints = decode(base)
+    local joints = decode(original)
+    local base = derive(original, false, joints) or original
     local from, shift = 1
     for _,row in ipairs(socket_rows(base,joints)) do
         if base:sub(from,row.at-1) ~= current:sub(from,row.at-1) then return false end

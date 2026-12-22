@@ -14,7 +14,7 @@ local function spelling(s)
 end
 
 -- Startup only. Missing managed methods are errors, never pointer-write fallbacks.
-function NpcSdk.new(sdk, types)
+function NpcSdk.new(sdk, types, access)
     local ok, result = pcall(function()
         need(type(sdk) == "table" and type(types) == "table", "sdk/types required")
         for _, n in ipairs({ "find_type_definition", "create_instance", "create_managed_array", "is_managed_object",
@@ -112,15 +112,23 @@ function NpcSdk.new(sdk, types)
         end
         local created = setmetatable({}, { __mode = "k" })
         local leases = {}
-        function api.identity(obj)
+        -- 地址只在本次比较内使用，跨事件的登记键仍用原十六进制文本。
+        -- 共享 REF 的公开方法，不缓存实例，也不省略存活及地址检查。
+        local get_address = access and access.address or function(obj) return obj:get_address() end
+        local object_type = access and access.object_type or function(obj) return obj:get_type_definition() end
+        function api.object_id(obj)
             need(obj ~= nil and sdk.is_managed_object(obj), "expected managed reference")
-            local address = obj:get_address()
+            local address = get_address(obj)
             need(math.type(address) == "integer" and address > 0, "non-integer managed address")
-            return string.format("%x", address)
+            return address
         end
+        function api.identity(obj)
+            return string.format("%x", api.object_id(obj))
+        end
+        api.object_type = object_type
         function api.type_name(obj)
             need(obj ~= nil and sdk.is_managed_object(obj), "expected managed reference")
-            local td = obj:get_type_definition()
+            local td = object_type(obj)
             -- No field enumeration or schema reflection in build/check paths.
             return names[td] or canonical(td)
         end

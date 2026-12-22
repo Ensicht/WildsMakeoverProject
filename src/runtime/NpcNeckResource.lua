@@ -1,6 +1,10 @@
 -- Research candidate: immutable source bytes, no SDK or game-owned memory.
 local Module = { maximum_bytes = 2 * 1024 * 1024 }
-local required = { Spine_2 = true, Neck_0 = true, Neck_1 = true, Head = true }
+local required, widths = {}, {}
+for _, name in ipairs({ "Spine_2", "Neck_0", "Neck_1", "Head" }) do
+    local bytes = name:gsub(".", "%0\0")
+    required[bytes], widths[#bytes] = name, true
+end
 
 -- 官包 ch04_207_9000 的原生小型龙人绑定位。仅在原生骨架已被替换且原有腿链入口
 -- 已确认是原生小型龙人时使用。现场仍能读到的原生绑定位优先。
@@ -94,16 +98,15 @@ local function parse(data)
         local parent, symmetry = string.unpack("<i2i2", data, offset + 13)
         assert(text >= finish and text < #data and text % 2 == 0, "resource_name_pointer")
         assert(parent >= -1 and parent < count and symmetry >= -1 and symmetry < count, "resource_index")
-        local chars, terminated, ascii = {}, false, true
-        for cursor = text, math.min(text + 512, #data - 2), 2 do
-            local lo, hi = data:byte(cursor + 1, cursor + 2)
-            if lo == 0 and hi == 0 then terminated = true; break end
-            if hi ~= 0 or lo < 32 or lo > 126 then ascii = false end
-            chars[#chars + 1] = hi == 0 and lo >= 32 and lo <= 126 and string.char(lo) or "?"
+        -- 检查所有名称的终止符，用对齐的 UTF-16 原字节比较四个关节。
+        local cursor = text + 1
+        local finish_at = data:find("\0\0", cursor, true)
+        while finish_at and finish_at - cursor <= 512 and (finish_at - cursor) % 2 ~= 0 do
+            finish_at = data:find("\0\0", finish_at + 1, true)
         end
-        assert(terminated, "resource_name_length")
-        local name = ascii and table.concat(chars) or nil
-        if required[name] then
+        assert(finish_at and finish_at - cursor <= 512, "resource_name_length")
+        local name = widths[finish_at - cursor] and required[data:sub(cursor, finish_at - 1)]
+        if name then
             assert(not found[name], "ambiguous_joint")
             local x, y, z, w = string.unpack("<ffff", data, offset + 17)
             local rotation = unit({ x = x, y = y, z = z, w = w })
@@ -164,7 +167,21 @@ end
 -- The hash names the cache; full byte equality, not the hash, grants reuse.
 function Module.key(data)
     local hash = 0xcbf29ce484222325
-    for index = 1, #data do hash = (hash ~ data:byte(index)) * 0x100000001b3 end
+    -- 不改变缓存名的算法或字节顺序。一次读取八个字节，减少 Lua 到宿主的调用。
+    local byte, multiplier = string.byte, 0x100000001b3
+    local block = #data - #data % 8
+    for i = 1, block, 8 do
+        local a,b,c,d,e,f,g,h = byte(data, i, i+7)
+        hash = (hash ~ a) * multiplier
+        hash = (hash ~ b) * multiplier
+        hash = (hash ~ c) * multiplier
+        hash = (hash ~ d) * multiplier
+        hash = (hash ~ e) * multiplier
+        hash = (hash ~ f) * multiplier
+        hash = (hash ~ g) * multiplier
+        hash = (hash ~ h) * multiplier
+    end
+    for i = block+1, #data do hash = (hash ~ byte(data, i)) * multiplier end
     return string.format("%016x", hash)
 end
 
