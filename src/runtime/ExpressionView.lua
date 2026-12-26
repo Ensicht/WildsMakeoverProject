@@ -15,29 +15,46 @@ local function finite(value)
     return type(value) == "number" and value == value and math.abs(value) < math.huge
 end
 
-local function row(a, b, c, d, axis)
+-- 每个视图独享两组数字。更新其中一组时，另一组仍可用于比较转向。
+-- 不保存相机、矩阵、角色或从游戏借用的向量对象。
+local function storage()
+    return {x={}, y={}, w={}}
+end
+
+local function row(target, a, b, c, d, axis)
     local x, y, z, w = a[axis], b[axis], c[axis], d[axis]
-    if finite(x) and finite(y) and finite(z) and finite(w) then return {x=x, y=y, z=z, w=w} end
+    if not (finite(x) and finite(y) and finite(z) and finite(w)) then return end
+    target.x, target.y, target.z, target.w = x, y, z, w
+    return target
 end
 
 local function dot(p, x, y, z)
     return p.x*x + p.y*y + p.z*z + p.w
 end
 
-local function frustum(matrix, eye_x, eye_y, eye_z)
+local function frustum(output, matrix, eye_x, eye_y, eye_z)
     if not matrix then return end
     -- Matrix4x4f exposes zero-based columns. Retain the clip rows so the
     -- per-head test needs no projected divisions or normalized side planes.
     local a, b, c, d = matrix[0], matrix[1], matrix[2], matrix[3]
     if not (a and b and c and d) then return end
-    local x, y, w = row(a,b,c,d,"x"), row(a,b,c,d,"y"), row(a,b,c,d,"w")
+    local x, y, w = row(output.x,a,b,c,d,"x"), row(output.y,a,b,c,d,"y"), row(output.w,a,b,c,d,"w")
     if not (x and y and w) then return end
     local length = math.sqrt(w.x*w.x + w.y*w.y + w.z*w.z)
     if not finite(length) or length <= 1e-6 then return end
-    return {x=x, y=y, w=w, near=HEAD_RADIUS*length,
-        nx=w.x/length, ny=w.y/length, nz=w.z/length,
-        eye_x=finite(eye_x) and finite(eye_y) and finite(eye_z) and eye_x or nil,
-        eye_y=eye_y, eye_z=eye_z}
+    output.near = HEAD_RADIUS*length
+    output.nx, output.ny, output.nz = w.x/length, w.y/length, w.z/length
+    if finite(eye_x) and finite(eye_y) and finite(eye_z) then
+        output.eye_x, output.eye_y, output.eye_z = eye_x, eye_y, eye_z
+    else
+        output.eye_x, output.eye_y, output.eye_z = nil, nil, nil
+    end
+    return output
+end
+
+local function sample(self)
+    local dest = self.last_frustum == self.front and self.back or self.front
+    return frustum(dest, self.camera(self.face_forward ~= nil))
 end
 
 local function clearly_outside(camera, x, y, z)
@@ -60,6 +77,7 @@ end
 
 function View.new(camera, head, face_forward)
     return setmetatable({ camera = camera, head = head, face_forward = face_forward, epoch = 0,
+        front = storage(), back = storage(),
         stats = {camera_samples=0, head_samples=0, outside_samples=0, unreadable_samples=0,
             facing_samples=0, away_samples=0, facing_unreadable=0, pausing=0, resuming=0,
             camera_turns=0, fast_camera_samples=0},
@@ -79,7 +97,7 @@ function View:allow(subject, root, now)
         self.at, self.epoch = now, self.epoch + 1
         self.stats.camera_samples = self.stats.camera_samples + 1
         if quick then self.stats.fast_camera_samples = self.stats.fast_camera_samples + 1 end
-        local ok, geometry = pcall(function() return frustum(self.camera(self.face_forward ~= nil)) end)
+        local ok, geometry = pcall(sample, self)
         if old and ok and geometry then
             if old.nx*geometry.nx + old.ny*geometry.ny + old.nz*geometry.nz < TURN_LIMIT then
                 self.quick_until = now + TURN_RESPONSE
