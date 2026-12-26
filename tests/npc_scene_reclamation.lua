@@ -479,6 +479,121 @@ do
     end
 end
 
+-- Exercise first-load scheduling separately from normal scene retirement.
+do
+    local function original()
+        local function failed() error("the new scene may not be dropped") end
+        local e,d,r,c=fixture({retire_loading_scene=failed,has_scene_references=function()return true end})
+        e.sks={begin=failed,drain=failed,cancel=failed,state=failed}
+        e.state,e.loading="app.IngameSetupState",true
+        assert(e.prepare()==nil)
+        e.drain()
+        r.last_scene_event="app.PlayerManager.evSceneLoadEnd"
+        r.event_loading=false
+        d.count=0
+        d.visibility.manager.entries={{generation=d.generation}}
+        e.mode=function() return e.current or "gameplay" end
+        local h={capturing=function()return e.staging==true end,active=function()return not e.idle end}
+        return e,d,r,c,h
+    end
+    local e,d,r,c,h=original()
+    assert(c:setup_ready(d,r,h,e.mode) and not c:setup_ready(d,r,h,e.mode))
+    for _=1,40 do assert(e.work()) end
+    for n=1,33 do d.count=n;assert(e.work()) end
+    e.current="unknown"
+    e.staging=true
+    for _=1,6 do assert(e.work()) end
+    e.staging=false
+    e.current="gameplay"
+    for _=1,5 do assert(e.work()) end
+    assert(e.calls==0)
+    e.staging=true
+    for _=1,10 do assert(e.work()) end
+    e.staging=false
+    d.static_inflight[1]=true
+    assert(e.work() and e.calls==0)
+    d.static_inflight[1]=nil
+    assert(not e.work() and e.calls==1)
+    assert(#d.visibility.manager.entries==1 and d.count==33)
+    assert(c:report().last.window=="game_setup" and c:report().coordinated_collections==0)
+    local n=e.reads
+    for _=1,1000 do assert(not e.work()) end
+    assert(e.reads==n and e.calls==1 and not c:setup_ready(d,r,h,e.mode))
+    for _,v in ipairs({"off","title","new","fast","busy","missing","left","fade","changed","input","guard","error","status","gone","moving","again","empty","exit","edge","inactive","unload","reset","cinematic","noinfo","throw"}) do
+        local x,a,b,g,s=original()
+        if v=="off"then x.loading=false
+        elseif v=="title"then x.state="app.TitleState"
+        elseif v=="new"then a.generation=a.generation+1
+        elseif v=="fast"then b.last_scene_event="app.PlayerManager.evSceneLoadEnd_FastTravel"
+        elseif v=="busy"then b.event_loading=true
+        elseif v=="missing"then s=nil
+        elseif v=="noinfo"then x.mode=nil end
+        if g:setup_ready(a,b,s,x.mode)then
+            x.staging=v~="inactive"
+            a.count=v=="empty" and 0 or 32
+            assert(x.work() and x.calls==0)
+            x.staging=false
+            if v=="left"then x.loading=false
+            elseif v=="fade"then b.last_scene_event="app.CameraManager.onSceneLoadFadeIn"
+            elseif v=="changed"then b.selection.generation=99
+            elseif v=="input"then x.state="app.IngameState"
+            elseif v=="guard"then s.active=function()error("gone")end
+            elseif v=="error"then s.capturing=function()error("gone")end
+            elseif v=="status"then s.capturing=function()return "pending"end
+            elseif v=="gone"then x.idle=true
+            elseif v=="moving"then a.count=9
+            elseif v=="again"then g:cancel("test");assert(not g:setup_ready(a,b,s,x.mode))
+            elseif v=="empty"or v=="inactive"then assert(x.work())
+            elseif v=="exit"then g:cancel("uninstall")
+            elseif v=="edge"then local i=0;x.read=function() i=i+1;if i==2 then x.loading=false end end
+            elseif v=="unload"then a.count=0
+            elseif v=="reset"then x.current="unknown";assert(x.work());x.current="gameplay"
+            elseif v=="cinematic"then x.current="cinematic"
+            elseif v=="throw"then x.mode=function()error("invalid context")end; g.pending.mode=x.mode
+            else error("unexpected setup "..v) end
+        end
+        for _=1,4 do x.work() end
+        x.loading=false
+        assert(not x.work() and x.calls==0,v)
+    end
+    -- An SDK callback or external provider may invalidate the active task before it returns.
+    for _, step in ipairs({"arm", "arm_during", "provider", "replace", "provider_error", "mode", "capturing", "active", "window","actors", "nested", "unloading"}) do
+        local x,a,b,g,s=original()
+        local function reenter()
+            if step=="arm" then g.generation=g.generation+1
+            elseif step=="arm_during" then assert(not g:setup_ready(a,b,s,x.mode))
+            elseif step=="nested" then assert(x.work())
+            elseif step=="actors"then a.count=2
+            else g:cancel("setup_left") end
+        end
+        if step=="arm" or step=="arm_during"then x.read=reenter end
+        local live=s
+        local function provider()
+            if not x.staging then
+                if step=="provider" then reenter()
+                elseif step=="provider_error" then error("sks exited")end
+            end
+            return live
+        end
+        if g:setup_ready(a,b,s,x.mode,provider)then
+            x.read=nil
+            x.staging=true
+            a.count=4
+            assert(x.work())
+            x.staging=false
+            if step=="replace"then live={}
+            elseif step=="mode"then g.pending.mode=function()reenter();return "gameplay" end
+            elseif step=="capturing"then s.capturing=function()reenter();return false end
+            elseif step=="active" or step=="actors"or step=="nested"then s.active=function()reenter();return true end
+            elseif step=="window"then local i=0;x.read=function()i=i+1;if i==2 then reenter()end end
+            elseif step=="unloading"then local i=0;x.read=function()i=i+1;if i==2 then b.event_loading=true end end end
+            assert(not x.work(),step)
+        else assert(step=="arm")end
+        assert(x.calls==((step=="nested"or step=="arm_during")and 1 or 0),step)
+        assert(not g.pending)
+    end
+end
+
 -- Title, active play and first world setup must remain distinct even under optional integration.
 do
     local bridge=assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
@@ -500,14 +615,129 @@ do
     e.loading="waiting"
     assert(not bridge.loading_first_roster())
     e.loading=true
+    local mod="ShapeKeySystem_Core.FaceHold"
+    local first=package.loaded[mod]
+    local second={}
+    package.loaded[mod]=second
+    assert(bridge.scene_face_hold()==second)
     bridge.set_enabled(false)
-    assert(not bridge.loading_first_roster())
+    assert(not bridge.loading_first_roster() and not bridge.scene_face_hold())
     bridge.set_enabled(true)
     assert(bridge.loading_first_roster())
     assert(bridge.uninstall() and not bridge.loading_first_roster())
     assert(bridge.install() and not bridge.loading_first_roster())
     assert(bridge.uninstall())
     rawset(_G,key,saved)
+    package.loaded[mod]=first
 end
 
 print("npc scene reclamation: load proof, WMP and SKS retirement, and once-only shared collection verified")
+
+-- Extra coverage for one-shot loading budget compensation.
+do
+local checks=0
+for _,case in ipairs({"closed","scene","foreign","loading","draining","first_throw","first_nil",
+                       "unsupported","running","step_throw","step_nil","step_false","step_true","step_reentrant",
+                       "same_task_cancel","other_task_cancel","check_throws","close_read","setup","setup_lost",
+                       "travel","travel_lost","ticket","ticket_lost","direct_finalizer", "no_drop", "negative_drop", "tiny_drop", "bad_pre", "bad_post", "huge", "running_after", "no_pre_count", "no_post_count", "step_cancel", "step_amount"}) do
+    local env,d,r,s=fixture()
+    local setup=case:sub(1,5)=="setup"
+    local travel=case:sub(1,6)=="travel"
+    local ticket=case:sub(1,6)=="ticket"
+    local cancels=0
+    local ended=false
+    if ticket then
+        env.sks={begin=function()return 2 end,cancel=function()cancels=cancels+1 end,
+            state=function()return ended and case=="ticket_lost" and "pending" or "drained" end}
+    end
+    local task
+    if setup then
+        env.state="app.IngameSetupState"
+        assert(env.prepare()==nil)
+        env.drain()
+        r.last_scene_event="app.PlayerManager.evSceneLoadEnd"
+        r.event_loading=false
+        d.count=2
+        local staged=true
+        local hold={capturing=function()return staged end,active=function()return not ended or case~="setup_lost" end}
+        assert(s:setup_ready(d,r,hold,function()return "gameplay" end))
+        task=s.pending
+        assert(env.work())
+        staged=false
+    else
+        task=assert(travel and env.prepare("black_start","app.mcFastTravel.setupLoadingEvent")or env.prepare())
+        assert(s:arm(task));env.drain()
+        if travel then
+            env.loading=false; r.event_loading=true;r.wait_fade=true;r.travel_load_generation=11
+        end
+    end
+
+    local calls,steps=0,0
+    local entered=false
+    if case=="direct_finalizer" then
+        collectgarbage("stop")
+        collectgarbage("generational",1,100)
+        setmetatable({}, {__gc=function()
+            entered=s.collecting==task and not env.work()
+            s:cancel("runtime_closed")
+        end})
+    end
+    s.collect=function(mode,n)
+        assert(s.collecting==task and not s.pending and not env.work())
+        if mode=="collect" then
+            calls=calls+1;ended=true
+            if case=="first_throw"then error("first") end
+            if case=="first_nil"then return end
+            if case=="direct_finalizer" then return collectgarbage("collect") end
+            if case=="closed"then s:cancel("runtime_closed") end
+            if case=="scene"then s:prepare(d,12,"start","app.EnvironmentManager.evSceneLoadBefore") end
+            if case=="foreign"then d.generation=12 end
+            if case=="loading"then env.loading=false; r.event_loading=false end
+            if case=="travel_lost"then r.wait_fade=false end
+            if case=="draining"then d.cleanup={{info={generation=9}}} end
+            if case=="same_task_cancel"then s:cancel("closed",task) end
+            if case=="other_task_cancel"then s:cancel("stale",{}) end
+            if case=="close_read"then env.read=function()s:cancel("closed")end end
+            return 0
+        elseif mode=="isrunning" then
+            if case=="check_throws"then error("probe")end
+            return case=="running" or (case=="running_after" and ended) or (case=="unsupported" and true) or false
+        else
+            if mode=="count" then
+                if not ended then
+                    if case=="bad_pre" then return 0/0 end
+                    if case=="no_pre_count" then error("no count") end
+                    if case=="huge" then return 0x100000010 end
+                    return 53864.99
+                end
+                if case=="no_drop" then return 53864.99 end
+                if case=="negative_drop" then return 58000 end
+                if case=="tiny_drop" then return 53864.10 end
+                if case=="bad_post" then return math.huge end
+                if case=="no_post_count" then error("no count") end
+                return 27482.11
+            end
+            assert(mode=="step" and n==26382)
+            if case=="step_cancel" then s:cancel("stop", task) end
+            steps=steps+1
+            if case=="step_throw"then error("unknown outcome") end
+            if case=="step_nil"then return nil end
+            if case=="step_reentrant"then assert(not s:prepare(d,12,"start","app.EnvironmentManager.evSceneLoadBefore"))end
+            return case=="step_true"
+        end
+    end
+    assert(not env.work() and not env.work() and not s.pending and not s.collecting)
+    assert(calls==1 and cancels==(ticket and 1 or 0),case)
+    assert(s.collections==(case=="first_throw"and 0 or 1),case)
+    local wanted=case:sub(1,5)=="step_" or case=="other_task_cancel" or case=="travel" or case=="setup" or case=="ticket"
+    assert(steps==(wanted and 1 or 0),case..":"..tostring(task.extra_step))
+    if case=="direct_finalizer"then assert(entered and task.skip_step)end
+    if case=="step_false"or case=="step_true"then assert(task.extra_step=="returned")end
+    if case=="step_nil"or case=="step_throw"then assert(task.extra_step=="unknown")end
+    if case=="step_amount" then
+        assert(s:report().last.budget_step=="returned" and s:report().last.budget_kib==26382)
+    end
+    checks=checks+1
+end
+io.stderr:write("guarded scene fixtures passed ",checks,"\n")
+end

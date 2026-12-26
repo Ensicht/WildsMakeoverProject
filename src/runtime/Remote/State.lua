@@ -89,9 +89,9 @@ function State:creation_returned(receipt)
     return true
 end
 
-function State:save_source(record, source)
+function State:save_source(record, source, revision)
     record.source = { gender = source.gender, body_id = source.body_id, slots = copy_slots(source.slots) }
-    record.source_revision = signature(source)
+    record.source_revision = revision or signature(source)
 end
 
 function State:suspend(owner, reason, kind)
@@ -131,7 +131,8 @@ function State:select(record)
         scene_stage = record.scene_stage })
     local profile = id and resolve_variant(self.profiles[id], target_gender)
     if not profile then return nil, reason end
-    local wanted = copy_slots(source.slots)
+    -- The selected five pairs and the independent slinger below supply all six slots.
+    local wanted = {}
     for i, name in ipairs(parts) do
         local part = profile.parts[name]
         wanted[fields[i]] = { id = part.id, sub_id = part.sub_id }
@@ -154,8 +155,9 @@ function State:request(owner, original)
         return nil, reason
     end
     local record = self:record(owner)
-    local changed = not record.source or signature(original) ~= record.source_revision
-    self:save_source(record, original)
+    local revision = record.source and signature(original)
+    local changed = not record.source or revision ~= record.source_revision
+    self:save_source(record, original, revision)
     local first_precreate_request = not owner.has_instance and not record.created and not record.precreate_request
     -- Requests during creation enter the native pending slot as well. Map them
     -- now, and reuse this transaction's random choice at startCreateInstance.
@@ -179,8 +181,9 @@ function State:create(owner, current)
         -- observed here. Do not supersede an already mapped pending request.
         local mapped = record.applied and record.source.gender == current.gender
             and self.slots.same(current.slots, record.applied)
-        if not mapped and signature(current) ~= record.source_revision then
-            self:save_source(record, current)
+        local revision = not mapped and signature(current)
+        if not mapped and revision ~= record.source_revision then
+            self:save_source(record, current, revision)
         end
     end
     if not record.created then
@@ -196,7 +199,8 @@ function State:reload(owner, current, preserve_outfit)
     local record = self:record(owner)
     local mapped = record.applied and record.source and record.source.gender == current.gender
         and self.slots.same(current.slots, record.applied)
-    local same_source = record.source and signature(current) == record.source_revision
+    local revision = record.source and signature(current)
+    local same_source = record.source and revision == record.source_revision
     if not record.source then
         local saved = self.history[owner.hunter_id]
         if saved and saved.source.gender == current.gender and self.slots.same(current.slots, saved.applied) then
@@ -206,7 +210,7 @@ function State:reload(owner, current, preserve_outfit)
         end
         record.load_sequence = record.load_sequence + 1
     elseif not mapped and not same_source then
-        self:save_source(record, current)
+        self:save_source(record, current, revision)
         record.load_sequence = record.load_sequence + 1
     elseif record.deferred_request or record.load_sequence == 0 then
         record.load_sequence = record.load_sequence + 1

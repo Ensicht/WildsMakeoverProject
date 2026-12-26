@@ -84,6 +84,11 @@ local function fixture(count, methods, events)
                     get_return_type=function()return definition("System.Void")end}
             end}
         end
+        if name=="app.GameFlowManager" and events=="with_load" then
+            return {get_method=function(_,key)
+                if key=="get_Loading" then return {call=function() return run.loading end} end
+            end}
+        end
         if name == "via.SceneManager" then return {} end
         if name == "app.NpcCharacter" or name == "app.EnvironmentManager" or name == "app.PlayerManager" then
             return {get_method = function(_, key) return key end}
@@ -134,6 +139,7 @@ local function fixture(count, methods, events)
             call_native_func = function() return scene end,
             get_managed_singleton = function(name)
                 if name == "app.GUIManager" then return manager end
+                if events=="with_load" and name=="app.GameFlowManager" then return run end
                 if events and name=="app.NpcManager" then return roster end
             end,
             to_ptr = events and function(obj) return obj.address end or nil,
@@ -165,7 +171,7 @@ local function fixture(count, methods, events)
     local loader = source and assert(load(source, "@" .. path, "t", env)) or assert(loadfile(path, "t", env))
     loader(backend)
     local update, args = hooks.update, run.args
-    if events==true then
+    if events==true or events=="with_load" then
         assert(not update and backend.npc_lifetimes)
         function run.start(i) hooks["doStartBegin()"](args[i]) end
         function run.destroy(i) hooks["doOnDestroy()"](args[i]) end
@@ -179,7 +185,7 @@ local function fixture(count, methods, events)
         if not absent then run.observe() end
         run.motion()
     end
-    run.sdk = env.sdk
+    run.sdk, run.source_env = env.sdk, env
     run.service, run.backend, run.replace = env.WMPSkeleton, backend, actor
     run.scene, run.scene_end = hooks["evSceneLoadBefore()"], hooks["evSceneLoadEnd()"]
     return run
@@ -660,6 +666,162 @@ if not source then
     print("PASS runtime type recovery, isolated states and live component replacement")
 end
 
+
+if not source then
+    local f=fixture(9,true,"with_load")
+    local active=f.service.is_scene_transition_active
+    f.start(1)
+    f.tick(0,true)
+    assert(f.backend.npc_update_entries[1])
+    local queries=f.lookups
+    f.loading=true
+    f.scene()
+    f.start(2)
+    f.tick(0.1,true)
+    f.scene_end()
+    f.tick(0.2,true)
+    assert(active() and not next(f.backend.npc_update_entries))
+    f.actor[3].waiting=true
+    f.start(3)
+    f.start(4)
+    f.destroy(4)
+    f.tick(0.3,true)
+    assert(active() and f.lookups==queries)
+    for i=5,7 do f.start(i) end
+    local function count()
+        local k=0
+        for _ in pairs(f.backend.npc_update_entries) do k=k+1 end
+        return k
+    end
+    for i=1,3 do
+        f.tick(0.3+i*0.01,true)
+        assert(not active() and f.backend.npc_lifetimes.warming)
+        assert(count()==i and f.lookups==queries)
+    end
+    f.tick(4.4,true)
+    f.actor[3].waiting=false
+    f.tick(4.6,true)
+    assert(f.backend.npc_update_entries[3] and count()==4)
+    f.destroy(5)
+    f.present={[8]=true}
+    f.loading=false
+    f.tick(4.7,true)
+    local t=f.backend.npc_update_entries
+    assert(not t[1] and t[2] and t[3] and not t[4] and not t[5] and t[6] and t[7] and t[8])
+    assert(f.lookups==queries+9 and not f.backend.npc_lifetimes.warming)
+    f.loading=true;f.scene();f.scene_end();f.start(1);f.tick(5,true)
+    assert(f.backend.npc_lifetimes.warming)
+    f.scene();f.tick(5.1,true)
+    assert(active() and not f.backend.npc_lifetimes.warming and not next(f.backend.npc_update_entries))
+    f.loading=false;f.scene_end();f.tick(5.2,true)
+    assert(f.backend.npc_update_entries[8] and count()==1)
+    print("PASS fresh generation-only dispatch, destroyed, delayed, old roster, reentry and fallback")
+end
+
+
+if not source then
+    local f=fixture(12,true,"with_load")
+    f.tick(0,true)
+    f.loading=true; f.scene(); f.tick(0.01,true); f.scene_end()
+    for i=1,12 do f.start(i) end
+    for i=1,12 do f.tick(0.02+i*.03,true) end
+    local life,entries=f.backend.npc_lifetimes,f.backend.npc_update_entries
+    assert(life.warming and not life.rejoin and type(life.arrival_sources)=="table")
+    local different=false
+    for k=2,12 do
+        assert(entries[k].registration_idle)
+        if entries[k].next_lifetime_check~=entries[1].next_lifetime_check then different=true end
+    end
+    assert(different)
+    f.destroy(4)
+    f.loading=false;f.tick(0.5,true)
+    assert(not life.warming and not life.rejoin and not life.arrival_sources and entries[4]==nil)
+    for i=1,12 do
+        if i~=4 then assert(entries[i].next_lifetime_check==entries[1].next_lifetime_check) end
+    end
+    local checks=f.checks
+    f.tick(.58,true);f.tick(.78,true)
+    assert(checks==f.checks)
+    f.destroy(7);f.tick(.88,true);assert(not entries[7])
+    f.tick(1.51,true);assert(f.checks>checks)
+    print("PASS sleeping between checks after preload, immediate retirement, no delayed due items")
+end
+
+if not source then
+    local f=fixture(20,true,"with_load")
+    f.tick(0,true)
+    f.loading=true
+    f.scene()
+    f.tick(.01,true)
+    f.scene_end()
+    for i=1,20 do f.start(i) end
+    for i=1,20 do f.tick(.02+i*.02,true) end
+    f.loading=false
+    f.tick(.50,true)
+    local entries,life=f.backend.npc_update_entries,f.backend.npc_lifetimes
+    assert(life.cohort==1.5 and not life.rejoin)
+    for i=1,20 do
+        local e=assert(entries[i])
+        -- 复放空槽晚于名册就绪，已确认的缓存按原代码检查。
+        local missing={}
+        e.empty_chest,e.session_unmatched_key=missing,missing
+        e.session_unmatched_generation=e.dictionary_generation
+        e.last_inspect=.5+i*.01
+        e.next_lifetime_check=e.last_inspect+1
+    end
+    entries[19].outfit_refresh_task={}
+    entries[20].session_unmatched_key=nil
+    -- 有自己的重试时间的条目不能提前进入检查。
+    f.tick(1.5,true)
+    for i=1,18 do assert(entries[i].last_inspect==1.5 and entries[i].next_lifetime_check==2.5) end
+    assert(entries[19].last_inspect<1.5 and entries[20].last_inspect<1.5)
+    entries[19].outfit_refresh_task=nil
+    for i=19,20 do f.destroy(i) end
+    f.tick(1.55,true)
+    local checks=f.checks
+    for i=1,58 do f.tick(1.55+i/64,true) end
+    assert(f.checks==checks)
+    f.tick(2.50,true)
+    assert(f.checks>checks and not entries[19] and not entries[20])
+    f.scene()
+    assert(not life.cohort and not life.arrival_sources)
+    -- 读同一路径时仍核对内容，坏配置或被删除的文件不返回早先的结果。
+    local previous_read, previous_json = f.source_env.fs, f.source_env.json
+    local reads, loads, raw, docs = 0,0,{},{}
+    f.source_env.fs = {read=function(k) reads=reads+1;return raw[k] end}
+    f.source_env.json = {load_string=function(s)
+        loads=loads+1
+        if s=="broken" then error("parse") end
+        if s=="not a table" then return 7 end
+        return {value=s}
+    end}
+    local read = f.backend.read_arrival_source
+    local key="group"
+    raw[key]="left"
+    local a=assert(read(key,docs))
+    for i=1,40 do assert(read(key,docs)==a) end
+    assert(reads==41 and loads==1)
+    raw[key]="left "
+    local changed=read(key,docs)
+    assert(changed~=a and changed.value=="left ")
+    raw[key]=nil
+    assert(not read(key,docs))
+    raw[key]=""
+    assert(not read(key,docs))
+    raw[key]="broken"
+    assert(not pcall(read,key,docs))
+    raw[key]="not a table"
+    assert(not read(key,docs))
+    raw[key]="right"
+    assert(read(key,docs).value=="right")
+    assert(read(key,docs)~=read(key,{}) and read(key)~=read(key))
+    raw.other="right"
+    assert(read("other",docs)~=read(key,docs))
+    f.source_env.fs,f.source_env.json=previous_read,previous_json
+    print("PASS arrival decoder keeps current bytes, fresh failures and per-batch isolation")
+
+    print("PASS late empty slots rejoin, requests retain individual deadlines, retire on destruction and scene")
+end
 if arg[1] ~= "--measure" then return end
 local function measure(phase, callback, iterations)
     collectgarbage("collect")

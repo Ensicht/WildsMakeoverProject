@@ -7,16 +7,34 @@ local function int32(value)
     return type(value) == "number" and value >= -2147483648 and value <= 2147483647 and value % 1 == 0
 end
 
-function VisualSlots.read(info)
+-- 只有后续确实要用这份装备时才构造快照。核对副本也要读完六槽，
+-- 即使前面一槽已不一致，后面的空槽、类型错误仍走原有诊断。
+local function inspect(info, expected)
     local whole = assert(info:get_field("ArmorSetID_WholeBody"), "missing armor value")
-    local result = {}
+    local result, matches = nil, true
+    if not expected then result = {} end
     for _, field in ipairs(fields) do
-        local pair = assert(whole:get_field(field), "missing armor slot " .. field)
+        local pair = whole:get_field(field)
+        if not pair then error("missing armor slot " .. field) end
         local id, sub = pair:get_field("_ID"), pair:get_field("_SubID")
         assert(int32(id) and int32(sub), "invalid source armor pair")
-        result[field] = { id = id, sub_id = sub }
+        if result then
+            result[field] = { id = id, sub_id = sub }
+        else
+            local desired = expected[field]
+            if not desired or id ~= desired.id or sub ~= desired.sub_id then matches = false end
+        end
     end
-    return result
+    return result or matches
+end
+
+function VisualSlots.read(info)
+    return inspect(info)
+end
+
+function VisualSlots.matches(info, expected)
+    assert(type(expected) == "table", "invalid armor comparison")
+    return inspect(info, expected)
 end
 
 function VisualSlots.same(a, b)
@@ -35,7 +53,9 @@ function VisualSlots.validate(wanted)
     assert(count == #fields, "desired slots must contain exactly six fields")
     for _, name in ipairs(fields) do
         local pair = wanted[name]
-        assert(type(pair) == "table" and int32(pair.id) and int32(pair.sub_id), "invalid desired slot " .. name)
+        if type(pair) ~= "table" or not int32(pair.id) or not int32(pair.sub_id) then
+            error("invalid desired slot " .. name)
+        end
     end
 end
 

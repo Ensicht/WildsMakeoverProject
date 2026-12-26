@@ -118,7 +118,7 @@ function Policy:is_priority_npc(subject)
     return record.kind == "npc" and self:_is_priority(record, now) == true
 end
 
-function Policy:_allow(subject, sks, parked, skip_distance)
+function Policy:_allow(subject, sks, parked, skip_distance, phase)
     if not self.enabled or subject == nil then return nil end
     local now, recital
     if self.options.recital_target then
@@ -131,6 +131,9 @@ function Policy:_allow(subject, sks, parked, skip_distance)
     local mode = self:_context()
     if not recital and mode == "cinematic" then return true end
     if not recital and mode ~= "gameplay" then return nil end
+    -- 只有 SKS 筛选候选脸时仅关心明确拒绝。允许普通 NPC 且未隔离演出时，
+    -- 这个阶段任一身份都可继续。实际登记、表情和权重批次仍按当前对象判断。
+    if phase == "scan_face" and sks and skip_distance and not recital and not self.disable_sks then return true end
     now = now or self.now()
     local record = self:_actor_record(subject, now)
     if record.kind == "player" then return true end
@@ -210,8 +213,8 @@ end
 
 -- SKS keeps admitted rigs registered across a soft pause. The initial
 -- admission still honors the explicit no-SKS rule for ordinary NPCs.
-function Policy:allow_native_sks_admission(subject)
-    return self:_allow(subject, true, false, true)
+function Policy:allow_native_sks_admission(subject, phase)
+    return self:_allow(subject, true, false, true, phase)
 end
 
 -- 仅供 SKS 同一次原生批写判断。沿用本次准入查过的角色，不再次分类或持有实例。

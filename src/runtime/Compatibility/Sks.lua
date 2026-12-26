@@ -47,11 +47,11 @@ function M.denial_epoch()
     return value, policy_binding
 end
 
-local function decide(allow, subject)
+local function decide(allow, subject, ...)
     if not installed or not allow then return nil end
     calls = calls + 1
     if context_failed then unknown = unknown + 1; return nil end
-    local ok, value = pcall(allow, policy, subject)
+    local ok, value = pcall(allow, policy, subject, ...)
     if not ok then
         errors, unknown, last_error = errors + 1, unknown + 1, value
         return nil
@@ -64,8 +64,8 @@ end
 
 function M.allow_sks(subject) return decide(query, subject) end
 
-function M.allow_native_sks_admission(subject)
-    return decide(native_admission, subject)
+function M.allow_native_sks_admission(subject, ...)
+    return decide(native_admission, subject, ...)
 end
 
 -- 私有批次只合并已识别玩家的纯数值入队。实际提交仍按当前策略核验。

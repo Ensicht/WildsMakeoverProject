@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test76"
+CURRENT_VERSION = "1.1.1-test127"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -62,6 +62,7 @@ BASE_ARCHIVE = "WMPSKSCompatibility_v1.1.0.zip"
 BASE_SHA256 = "fc3d8d247b9a4f670a4e6a523f79e319772edbe7a171f8878ce3aaadb510d6d5"
 # Offline replay inputs only. The plugin selects capabilities on actual calls.
 ACTOR_SAMPLES = {
+    "9c3caef0fb7c60cbb20c33a9d001545290f1e8d9c32dfd34decddef7a53a2795": "1.31.0",
     "9725feb57a2a48b2b1716a3a1d131be4fa10f6c2bcbfa88e041a7b449241e817": "1.29.0",
     "0976333b5a3f05f843ba00245083eab1b168666fcbb0dfbf1ee55ae17773a4fb": "1.30.0",
 }
@@ -1398,7 +1399,7 @@ end
     return hashes
 
 
-def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, source_label="1.28.0"):
+def check_channels(legacy, code, upstream, results, before_retirement=None, before_motion=None, *, source_label="1.28.0", control127=None):
     import tempfile
 
     sources = official_sources(upstream)
@@ -1414,6 +1415,9 @@ def check_channels(legacy, code, upstream, results, before_retirement=None, befo
         root = Path(work)
         write_channel_sources(legacy, code, upstream, root)
         proofs = {"TestLoadingRoster": test_loading_roster(root)}
+        if control127 is not None:
+            from SourceSnapshot127 import verify
+            proofs.update(verify(legacy, write_channel_sources, control127, code, upstream, root, after))
         # Refresh the actor's own signature only. Even a changed SKS adapter
         # must leave independent features such as face retirement available.
         key = "ShapeKeySystem_Games/Wilds/Adapter.lua"
@@ -2408,6 +2412,8 @@ def main():
         code = add_feature(legacy, code, "IdleRows.lua")
         code = add_feature(legacy, code, "StableReads.lua")
         code = add_feature(legacy, code, "IdleQuestStop.lua")
+        code = legacy.edit_helper(code.decode("ascii"), "SksCompanion", '    return not b or (native_admission(b) or b.allow_sks)(face) ~= false', '    if not b then return true end\n    local native = native_admission(b)\n    if native then return native(face, "scan_face") ~= false end\n    return b.allow_sks(face) ~= false').encode("ascii")
+        code = add_feature(legacy, code, "LiveEmpty.lua")
         # Retain the historical payloads for reproducible comparison. Only extend
         # the current reader for the verified optional adapter producer.
         provider = (HERE / "HoldProvider.lua").read_text(encoding="ascii").rstrip()
@@ -2430,6 +2436,10 @@ def main():
 """
         mark = b"        published = compiled\n"
         code = legacy.once(code,mark,late+mark)
+        from DisplayNames import links
+        control = (HERE / "ViewRows.lua").read_text(encoding="ascii").strip()
+        enhanced = (HERE / "ViewRowsWithNames.lua").read_text(encoding="ascii").strip()
+        code = links(legacy, legacy.once(code.decode("ascii"),control,enhanced)).encode("ascii")
         legacy.build_sks.check_syntax(code)
         sources = legacy.official_sources()
         results["1.28.0"]["face_contract"] = verify_contracts(legacy, code, previous, {
@@ -2446,12 +2456,32 @@ def main():
             results[label]["candidate"] = probe
             results[label]["candidate_matched"] = sum(x["state"] == "matched" for x in probe.values())
             verify_detached(legacy, code, raw, emit, results[label].setdefault("proofs", {}))
+        from SourceSnapshot127 import apply as apply_snapshot127
+        control127 = code
+        code = apply_snapshot127(legacy, control127)
+        for label, data in (("1.24.0", sources), ("1.26.0", official_sources(upstream)),
+                            ("1.28.0", official_sources(channels))):
+            old = results[label]["candidate"]
+            probe = legacy.decisions(code, data, label)
+            active = label == "1.28.0"
+            for name, row in old.items():
+                expected = "matched" if name == "outfit_profile_module" and active else row["state"]
+                if probe[name]["state"] != expected:
+                    raise ValueError(f"{label} changed unrelated feature {name}")
+            if probe["actor_source_snapshot"]["state"] != ("matched" if active else "original"):
+                raise ValueError("unexpected source snapshot scope on " + label)
+            results[label]["candidate"] = probe
+            results[label]["candidate_matched"] = sum(x["state"]=="matched" for x in probe.values())
+        control_proofs = results["1.28.0"]["proofs"]
+        checks127 = {}
+        check_channels(legacy, code, channels, checks127, control127=control127)
+        control_proofs.update(checks127["1.28.0"]["proofs"])
         if args.actors:
             actors = args.actors.read_bytes()
             actor_label = ACTOR_SAMPLES.get(digest(actors))
             if not actor_label:
                 raise ValueError(f"unrecognized replay archive: {args.actors}")
-            check_channels(legacy, code, actors, results, source_label=actor_label)
+            check_channels(legacy, code, actors, results, source_label=actor_label, control127=control127)
             row = results[actor_label]
             for name in ("native_facehold_lists", "hold_object_address"):
                 if row["candidate"][name]["state"] != "matched":

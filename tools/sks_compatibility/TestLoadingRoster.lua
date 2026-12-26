@@ -3,7 +3,8 @@ local function read(p)
 end
 -- Drive the actual scheduler with a mock WMP provider. A host without the provider follows SKS.
 local raw=read(arg[1])
-local get=assert(raw:match("(local function __wmp_wait_initial_cast%(%).-)%s*local function tick%("))
+-- Extract only this function. Other independently matched tick helpers can follow it.
+local get=assert(raw:match("(local function __wmp_wait_initial_cast%(%).-\nend)\n"))
 local gate=assert(raw:match("(local due = false%s+for i = #C%.scan_at.-)if C%.probe_pending"))
 local flip=assert(raw:match("(if menu ~= C%.menu then.-end)%s+local ev = C%.menu_event"))
 local function fresh()

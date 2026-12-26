@@ -9,6 +9,7 @@
 #ifdef WMP_SKS_ORDERED
 #include "SksChildSignature.hpp"
 #include "SksStableReads.hpp"
+#include "SksEmptyCheck.hpp"
 #endif
 #endif
 
@@ -30,6 +31,7 @@ int install(lua_State* state) {
 #ifdef WMP_SKS_ORDERED
         sks::child_signature::add(state, sdk);
         sks::stable_reads::add(state, sdk);
+        sks::empty_check::add(state, sdk);
 #endif
 #endif
     }

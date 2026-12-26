@@ -424,8 +424,20 @@ function Adapter:_array(tx, array, n, cap, guards)
     local count = self:_call(tx, self.length, array, 0)
     need_capacity(int(count, 0, cap), n, count, cap)
     local values = { count = count }
+    -- 类型与方法在同一实例上已经核对。连续只读数组时保持原顺序、预算和下标，
+    -- 不跨回调缓存数组内容，也不把数组元素当作已经验证的组件。
+    local get = self.arrays[n]
+    local typed = get ~= nil and self.defs[n] ~= nil and self.method_owners[get] == self.defs[n]
     for i = 0, count - 1 do
-        local v = self:_call(tx, self.arrays[n], array, math.tointeger(i)); values[i + 1] = v
+        local v
+        if typed then
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(self.sdk.is_managed_object(array), "method receiver type")
+            v = get:call(array, i)
+        else
+            v = self:_call(tx, get, array, math.tointeger(i))
+        end
+        values[i + 1] = v
         if guards then
             local index = guard_index(guards)
             local reader = self:_array_guard(n)
@@ -684,9 +696,24 @@ function Adapter:_components(tx, object, cap)
     if tx.components[id] then return tx.components[id] end
     need(self:_is(object, "via.GameObject") and self:_call(tx, self.go_valid, object) == true, "registered GameObject invalid")
     local list = self:_array(tx, self:_call(tx, self.components, object), "via.Component[]", cap or LIMIT.components)
+    local valid, owner = self.comp_valid, self.comp_go
+    local td = self.defs["via.Component"]
+    local typed = td ~= nil and self.method_owners[valid] == td and self.method_owners[owner] == td
     for i = 1, list.count do
-        need(self:_is(list[i], "via.Component") and self:_call(tx, self.comp_valid, list[i]) == true
-            and self:_same(self:_call(tx, self.comp_go, list[i]), object), "component ownership mismatch")
+        local item = list[i]
+        -- 同一组件的两个连续只读方法声明在同一类型上。先验证每个元素，
+        -- 再按原顺序读取有效性和所属对象。归属结果不跨帧复用。
+        need(self:_is(item, "via.Component"), "component ownership mismatch")
+        if typed then
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(valid:call(item) == true, "component ownership mismatch")
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(self.sdk.is_managed_object(item), "method receiver type")
+            need(self:_same(owner:call(item), object), "component ownership mismatch")
+        else
+            need(self:_call(tx, valid, item) == true and self:_same(self:_call(tx, owner, item), object),
+                "component ownership mismatch")
+        end
     end
     list.object = object
     tx.components[id] = list; return list

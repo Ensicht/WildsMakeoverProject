@@ -449,7 +449,8 @@ end
 
 function Native:same(a, b)
     if a == nil or b == nil then return a == b end
-    return self.api.identity(a) == self.api.identity(b)
+    local id = self.api.object_id or self.api.identity
+    return id(a) == id(b)
 end
 
 function Native:component(object, name)
@@ -588,8 +589,13 @@ function Native:alive(info)
     if info.context then
         local context = self:context(info.holder)
         if not self:same(context, info.context) or access_key(context) ~= info.access_key then return false end
-        local row = self.reader:describe(context)
-        if not row or row.npc_id ~= info.npc_id or row.family ~= info.family then return false end
+        if self.reader.identity_family then
+            local npc, family = self.reader:identity_family(context)
+            if not npc or npc ~= info.npc_id or family ~= info.family then return false end
+        else
+            local row = self.reader:describe(context)
+            if not row or row.npc_id ~= info.npc_id or row.family ~= info.family then return false end
+        end
     end
     if info.input_event and (info.owner:get_field("_IsDestroy") == true
         or not self:same(info.owner:get_field("_Owner"), info.object)) then return false end

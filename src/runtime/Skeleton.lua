@@ -808,7 +808,12 @@ scene_transition.update = function()
     end
     performance.scene_transition_resume_checks = performance.scene_transition_resume_checks + 1
     local loading = scene_transition.read_loading()
-    if loading == true then
+    -- 首次进场实测，从原生 load-end 到淡入尚有数秒。只有本场刚开始、
+    -- 已有效的 NPC 可启动预装。缺少生命周期通知或快速移动仍按原路径等待。
+    local life = API.npc_lifetimes
+    local arrival = loading == true and scene_transition.end_seen and not scene_transition.requires_fade_in
+        and scene_transition.detached_generation == scene_generation and life and life.has_arrival()
+    if loading == true and not arrival then
         scene_transition.saw_loading = true
         scene_transition.candidate_key = nil
         scene_transition.stable_frames = 0
@@ -873,6 +878,7 @@ scene_transition.update = function()
         performance.scene_transition_end_signals = performance.scene_transition_end_signals + 1
     end
     scene_transition.release(current_key)
+    if arrival then life.warming, life.arrival_sources = true, {} end
     return false
 end
 
@@ -2296,6 +2302,7 @@ local function update_resolution_cache(entry, npc_id, outfit_state)
         entry.pending_match_source = nil
         entry.pending_dictionary_generation = nil
         entry.pending_key = nil
+        entry.outfit_wait = nil
         entry.readiness_signature = nil
         entry.readiness_stable_frames = 0
         entry.readiness_burst_checks = 0
@@ -2851,6 +2858,7 @@ local function clear_entry_readiness(entry, status, clear_pending)
     if clear_pending then
         entry.next_readiness_probe = nil
         entry.pending_key = nil
+        entry.outfit_wait = nil
         entry.pending_target = nil
         entry.pending_body_id = nil
         entry.pending_bone_body_id = nil
@@ -3297,6 +3305,20 @@ end
 -- =============================================================================
 -- 按材质名称选择实际承载部件，兼容头发和身体合并模型；不用旧的纯后缀选槽路径。
 
+-- 进场分帧挂骨时，同一服装和同一份 WMP 设置可能由多个角色读取。
+-- 每批仍读取磁盘原文，只复用字节完全相同的解析结果。只在本次加载内保留，
+-- 按角色选差分、查当下部件、实际写入都沿用原流程。常态和手动刷新不保留文件。
+function API.read_arrival_source(path, sources)
+    local contents = fs.read(path)
+    if type(contents) ~= "string" or contents == "" then return nil, "missing or empty file" end
+    local item = sources and sources[path]
+    if item and item.raw == contents then return item.data end
+    local data = json.load_string(contents)
+    if type(data) ~= "table" then return nil, "invalid ArmorVariant JSON" end
+    if sources then sources[path] = {raw = contents, data = data} end
+    return data
+end
+
 local function load_armor_variant_config(body_id, cache)
     if not body_id or body_id == "" then
         return nil, "empty body id"
@@ -3307,11 +3329,8 @@ local function load_armor_variant_config(body_id, cache)
     if cached then return cached, path end
     local ok, data = pcall(function()
         -- 部件没有独立配置是正常情况。REF 的 load_file 会把它写成错误日志。
-        local contents = fs.read(path)
-        if type(contents) ~= "string" or contents == "" then return "missing or empty file" end
-        local decoded = json.load_string(contents)
-        if type(decoded) ~= "table" then return "invalid ArmorVariant JSON" end
-        return decoded
+        local decoded, issue = API.read_arrival_source(path, cache and cache.arrival_sources)
+        return decoded or issue
     end)
     if ok and type(data) == "table" then
         if cache then cache[body_id] = data end
@@ -3666,8 +3685,8 @@ local function selected_avm_presets(options, body_id, batch)
     local settings = batch and batch.settings
     if settings == nil then
         local ok, document = pcall(function()
-            local contents = fs.read("WildsMakeoverProject/Settings.json")
-            return type(contents) == "string" and json.load_string(contents)
+            local sources = batch and batch.configs and batch.configs.arrival_sources
+            return API.read_arrival_source("WildsMakeoverProject/Settings.json", sources)
         end)
         settings = ok and type(document) == "table" and document or false
         if batch then batch.settings = settings end
@@ -4181,7 +4200,7 @@ local function perform_stage(candidate, motion, custom_skeleton, target, bone_bo
         end
     end
     local accepted, status = API.apply_skeleton(candidate, motion, custom_skeleton, target, data,
-        original_path, expression_scope, operation)
+        original_path, expression_scope, operation, not event_setupper and cache_entry or nil)
     if accepted and cache_entry and candidate.label == "root" and config.mode ~= "probe" then
         accepted, status = API.record_npc_bone(candidate.obj, motion, custom_skeleton,
             operation.desired_resource_path, status)
@@ -6405,6 +6424,16 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                 final_ok = true
                 final_status = options.armor_only and "provider_npc_disabled" or "bone disabled by config"
             else
+                local waiting = normal_bone_state and candidate.label == "root" and not candidate_state.expanded
+                    and cache_entry and cache_entry.outfit_wait and API.waiting_on_outfit
+                    and API.waiting_on_outfit(cache_entry, normal_bone_state, original_path, target, bone_data)
+                if waiting then
+                    -- 仍按原有周期重试。等候时保留已登记的状态，不重复准备尚不能提交的腿部修正。
+                    performance.outfit_retry_reused = (performance.outfit_retry_reused or 0) + 1
+                    candidate_state.confirmed_root = true
+                    final_status = waiting
+                    break
+                end
                 stats.stage_attempts = stats.stage_attempts + 1
                 local nonhuman_plan = cache_entry and registered[tostring(character)] == cache_entry
                     and expected_readiness_signature
@@ -6503,6 +6532,13 @@ local function inspect_character(character, source, resolution, cache_entry, opt
             end
         end
         if final_ok then break end
+        -- 本次重试只允许提交刚才验过的骨架。签名含根对象地址，子对象不可能匹配。
+        -- 尚未确认根、完整诊断和没有指定签名的入口仍按原顺序查找。下一次照常重新取样。
+        if normal_bone_state and candidate.label == "root" and not candidate_state.expanded then
+            candidate_state.confirmed_root = true
+            performance.confirmed_root_stops = (performance.confirmed_root_stops or 0) + 1
+            break
+        end
     end
 
     if not bone_data then
@@ -6529,7 +6565,8 @@ local function inspect_character(character, source, resolution, cache_entry, opt
         candidate_count = #candidates,
         candidate_count_scope = candidate_state.expanded and "all_candidates" or "root_only",
         inspected_candidate_count = #candidate_reports,
-        candidate_inspection_scope = final_ok and "through_first_success" or "all_candidates",
+        candidate_inspection_scope = final_ok and "through_first_success"
+            or candidate_state.confirmed_root and "confirmed_root_only" or "all_candidates",
         candidates = candidate_reports,
         edit_region_trace = edit_region_trace,
         status = tostring(final_status),
@@ -7104,7 +7141,11 @@ function API.begin_npc_lifetimes()
         local k = args[2]
         if not enabled or not k or API.uninstall_pending then return end
         local ok, actor = pcall(sdk.to_managed_object, k)
-        if ok and actor then pending[k] = {actor=actor, generation=scene_generation} end
+        if ok and actor then
+            local just_started = lifecycle.warming or (scene_transition.active and scene_transition.end_seen
+                and not scene_transition.requires_fade_in)
+            pending[k] = {actor=actor, generation=scene_generation, arriving=just_started}
+        end
     end
     local function finish_actor(args)
         if not enabled then return end
@@ -7151,8 +7192,37 @@ function API.begin_npc_lifetimes()
         local accessor = managed.call(info, "get_NpcAccessor")
         if accessor then accept(managed.call(accessor, "get_Character"), "app.NpcManager") end
     end
+    -- 只认本轮 load-end 后发生的新建通知。旧名单与复用实例留到装载结束再补。
+    function lifecycle.has_arrival()
+        for _, request in pairs(pending) do
+            if request.arriving and request.generation == scene_generation
+                and is_valid_managed_object(request.actor) then
+                local ok, valid = pcall(managed.call, request.actor, "get_Valid")
+                if ok and valid == true then return true end
+            end
+        end
+    end
     function lifecycle.drain(now)
         local current = scene_generation
+        if lifecycle.warming then
+            if scene_transition.read_loading() == true then
+                -- 每帧只接一位新就绪者，保留原装配条件、复查和销毁路径。未就绪请求不消耗常规重试时间。
+                for pointer, request in pairs(pending) do
+                    if request.arriving and request.generation == current and (not request.due or now >= request.due) then
+                        local state = accept(request.actor, "app.NpcCharacter.doStartBegin")
+                        if current ~= scene_generation or pending[pointer] ~= request then return end
+                        if state ~= "waiting" then
+                            pending[pointer] = nil
+                            return
+                        end
+                        request.due = now + (tonumber(config.readiness_retry_interval) or 0.1)
+                    end
+                end
+                return
+            end
+            lifecycle.warming, lifecycle.arrival_sources = nil, nil
+            lifecycle.rejoin, lifecycle.due = true, nil
+        end
         if generation ~= current and now >= bootstrap_at then
             local ok, manager = pcall(sdk.get_managed_singleton, "app.NpcManager")
             if ok and manager then
@@ -7181,7 +7251,8 @@ function API.begin_npc_lifetimes()
         end
     end
     function lifecycle.transition()
-        pending, bootstrap_at, lifecycle.due = {}, 0, nil
+        pending, bootstrap_at, lifecycle.due, lifecycle.warming, lifecycle.rejoin = {}, 0, nil, nil, nil
+        lifecycle.cohort, lifecycle.arrival_sources = nil, nil
     end
     function lifecycle.alive(entry)
         local ok, valid = pcall(managed.call, entry.character, "get_Valid")
@@ -7343,7 +7414,9 @@ local function update_registered()
     -- 没有新实例和待办理事项时，直接等原有的下一次复查。姿态解算仍由
     -- LateUpdateBehavior 逐帧执行，手动改装、脚部重绑和销毁均会立刻唤醒登记。
     local life = API.npc_lifetimes
+    local regroup = life and life.rejoin
     if life then
+        life.rejoin = nil
         local periodic = config.auto_sync_armor_variant ~= false and (tonumber(config.armor_variant_reapply_interval) or 0.7) > 0
         if not periodic and life.due and life.at <= now and now < life.due
             and life.interval == inspect_interval and life.dictionary == dictionary_generation
@@ -7352,6 +7425,11 @@ local function update_registered()
             return
         end
         life.at, life.due = now, now + inspect_interval
+        -- 各个部件和空装备的确认时机可能晚于第一次名册检查。借下一次
+        -- 正常到期的遍历将已完成项重新对齐，不另设轮询，不推迟任何更新。
+        if regroup or life.cohort and (now >= life.cohort or life.interval ~= inspect_interval) then
+            regroup, life.cohort = true, life.due
+        end
         life.interval, life.dictionary = inspect_interval, dictionary_generation
         life.enabled, life.apply = config.enabled, config.auto_apply_bone
     end
@@ -7368,7 +7446,14 @@ local function update_registered()
             if entry.observed_update or API.npc_lifetimes then
                 entry.observed_update, entry.last_seen = nil, now
             end
+            -- 分帧建立的登记会有不同的复查时钟。淡入时借原生名册补查，
+            -- 同步核对一次已完成的缓存项，避免进场后每秒唤醒几十轮遍历。
+            -- 首次装配、未就绪对象及重新装配中的对象保留自己的时机。
+            local together = regroup and entry.registration_idle and not entry.outfit_refresh_task
+            if together then entry.next_lifetime_check = now end
             local inspect_due = now - entry.last_inspect >= inspect_interval
+                or together and (entry.session_unmatched_key ~= nil
+                    or config.apply_once == true and entry.applied and entry.target ~= nil)
             local expired = now - entry.last_seen > entry_ttl
             -- 空闲项无需逐帧遍历装配阶段。沿用原时钟、过期及复查条件。
             -- 换装会重置 last_inspect，重绑脚部时清除空闲标记。
@@ -7405,7 +7490,7 @@ local function update_registered()
                 if entry.pending_target and config.auto_apply_bone ~= false then
                     local ready_state = update_entry_readiness(entry, now)
                     if ready_state then
-                        variant_batch = variant_batch or {configs = {}, presets = {}}
+                        variant_batch = variant_batch or {configs = {arrival_sources = life and life.arrival_sources}, presets = {}}
                         apply_ready_registered_entry(entry, ready_state, variant_batch)
                     end
                 elseif inspect_due then
@@ -7451,7 +7536,7 @@ local function update_registered()
                                     if begin_entry_readiness(entry, resolution) then
                                         local ready_state = update_entry_readiness(entry, now)
                                         if ready_state then
-                                            variant_batch = variant_batch or {configs = {}, presets = {}}
+                                            variant_batch = variant_batch or {configs = {arrival_sources = life and life.arrival_sources}, presets = {}}
                                             apply_ready_registered_entry(entry, ready_state, variant_batch)
                                         end
                                     end
