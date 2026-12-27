@@ -5,6 +5,9 @@ extern "C" {
 #include <lauxlib.h>
 }
 #include <cstring>
+#include <algorithm>
+#include <cstdlib>
+#include <new>
 #include <cstdint>
 #include "NativeFaultBoundary.hpp"
 #include "NativeCounters.hpp"
@@ -89,6 +92,7 @@ inline int query(lua_State* l) {
     bump(counters.supported);
     lua_pushboolean(l, result == Result::yes); return 1;
 }
+#include "MetadataLookup.inc.hpp"
 inline int bind(lua_State* l) {
     bump(counters.binds);
     if (lua_gettop(l) != 2 || !lua_isinteger(l, 1) || lua_type(l, 2) != LUA_TSTRING)
@@ -102,11 +106,12 @@ inline int bind(lua_State* l) {
     REFrameworkTDBHandle database{};
     REFrameworkTypeDefinitionHandle expected{};
     bool matched{}, failed{};
+    auto batch = metadata_lookup(l);
     try {
         const auto operation = [&]() {
             database = a->functions->get_tdb();
             if (!database) return false;
-            expected = a->tdb->find_type_by_fqn(database, static_cast<unsigned>(hash));
+            expected = MetadataLookup::lookup(batch, a, database, static_cast<unsigned>(hash));
             if (!expected || a->type_definition->get_fqn(expected) != static_cast<unsigned>(hash)) return false;
             char full[1024]{}; unsigned size{};
             return a->type_definition->get_full_name(expected, full, sizeof(full), &size) == REFRAMEWORK_ERROR_NONE
@@ -123,6 +128,24 @@ inline int bind(lua_State* l) {
     lua_pushcclosure(l, query, 7); bump(counters.bound); return 1;
 }
 #include "FieldKey.inc.hpp"
+// 临时绑定器只在受保护的同步回调中有效。查询闭包仍只复制原有五个上值。
+// 无论正常返回还是 Lua 抛错，都在这里释放数组，不等下次 Lua 回收。
+inline int with_metadata(lua_State* l) {
+    if (lua_gettop(l) != 3 || !lua_isfunction(l, 3)
+        || !lua_rawequal(l, 1, lua_upvalueindex(1)) || !lua_rawequal(l, 2, lua_upvalueindex(2))
+        || lua_tocfunction(l, 1) != bind || lua_tocfunction(l, 2) != field_key::bind) return 0;
+    auto batch = ::new (lua_newuserdatauv(l, sizeof(MetadataLookup), 0)) MetadataLookup{};
+    lua_pushvalue(l, 3);
+    for (int source = 1; source <= 2; ++source) {
+        for (int i = 1; i <= 5; ++i) if (!lua_getupvalue(l, source, i)) return 0;
+        lua_pushvalue(l, 4);
+        lua_pushcclosure(l, source == 1 ? bind : field_key::bind, 6);
+    }
+    const int status = lua_pcall(l, 2, 1, 0);
+    batch->close();
+    if (status != LUA_OK) return lua_error(l);
+    return 1;
+}
 // Called at state creation, before autorun/instrumentation can replace SDK callbacks.
 // A temporary System.Type is a metadata-only exact ManagedObject wrapper witness.
 inline bool install(lua_State* l, const REFrameworkSDKData* a) {
@@ -172,6 +195,8 @@ inline bool install(lua_State* l, const REFrameworkSDKData* a) {
         lua_pushvalue(l, sdk); lua_pushvalue(l, sdk + 1); lua_pushvalue(l, sdk + 2); lua_pushvalue(l, wrappers);
         lua_pushcclosure(l, field_key::bind, 5); lua_setfield(l, -2, "bind_field_key");
         lua_pushcfunction(l, field_key::snapshot); lua_setfield(l, -2, "snapshot_field_keys");
+        lua_getfield(l, -1, "bind"); lua_getfield(l, -2, "bind_field_key");
+        lua_pushcclosure(l, with_metadata, 2); lua_setfield(l, -2, "with_metadata");
     }
     lua_setglobal(l, "wmp_visibility_predicate_v1");
     bump(counters.registrations);

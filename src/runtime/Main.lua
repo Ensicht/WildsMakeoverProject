@@ -17,7 +17,7 @@ local ManagedAccess = require("WildsMakeoverProject.ManagedAccess")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.5-test106"
+Main.VERSION = "1.3.5-test110"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",

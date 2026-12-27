@@ -94,7 +94,10 @@ local function public_call(self, tx, method, obj, ...)
 end
 
 function Native.new(sdk, shared, owner_native, options)
-    return safe(function()
+    local public = rawget(_G, "wmp_visibility_predicate_v1")
+    local started = false
+    local function initialize(bind_type, bind_field)
+        started = true
         need(type(sdk) == "table" and type(shared) == "table" and type(owner_native) == "table", "sdk/shared/native required")
         for _, name in ipairs({ "find_type_definition", "typeof", "is_managed_object" }) do
             need(type(sdk[name]) == "function", "missing sdk " .. name)
@@ -108,12 +111,15 @@ function Native.new(sdk, shared, owner_native, options)
             generation = options.generation or 0, detached_hair = options.detached_hair == true, records = {}, owners = {}, fences = {}, static_inputs = {}, meshes = {},
             count = 0, sequence = 0, defs = {}, fields = {}, arrays = {}, array_guards = {},
             methods = {}, method_owners = {}, names = {} }, Adapter)
-        local public = rawget(_G, "wmp_visibility_predicate_v1")
         if sdk == rawget(_G, "sdk") and type(public) == "table"
             and public.schema == "wmp.visibility_predicate.v1" and type(public.bind) == "function" then
             self.public_bind, self.public_predicates, self.public_sdk = public.bind, {}, sdk
             if type(public.bind_field_key) == "function" then self.field_key_bind = public.bind_field_key end
             self._is, self._call = public_is, public_call
+        end
+        local regular_bind, regular_field = self.public_bind, self.field_key_bind
+        if regular_field and type(bind_type) == "function" and type(bind_field) == "function" then
+            self.public_bind, self.field_key_bind = bind_type, bind_field
         end
         local function canonical(td, depth)
             need(td ~= nil and (depth or 0) < 8, "unresolved type")
@@ -329,8 +335,17 @@ function Native.new(sdk, shared, owner_native, options)
             components_array = "via.Component[] Get(Int32):32328", children = LIST .. " _items/_size/_version; GameObject[] Get(Int32):4013",
             material_setter = "via.render.Mesh.setMaterialsEnable(UInt64,bool):10123",
             resource_version = "exact detached mesh/MDF paths + counts; same-path in-place reload remains unknown" }
+        -- 播片与预览可稍后才建立，沿用原绑定器，不保留启动期的临时数据。
+        self.public_bind, self.field_key_bind = regular_bind, regular_field
         return self
-    end)
+    end
+    local scope = sdk == rawget(_G, "sdk") and type(public) == "table" and rawget(public, "with_metadata")
+    if type(scope) == "function" then
+        local value, detail = safe(scope, rawget(public, "bind"), rawget(public, "bind_field_key"), initialize)
+        -- 旧接口直接走原路径。已开始的装配保留本次结果或错误，不重放半次初始化。
+        if started then return value, detail end
+    end
+    return safe(initialize)
 end
 
 function Adapter:_id(obj) return self.shared.identity(obj) end

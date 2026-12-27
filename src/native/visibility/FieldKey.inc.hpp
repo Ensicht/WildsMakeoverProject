@@ -28,10 +28,10 @@ inline int fail(lua_State* l, const char* why) {
     return luaL_error(l, "visibility_field_key: %s", why);
 }
 enum class Kind { invalid, boolean, i32, u32, reference };
-inline bool roundtrip(const REFrameworkSDKData* a, REFrameworkTDBHandle db,
+inline bool roundtrip(MetadataLookup* batch, const REFrameworkSDKData* a, REFrameworkTDBHandle db,
                       REFrameworkTypeDefinitionHandle t) {
     return t && a->tdb->get_type(db, a->type_definition->get_index(t)) == t
-        && a->tdb->find_type_by_fqn(db, a->type_definition->get_fqn(t)) == t;
+        && MetadataLookup::lookup(batch, a, db, a->type_definition->get_fqn(t)) == t;
 }
 inline bool named(const REFrameworkSDKData* a, REFrameworkTypeDefinitionHandle t,
                   const char* name, std::size_t length) {
@@ -148,14 +148,15 @@ inline int bind(lua_State* l) {
     if (!current(l)) return reject(l, "sdk_callbacks_changed");
     const auto* a = static_cast<const REFrameworkSDKData*>(lua_touserdata(l, lua_upvalueindex(1)));
     if (!available(a)) return reject(l, "field_api_unavailable");
+    auto batch = metadata_lookup(l);
     REFrameworkTDBHandle db{}; REFrameworkTypeDefinitionHandle expected{};
     REFrameworkFieldHandle field{}; Kind kind{}; bool matched{}, fault{};
     try {
         const auto operation = [&]() {
             db = a->functions->get_tdb();
             if (!db) return false;
-            expected = a->tdb->find_type_by_fqn(db, static_cast<unsigned>(hash));
-            if (!roundtrip(a, db, expected) || a->type_definition->get_fqn(expected) != hash
+            expected = MetadataLookup::lookup(batch, a, db, static_cast<unsigned>(hash));
+            if (!roundtrip(batch, a, db, expected) || a->type_definition->get_fqn(expected) != hash
                 || !named(a, expected, names[0], lengths[0]) || !reference_type(a, expected)) return false;
             field = a->type_definition->find_field(expected, names[1]);
             if (!field || a->field->get_declaring_type(field) != expected
@@ -164,7 +165,7 @@ inline int bind(lua_State* l) {
             const auto* field_name = a->field->get_name(field);
             if (!field_name || std::strcmp(field_name, names[1]) != 0) return false;
             const auto type = a->field->get_type(field);
-            if (!roundtrip(a, db, type) || !named(a, type, names[2], lengths[2])) return false;
+            if (!roundtrip(batch, a, db, type) || !named(a, type, names[2], lengths[2])) return false;
             kind = classify(a, type, names[2]);
             return kind != Kind::invalid && a->functions->get_tdb() == db;
         };
