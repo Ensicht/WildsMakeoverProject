@@ -42,7 +42,7 @@ TEST40_VERSION = "1.1.1-test40"
 TEST41_VERSION = "1.1.1-test41"
 TEST42_VERSION = "1.1.1-test42"
 TEST43_VERSION = "1.1.1-test43"
-CURRENT_VERSION = "1.1.1-test127"
+CURRENT_VERSION = "1.1.1-test133"
 SCULPT_SCANS = ("sculpt_view_rows", "sculpt_scan_indices")
 SCAN_NAMES = "wilds_scan_names"
 SIGNATURE_WORKSPACE = "wilds_signature_workspace"
@@ -2459,6 +2459,13 @@ def main():
         from SourceSnapshot127 import apply as apply_snapshot127
         control127 = code
         code = apply_snapshot127(legacy, control127)
+        # 只扩展已有的可选文件检查和键名生成，通道、解绑定和场景交接沿用原流程。
+        from BindingIndex131 import apply as apply_binding_reader
+        from ReaderScope68 import apply as guard_reader_scope
+        from NamesKeys65 import apply as apply_key_builder
+        code = apply_binding_reader(legacy, code)
+        code = guard_reader_scope(legacy, code)
+        code = apply_key_builder(legacy, code)
         for label, data in (("1.24.0", sources), ("1.26.0", official_sources(upstream)),
                             ("1.28.0", official_sources(channels))):
             old = results[label]["candidate"]

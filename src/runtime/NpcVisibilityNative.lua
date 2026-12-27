@@ -150,7 +150,7 @@ function Native.new(sdk, shared, owner_native, options)
             need(td ~= nil and canonical(td) == n, "missing type " .. n)
             return td
         end
-        local function fields(n, wanted)
+        local function fields(n, wanted, direct_only)
             if self.fields[n] then return self.fields[n] end
             local td, out = definition(n), {}
             local all
@@ -171,7 +171,8 @@ function Native.new(sdk, shared, owner_native, options)
                 local ft = f:get_type()
                 local descriptor = { native = f, type = canonical(ft), static = f:is_static(), td = td }
                 out[key] = descriptor
-                if self.field_key_bind and not descriptor.static then
+                -- 仅用于即时核对的字段不会写入 FIELD_SLOT，保留实际读取和归属校验。
+                if not direct_only and self.field_key_bind and not descriptor.static then
                     local ok, reader = pcall(self.field_key_bind, td:get_fqn_hash(), td:get_full_name(), key, ft:get_full_name())
                     descriptor.key_reader = ok and type(reader) == "function" and reader or false
                 end
@@ -222,7 +223,7 @@ function Native.new(sdk, shared, owner_native, options)
             if event_error then error(event_error, 0) end
             local ok, failure = pcall(function()
                 local wanted = { _VisualController = P, _NPCVisualSetting = "app.user_data.NpcVisualSetting" }
-                local actual = fields(EVENT, wanted)
+                local actual = fields(EVENT, wanted, true)
                 for k, ft in pairs(wanted) do
                     need(actual[k] and actual[k].type == ft and not actual[k].static, "field contract " .. EVENT .. "." .. k)
                 end
@@ -243,7 +244,7 @@ function Native.new(sdk, shared, owner_native, options)
                     [CREATOR] = { _VisualSetting = "app.user_data.NpcVisualSetting", _MiniComponents = MINI },
                     [MINI] = { ["<VisualCtrl>k__BackingField"] = PREVIEW },
                 }) do
-                    local actual = fields(n)
+                    local actual = fields(n, nil, true)
                     for k, ft in pairs(wanted) do
                         need(actual[k] and actual[k].type == ft and not actual[k].static, "field contract " .. n .. "." .. k)
                     end

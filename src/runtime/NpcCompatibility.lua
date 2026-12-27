@@ -15,6 +15,22 @@ function Compatibility.new(environment)
         stats = { refreshes = 0, config_reads = 0, source_reads = 0, parses = 0 } }, Compatibility)
 end
 
+-- Lua 会先按请求长度预留缓冲区。常见的小骨架一次读完，较大文件用同一文件句柄补读，仍按原上限验收。
+local function read_bounded(read, stream, limit)
+    local block = 32 * 1024
+    local mt = type(stream) == "userdata" and type(getmetatable) == "function" and getmetatable(stream)
+    if type(mt) ~= "table" or rawget(mt, "__name") ~= "FILE*" or limit <= block then
+        return read(stream, limit)
+    end
+    local head = read(stream, block)
+    if not head or #head < block then return head end
+    local tail, reason, code = read(stream, limit - block)
+    if reason ~= nil or code ~= nil then return nil end
+    if tail == nil then return head end
+    if #tail >= limit - block then return nil end
+    return head .. tail
+end
+
 function Compatibility.environment(env, startup_paths)
     local paths
     local function index(found)
@@ -52,7 +68,7 @@ function Compatibility.environment(env, startup_paths)
             if not path then return nil end
             local stream = env.io.open(path, "rb")
             if not stream then return nil end
-            local ok, data = pcall(stream.read, stream, Features.maximum_bytes + 1)
+            local ok, data = pcall(read_bounded, stream.read, stream, Features.maximum_bytes + 1)
             stream:close()
             if ok and type(data) == "string" and #data <= Features.maximum_bytes then return data end
         end,
