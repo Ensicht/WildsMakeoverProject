@@ -147,11 +147,50 @@ function Runtime:_drop_armor(record)
     if self.armor_queue[record] then
         self.armor_queue[record] = nil
         self.armor_pending = self.armor_pending - 1
+        if self.loading_parts and not self.deferred_queue[record] then self.loading_parts[record] = nil end
+    end
+end
+
+-- 已有接管凭据的普通角色才可在装载时接续就绪事件。播片、重入和换装
+-- 仍交回原来的事件路径。只在收到通知时检查，不在空闲帧轮询场景。
+function Runtime:_loading_owner(record)
+    if self.closed or self.busy or record.forward_stopped then return false end
+    -- 首次收到创建器通知时，已登记路由但还没有显隐目标。立即登记当前
+    -- 创建器与 SKS，整套网格的核验则和同一角色的部件就绪通知一起处理。
+    local routed = record.handle or (record.state == "active_no_targets" and not record.spec
+        and not record.skin_tint and not record.head_adaptation)
+    if routed and self.work_limit and self.wake and self.native and self.native.loading
+        and record.active and record.generation == self.generation and not record.entry.disposed
+        and record.entry.info and record.entry.info.route ~= "event"
+        and not record.entry.inflight and not self.pending_scene then
+        local ok, loading = pcall(self.native.loading, self.native)
+        return ok and loading == true
+    end
+    return false
+end
+
+function Runtime:_mark_loading_ready(record)
+    if not record.retry_due and self:_loading_owner(record) then
+        self.loading_parts = self.loading_parts or {}
+        self.loading_parts[record] = true
+        self.stats.ready_notifications = (self.stats.ready_notifications or 0) + 1
     end
 end
 
 function Runtime:_queue_armor(record)
     record.armor_serial = (record.armor_serial or 0) + 1
+    -- 加载中只提前处理本轮已登记、全部就绪的防具部件。缺槽不计入，
+    -- 未齐的任务仍在原队列中，恢复画面后照常运行，不阻塞脸、头发或单独换装。
+    if not (self.loading_parts and self.loading_parts[record]) then
+        local ready = true
+        for id, slot in pairs(record.creators) do
+            if type(slot) == "number" and not record.ready_creators[id] then
+                ready = false
+                break
+            end
+        end
+        if ready then self:_mark_loading_ready(record) end
+    end
     if self.armor_queue[record] then
         self.stats.armor_coalesced = self.stats.armor_coalesced + 1
         return true
@@ -189,6 +228,7 @@ function Runtime:due(now)
 end
 
 function Runtime:_drop_deferred(record)
+    if self.loading_parts then self.loading_parts[record] = nil end
     if self.deferred_queue[record] then
         self.deferred_queue[record] = nil
         self.deferred_pending = self.deferred_pending - 1
@@ -205,6 +245,7 @@ function Runtime:_defer(record, event)
 end
 
 function Runtime:_run(record, event, now, source_id)
+    if self.loading_parts then self.loading_parts[record] = nil end
     local scheduled = self.armor_queue[record] or self.deferred_queue[record]
     local serial = record.event_serial
     record.queued, self.busy, self.processing = nil, true, record
@@ -227,14 +268,15 @@ function Runtime:_run(record, event, now, source_id)
     self:_cleanup()
 end
 
-function Runtime:drain(safe, now)
+function Runtime:drain(safe, now, parts)
     if safe ~= true or self.closed or self.busy then return false, "visibility_work_paused" end
     if not self:has_work() then return true end
     local limit = self.work_limit and self.work_remaining or MAX_DRAIN
+    if parts then limit = math.min(limit, 2) end
     if limit == 0 then return true end
     now = now or self.clock()
     local work, seen = {}, {}
-    for _, queue in ipairs({ self.armor_queue, self.deferred_queue }) do
+    for _, queue in ipairs(parts and { parts } or { self.armor_queue, self.deferred_queue }) do
         for record in pairs(queue) do
             if #work >= limit then break end
             if not seen[record] and (not record.retry_due or now >= record.retry_due) then
@@ -245,7 +287,9 @@ function Runtime:drain(safe, now)
     for _, record in ipairs(work) do
         if self.work_limit and self.work_remaining == 0 then break end
         local pending = self.armor_queue[record] or self.deferred_queue[record]
-        if pending and record.active and not record.forward_stopped and record.generation == self.generation
+        if parts and not parts[record] then
+            -- 本帧前一位角色的回调已处理或撤销此项。
+        elseif pending and record.active and not record.forward_stopped and record.generation == self.generation
             and not record.entry.disposed then
             if self.armor_queue[record] then self.stats.armor_batches = self.stats.armor_batches + 1 end
             if self.work_limit then
@@ -265,6 +309,13 @@ function Runtime:_index_owner(record)
     local entry, index = record.entry, { settings = {}, creators = {}, regions = {}, accessories = {}, objects = {}, object_count = 0 }
     if record.skin_tint or record.head_adaptation then index.armors = {} end
     assert(self.native:owns_input(entry.info, entry.replacement) == true, "visibility wake owner changed")
+    local id, object_type = self.api.object_id, self.api.object_type
+    -- 只复用类型定义与路由字段的对应关系。组件、归属和设置仍逐实例读取。
+    local routes = self.semantic_routes
+    if not routes then
+        routes = setmetatable({}, { __mode = "k" })
+        self.semantic_routes = routes
+    end
     local function object(go)
         if not go then return end
         assert(self.sdk.is_managed_object(go) and go:get_type_definition():is_a(self.object_type)
@@ -279,29 +330,38 @@ function Runtime:_index_owner(record)
         assert(math.type(count) == "integer" and count >= 0 and count <= MAX_COMPONENTS, "visibility route component budget")
         for i = 0, count - 1 do
             local component = self.get_component:call(all, i)
-            assert(component and self.sdk.is_managed_object(component)
-                and component:get_type_definition():is_a(self.component_type)
+            assert(component and self.sdk.is_managed_object(component), "visibility wake component invalid")
+            -- 一个组件只取一次类型，后续仍逐项检查语义与实例有效性。
+            local td = object_type and object_type(component) or component:get_type_definition()
+            assert(td:is_a(self.component_type)
                 and self.component_valid:call(component) == true, "visibility wake component invalid")
-            for _, semantic in ipairs(self.semantic) do
-                if component and component:get_type_definition():is_a(semantic.td) then
-                    if semantic.region then index.regions[self.api.identity(component)] = true end
-                    if semantic.accessory then index.accessories[self.api.identity(component)] = true end
-                    local setting = semantic.field:get_data(component)
-                    if setting then
-                        local sid = self.api.identity(setting)
-                        index.settings[sid] = true
-                    end
+            local matched = routes[td]
+            if not matched then
+                matched = {}
+                for _, semantic in ipairs(self.semantic) do
+                    if td:is_a(semantic.td) then matched[#matched + 1] = semantic end
                 end
+                routes[td] = matched
+            end
+            for _, semantic in ipairs(matched) do
+                if semantic.region then index.regions[self.api.identity(component)] = true end
+                if semantic.accessory then index.accessories[self.api.identity(component)] = true end
+                local setting = semantic.field:get_data(component)
+                if setting then index.settings[self.api.identity(setting)] = true end
             end
         end
     end
-    local function creator(value, armor_slot)
+    -- 先建立事件路由。原生脸、独立头发、眼镜和附件都必须由本轮已就绪的创建器持有。
+    -- 列表为空或全部未就绪时，重复枚举整套装备不会产生可操作对象。
+    local waiting = not record.spec and not record.handle and not record.skin_tint and not record.head_adaptation
+    local function creator(value, armor_slot, face)
         if not value then return end
         assert(self.sdk.is_managed_object(value) and value:get_type_definition():is_a(self.creator_type),
             "visibility creator invalid")
         local input = self.creator_input:get_data(value)
-        if not input or self.api.identity(input) ~= self.api.identity(entry.replacement) then return end
-        local creator_id = tonumber(self.api.identity(value), 16)
+        local identify = id or self.api.identity
+        if not input or identify(input) ~= identify(entry.replacement) then return end
+        local creator_id = id and id(value) or tonumber(self.api.identity(value), 16)
         assert(math.type(creator_id) == "integer" and creator_id > 0, "visibility creator identity")
         if armor_slot ~= nil then
             assert(index.creators[creator_id] == nil, "visibility armor route duplicate")
@@ -311,6 +371,14 @@ function Runtime:_index_owner(record)
         if armor_slot ~= nil then return end
         local created = self.creator_object:get_data(value)
         object(created)
+        local ready
+        if waiting or (face and created and entry.info.route ~= "event") then
+            local ok
+            ok, ready = pcall(self.creator_ready.call, self.creator_ready, value)
+            -- 接口返回非布尔或抛错时，仍交由完整的所有权核验处理。
+            if waiting and (not ok or ready ~= false) then waiting = false end
+            if not ok then ready = nil end
+        end
         local list = self.creator_children:get_data(value)
         if list then
             local items, size = self.list_items:get_data(list), self.list_size:get_data(list)
@@ -318,15 +386,14 @@ function Runtime:_index_owner(record)
             assert(items and self.length:call(items, 0) >= size, "visibility wake child backing")
             for i = 0, size - 1 do object(self.get_object:call(items, i)) end
         end
-        return creator_id, created
+        return creator_id, created, ready
     end
     for i, field in ipairs(self.owner_creators) do
         local current = field:get_data(entry.info.owner)
-        local creator_id, created = creator(current)
+        local creator_id, created, ready = creator(current, nil, i == 1)
         if i == 1 and created and entry.info.route ~= "event" then
             -- 复用已有的创建器与本轮 VisualSetting 证明，只记录当前实装 Face 的身份。
-            local ok, ready = pcall(self.creator_ready.call, self.creator_ready, current)
-            if ok and ready == true then
+            if ready == true then
                 index.sks_face_creator, index.sks_face_object = creator_id, self.api.identity(created)
             end
         end
@@ -364,32 +431,32 @@ function Runtime:_index_owner(record)
             assert((value and self.api.identity(value) or false) == selected[slot + 1], "visibility armor cohort changed")
         end
     end
+    index.waiting = waiting
     return index
 end
 
 function Runtime:_route_settings(record, index)
     local previous_ready = record.ready_creators
-    local settings, creators, ready, regions, accessories = {}, {}, {}, {}, {}
-    for id in pairs(index.creators) do
+    -- _index_owner 为本轮独立构造四张标量表。所有冲突检查通过后才接管。
+    local settings, creators = index.settings, index.creators
+    local regions, accessories, ready = index.regions, index.accessories, {}
+    for id in pairs(creators) do
         assert(not self.creators[id] or self.creators[id] == record, "visibility creator route alias")
-        creators[id], ready[id] = index.creators[id], previous_ready[id]
+        ready[id] = previous_ready[id]
     end
     -- Known creator/child semantic settings may finish after the creator's ready event.
     -- Wake permission never certifies a target; every event still collects/protects it.
-    for id in pairs(index.settings) do
+    for id in pairs(settings) do
         assert(not self.settings[id] or self.settings[id] == record, "visibility setting route alias")
-        settings[id] = true
     end
     -- Registration happens after parts creation. This grants wake permission only;
     -- collect must still certify both RegionRoot directions before any material write.
-    for id in pairs(index.regions) do
+    for id in pairs(regions) do
         assert(not self.regions[id] or self.regions[id] == record, "visibility region route alias")
-        regions[id] = true
     end
     -- doStart replaces the component's own MeshSetting after early creator events.
-    for id in pairs(index.accessories) do
+    for id in pairs(accessories) do
         assert(not self.accessories[id] or self.accessories[id] == record, "visibility accessory route alias")
-        accessories[id] = true
     end
     local hair_root = index.hair_root
     assert(not hair_root or not self.hair_roots[hair_root] or self.hair_roots[hair_root] == record,
@@ -426,6 +493,17 @@ function Runtime:_process(record, event, source_id)
     local index = self:_index_owner(record)
     if not record.active or record.generation ~= self.generation then return end
     remember_sks_face(self, record, index.sks_face_creator, index.sks_face_object)
+    -- 角色初建时先订阅创建器、护甲及独立头发事件。没有可操作对象时，
+    -- 不必枚举整套装备和武器。创建、就绪、补登记仍进入同一条完整核对路径。
+    if (index.object_count == 0 or index.waiting) and not record.spec and not record.handle
+        and not record.skin_tint and not record.head_adaptation then
+        self:_route_settings(record, index)
+        record.state, record.pending, record.rejected, record.target_count = "active_no_targets", false, 0, 0
+        self.stats.empty_routes = (self.stats.empty_routes or 0) + 1
+        if index.object_count > 0 then self.stats.unready = (self.stats.unready or 0) + 1 end
+        if record.armor_serial == armor_serial then self:_drop_armor(record) end
+        return true
+    end
     local batch, err
     if record.spec and not record.handle then
         local revoked, failure = self.adapter:retire(record.spec)
@@ -527,8 +605,21 @@ function Runtime:_process(record, event, source_id)
     end
     if record.head_adaptation then
         if not record.head_backend_ready then
+            -- 只有挂骨未完成时，沿用一秒重试，避免同一回调末尾立即重读整套装备。
+            -- 新通知、材料未就绪及原有队列仍走原路径；挂骨完成会立即清除等待。
+            local wait_only = not record.pending and record.rejected == 0 and not record.error
+                and not self.armor_queue[record] and not self.deferred_queue[record]
             record.pending, record.head_status, record.head_reason = true, "pending", "waiting_for_bone_completion"
             self:_defer(record)
+            if wait_only and self.deferred_pending <= MAX_DRAIN then
+                local due = self.clock() + 1.0
+                if record.active and not record.forward_stopped and not record.entry.disposed
+                    and not record.entry.inflight and record.generation == self.generation and not self.pending_scene
+                    and self.deferred_queue[record] and not record.head_backend_ready
+                    and record.event_serial == event_serial and record.armor_serial == armor_serial then
+                    record.retry_due = due
+                end
+            end
             return false
         end
         local ok, ready, reason, receipt = pcall(self.head.apply, self.head,
@@ -588,16 +679,57 @@ function Runtime:_cleanup(collect_orphans)
     return #failures == 0, table.concat(failures, "; ")
 end
 
+-- 在真正的加载阶段合并同一演员的部件通知。创建器和 SKS 所有者的登记仍然同步，
+-- 只把整身的显隐重读交给现有工作队列。队列使用原记录，不保留部件或 native 参数。
+function Runtime:_loading_index(record)
+    local index = self:_index_owner(record)
+    if not record.active or record.generation ~= self.generation or record.entry.disposed then return end
+    remember_sks_face(self, record, index.sks_face_creator, index.sks_face_object)
+    self:_route_settings(record, index)
+end
+
+function Runtime:waiting_for_parts()
+    return self.loading_parts and next(self.loading_parts)
+end
+
 function Runtime:_event(record, event, source_id)
     if record.forward_stopped then return true end
     if self.busy then self:_defer(record, event); return true end
+    if self:_loading_owner(record) then
+        -- 同一角色在加载中已排好完整核对。已登记的部件再次通知时只更新队列，
+        -- 创建器变更、首次通知和不明归属仍立即重建映射。出队再按当前对象核对。
+        local routed = self.loading_parts and self.loading_parts[record] and self.deferred_queue[record]
+            and source_id ~= nil and ((event == "material_setup" and self.settings[source_id] == record)
+                or (event == "region_registered" and self.regions[source_id] == record)
+                or (event == "accessory_started" and self.accessories[source_id] == record))
+        if not routed then
+            self.busy, self.processing = true, record
+            routed = pcall(self._loading_index, self, record)
+            self.busy, self.processing = false, nil
+        end
+        if self.pending_scene or not record.active or record.generation ~= self.generation
+            or record.entry.disposed or record.forward_stopped then
+            self:_cleanup()
+            return true
+        end
+        if routed then
+            self.loading_parts = self.loading_parts or {}
+            if self.loading_parts[record] then self.stats.part_merges = (self.stats.part_merges or 0) + 1 end
+            self.stats.part_events = (self.stats.part_events or 0) + 1
+            self.loading_parts[record], record.retry_due = true, nil
+            self:_defer(record, event)
+            self:_cleanup()
+            return true
+        end
+    end
     self:_run(record, event, nil, source_id)
     if self.deferred_pending == 0 then return true end
     local work, now = {}, nil
     if self.deferred_pending > 0 then now = self.clock() end
     for current in pairs(self.deferred_queue) do
         if #work >= MAX_DRAIN then break end
-        if not current.retry_due or now >= current.retry_due then work[#work + 1] = current end
+        if not (self.loading_parts and self.loading_parts[current])
+            and (not current.retry_due or now >= current.retry_due) then work[#work + 1] = current end
     end
     for _, current in ipairs(work) do
         if self.deferred_queue[current] and current.active and not current.forward_stopped
@@ -708,13 +840,15 @@ function Runtime:capture(event, pointer, region_pointer)
     return { record = record, generation = self.generation, event = event, creator_id = created_id, source_id = source_id }
 end
 
-function Runtime:complete(token, generation, terminal)
+function Runtime:complete(token, generation, terminal, raw_creator_result)
     if not token or self.closed then return true end
     local record, event
     if type(token) == "number" then
         if generation ~= self.generation then return true end
         record, event = self.creators[token], "creator_step"
         if not record or not record.active or record.forward_stopped then return true end
+        -- 大量非接管对象共用此回调。保留等待周期和取消判定，仅延后读取返回值。
+        if raw_creator_result then terminal = self.sdk.to_int64(terminal) == 0 end
         if terminal ~= true then
             if record.ready_creators[token] and type(record.creators[token]) == "number" then
                 self.stats.armor_wait_cycles = self.stats.armor_wait_cycles + 1
@@ -744,6 +878,7 @@ function Runtime:complete(token, generation, terminal)
         if event == "hair_root_registered" then
             -- Drain after the outer registration finishes updating the part's back-reference.
             if terminal and record.active and self.hair_roots[token.root_id] == record then
+                self:_mark_loading_ready(record)
                 self:_defer(record, "ready")
             end
             return true
@@ -889,7 +1024,7 @@ function Runtime:scene(generation)
     self.generation, self.owners, self.settings, self.creators, self.regions, self.count, self.setting_count = generation, {}, {}, {}, {}, 0, 0
     self.forward_count = 0
     self.armor_queue, self.armor_pending = {}, 0
-    self.deferred_queue, self.deferred_pending = {}, 0
+    self.deferred_queue, self.deferred_pending, self.loading_parts = {}, 0, nil
     self.accessories, self.hair_roots = {}, {}
     for _, record in pairs(self.by_entry) do
         remember_sks_face(self, record)

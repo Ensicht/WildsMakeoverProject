@@ -9,11 +9,36 @@ local function valid_time(value)
     return math.type(value) == "integer" and value > 0 and value <= 9999999999
 end
 
-local function same(a, b)
+-- 已捕获的完整外观里有不含字段的类型。REF 把空表写成 null，读回后
+-- 缺少 fields 键。同类型节点只在这个位置接受空表与缺失等价。
+local function matches_empty_node(a, b, key, value)
+    return key == "fields" and type(a.type) == "string" and a.type == b.type
+        and type(value) == "table" and not next(value)
+end
+
+local function same(a, b, whole)
     if a == b then return true end
     if type(a) ~= "table" or type(b) ~= "table" then return false end
-    for k, value in pairs(a) do if not same(value, b[k]) then return false end end
-    for k in pairs(b) do if a[k] == nil then return false end end
+    for k, value in pairs(a) do
+        if not same(value, b[k], whole)
+            and not (whole and b[k] == nil and matches_empty_node(a, b, k, value)) then return false end
+    end
+    for k, value in pairs(b) do
+        if a[k] == nil and not (whole and matches_empty_node(a, b, k, value)) then return false end
+    end
+    return true
+end
+
+local function matches(before, row)
+    return type(before) == "table" and before.state == row.state and before.role_slot == row.role_slot
+        and before.gender_identity == row.gender_identity and same(before.graph, row.graph)
+        and same(before.full_appearance, row.full_appearance, true)
+end
+
+local function unchanged(entries, updates)
+    for id, row in pairs(updates) do
+        if not matches(entries[id], row) then return false end
+    end
     return true
 end
 
@@ -43,7 +68,7 @@ function Cache.normalize(entries, hash, selected)
     return out
 end
 
-local function read(api, json, selected)
+local function read(api, json, selected, updates, frozen)
     if type(api.personal_cache_read) ~= "function" then return {}, "unavailable" end
     local bytes, digest
     if selected and type(api.personal_cache_full_version) == "function" and api.personal_cache_full_version() == 1 then
@@ -57,16 +82,24 @@ local function read(api, json, selected)
         return {}, "unavailable"
     end
     if #bytes == 0 or #bytes > max_size then return {}, "invalid" end
+    -- 进场后的第一次确认仍然读取当前文件。文件内容和本轮实际采到的脸都与
+    -- 启动快照一致，才复用已验证的状态。新存档、缺项和外部修改走完整校验。
+    if frozen and frozen.digest == digest and unchanged(frozen.entries, updates) then
+        return frozen.entries, "ready", digest, true, frozen.states
+    end
     local ok, value = pcall(json.load_string, bytes)
     if not ok or type(value) ~= "table" or value.schema ~= schema or type(value.sources) ~= "table" then
         return {}, "invalid"
     end
-    local entries = Cache.normalize(value.sources, api.sha256, selected)
+    -- 仅在本轮采样与磁盘内容一致、不会写回时，跳过整套外观逐个重建。
+    -- 仍核对全部基础图和文件身份。静态供脸、真实修改及缺失项照常完整验证。
+    local no_change = updates and unchanged(value.sources, updates)
+    local entries = Cache.normalize(value.sources, api.sha256, no_change and {} or selected)
     for id in pairs(value.sources) do
         if not entries[id] then return {}, "invalid" end
     end
     if type(digest) ~= "string" or #digest ~= 64 or not digest:match("^[a-f0-9]+$") then return {}, "invalid" end
-    return entries, "ready", digest
+    return entries, "ready", digest, no_change
 end
 
 local function native_empty_name()
@@ -103,6 +136,8 @@ function Cache.freeze(api, json, ids)
     if next(selected) == nil then return nil, {initial_load="unused"} end
     local called, entries, status, digest = pcall(read, api, json, selected)
     if not called then return nil, {initial_load="unavailable"} end
+    local states = {}
+    for id, row in pairs(entries) do states[id] = row.state end
     local empty = next(entries) and native_empty_name()
     for id, row in pairs(entries) do
         if not selected[id] or row.state == "female" and not has_named_edits(row.graph, empty) then
@@ -111,13 +146,20 @@ function Cache.freeze(api, json, ids)
             row.full_appearance = nil
         end
     end
-    return entries, {initial_load=status, initial_sha256=digest}
+    return entries, {initial_load=status, initial_sha256=digest, initial_states=states}
 end
 
-function Cache.new(api, json)
+function Cache.new(api, json, assembly)
     if type(api) ~= "table" or type(api.personal_cache_read) ~= "function"
         or type(api.personal_cache_write) ~= "function" or type(api.sha256) ~= "function" then return end
-    return setmetatable({api=api, json=json, confirmed={}}, Cache)
+    local initial = assembly and assembly.personal_face_initial
+    local first
+    if type(initial) == "table" and initial.initial_load == "ready" and type(initial.initial_states) == "table"
+        and type(initial.initial_sha256) == "string" and #initial.initial_sha256 == 64
+        and type(assembly.previous_personal_faces) == "table" then
+        first = {digest=initial.initial_sha256, states=initial.initial_states, entries=assembly.previous_personal_faces}
+    end
+    return setmetatable({api=api, json=json, confirmed={}, first=first}, Cache)
 end
 
 local function personal_ids(ids)
@@ -172,14 +214,19 @@ end
 
 function Cache:commit(updates)
     if next(updates) == nil then return end
-    local entries, status, digest = read(self.api, self.json)
+    local frozen = self.first
+    self.first = nil
+    local entries, status, digest, no_change, states = read(self.api, self.json, nil, updates, frozen)
     if status ~= "absent" and status ~= "ready" then self.write_reason = status; return end
+    if no_change then
+        if states then self.cached_states = states else self:record_cached_states(entries) end
+        self.write_reason = nil
+        return
+    end
     local changed = {}
     for id, row in pairs(updates) do
         local before = entries[id]
-        if not before or before.state ~= row.state or before.role_slot ~= row.role_slot
-            or before.gender_identity ~= row.gender_identity or not same(before.graph, row.graph)
-            or not same(before.full_appearance, row.full_appearance) then
+        if not matches(before, row) then
             entries[id] = row
             changed[id] = {state=row.state, observed_at=row.observed_at, role_slot=row.role_slot,
                 full_appearance_captured=row.full_appearance and true or nil}

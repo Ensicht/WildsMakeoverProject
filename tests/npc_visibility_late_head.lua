@@ -160,7 +160,7 @@ sdk.to_managed_object=function(pointer) return type(pointer)=="table" and pointe
 local shared={identity=function(value) return value and string.format("%x",value.id) end,
     retain=function(value) value.refs=(value.refs or 0)+1;return true end,
     release=function(value) value.refs=value.refs-1;assert(value.refs>=0);return true end}
-local function fixture(detached, head, glasses)
+local function fixture(detached, head, glasses, starting)
     local body,face=go(),go()
     local root=component(body,ROOT);root.parts={}
     local function part(hash,parent,linked_root)
@@ -216,8 +216,38 @@ local function fixture(detached, head, glasses)
     for _,row in ipairs(runtime.methods) do if row.event=="hair_root_registered" then runtime.hair_registration_hook=true end end
     assert(runtime.hair_registration_hook,"BoneSystem must listen for late head-region registration")
     root.parts[FACE]=face
+    if starting then creator.ready=false end
     assert(runtime:accepted(entry))
     local record=runtime.by_entry[entry]
+    if starting then
+        assert(runtime.stats.empty_routes==1 and record.state=="active_no_targets")
+        assert(face_part.mesh.enabled[1] and #runtime:sks_faces()==0)
+        assert(runtime:_event(record,"creator_step"))
+        assert(runtime.stats.empty_routes==2 and face_part.mesh.enabled[1])
+        creator.ready=true
+        if starting=="cohort" or starting=="cancel" then
+            runtime:configure_work_limit(8)
+            runtime:begin_work_frame()
+            runtime.wake=function()end
+            runtime.native.loading=function()return true end
+            for n=1,7 do assert(runtime:_event(record,"creator_step")) end
+            assert(runtime:waiting_for_parts() and runtime.deferred_pending==1 and record.handle==nil)
+            assert(runtime.stats.part_merges==6 and face_part.mesh.enabled[1])
+            assert(runtime:sks_faces()[1]==face.transform)
+            if starting=="cancel" then
+                assert(runtime:retire(entry))
+                assert(not runtime:waiting_for_parts() and not runtime:has_work())
+                assert(runtime:drain(true,1,runtime.loading_parts))
+                assert(not record.handle and face_part.mesh.enabled[1] and runtime.manager.held_refs==0)
+                return true
+            end
+            assert(runtime:drain(true,1,runtime.loading_parts))
+            assert(not runtime:waiting_for_parts() and not runtime:has_work() and record.handle)
+        else
+            assert(runtime:_event(record,"ready"))
+        end
+        assert(runtime:sks_faces()[1]==face.transform)
+    end
     local details={}
     for _,row in ipairs(runtime.errors) do details[#details+1]=row.message end
     for _,row in ipairs(record.rejected_details or {}) do details[#details+1]=row.reason end
@@ -406,3 +436,272 @@ do
         "face inventory carried an actor into the next generation")
 end
 print("PASS SKS inventory uses current ordinary Face identity and increments only on mount or retirement")
+
+-- Loading ownership is driven by actual admission and the engine's loading query.
+do
+    for _,detached in ipairs({false,true}) do
+        local f=fixture(detached)
+        local r=f.runtime
+        local active=true
+        r.native.loading=function()return active end
+        r:configure_work_limit(8)
+        local wake=0
+        r.wake=function()wake=wake+1 end
+        local rec=r.by_entry[f.entry]
+        local before=r.stats.events
+        for _,kind in ipairs({'region_registered','created','material_setup','creator_step','accessory_started'}) do
+            assert(r:_event(rec,kind))
+        end
+        assert(r.stats.events==before and r.deferred_pending==1 and r:waiting_for_parts() and wake==1)
+        assert(r.stats.part_events==5 and r.stats.part_merges==4)
+        assert(r:reload_status(f.token)==false)
+        assert(r:drain(true,1,r.loading_parts))
+        assert(r.stats.events==before+1 and r.deferred_pending==0 and not r:waiting_for_parts())
+        assert(#r.errors==0)
+        assert(r:_event(rec,'created') and r:waiting_for_parts())
+        active=false
+        assert(r:_event(rec,'material_setup') and not r:waiting_for_parts() and r.stats.events==before+2)
+        r.native.loading=function()error('unavailable')end
+        assert(r:_event(rec,'creator_step') and not r:waiting_for_parts() and r.stats.events==before+3)
+        r.native.loading=function()return true end
+        assert(r:_event(rec,'region_registered') and r:waiting_for_parts())
+        assert(r:retire(f.entry) and not r:waiting_for_parts() and not r:has_work())
+    end
+    local e=fixture(false)
+    local rt=e.runtime
+    rt.native.loading=function()return true end
+    rt.wake=function()end
+    rt:configure_work_limit(8)
+    rt:_event(rt.by_entry[e.entry],'created')
+    assert(rt:waiting_for_parts())
+    assert(rt:scene(1))
+    assert(not rt:has_work() and not rt:waiting_for_parts())
+end
+print("PASS loading notifications coalesce by current owner and terminate at scene, retirement and immediate reload")
+
+for _,detached in ipairs({false,true}) do
+    local f=fixture(detached,nil,nil,true)
+    assert(f.runtime:retire(f.entry))
+end
+print("PASS both hosts defer unready initial Face and apply the first ready notification")
+
+do
+    for _,detached in ipairs({false,true}) do
+        local f=fixture(detached)
+        local r=f.runtime
+        local active=true
+        r.native.loading=function()return active end
+        r:configure_work_limit(8)
+        r.wake=function()end
+        local t=r.by_entry[f.entry]
+        local b=r.stats.events
+        for i=1,5 do assert(r:_queue_armor(t)) end
+        assert(r:waiting_for_parts() and r.armor_pending==1 and r.stats.ready_notifications==1)
+        r:begin_work_frame()
+        assert(r:drain(true,1,r.loading_parts))
+        assert(r.stats.events==b+1 and not r:waiting_for_parts() and not r:has_work())
+        for _,kind in ipairs({"paused","expired","fault","event","retiring","inflight","busy"}) do
+            local old=t.entry.info.route
+            active=kind~="paused"
+            if kind=="expired" then t.retry_due=2 end
+            if kind=="fault" then r.native.loading=function()error("unavailable")end end
+            if kind=="event" then t.entry.info.route="event" end
+            if kind=="retiring" then t.forward_stopped=true end
+            if kind=="inflight" then t.entry.inflight=true end
+            if kind=="busy" then r.busy=true end
+            assert(r:_queue_armor(t) and not r:waiting_for_parts(),kind)
+            r:_drop_armor(t)
+            r.native.loading=function()return active end
+            t.retry_due=nil;t.entry.info.route=old;t.forward_stopped=nil;t.entry.inflight=nil;r.busy=false
+        end
+        local hair=f.part(HAIR,f.face)
+        local hook=assert(r:capture("hair_root_registered",f.root,hair.region))
+        f.root.parts[HAIR]=hair.object
+        assert(r:complete(hook,nil,true))
+        assert(r:waiting_for_parts() and r.deferred_pending==1)
+        assert(r:_queue_armor(t))
+        assert(r:drain(true,3,r.loading_parts))
+        assert(not hair.mesh.enabled[1] and not r:has_work() and not r:waiting_for_parts())
+        assert(r:_queue_armor(t) and r:waiting_for_parts())
+        assert(r:scene(1) and not r:waiting_for_parts() and not r:has_work())
+    end
+    print("PASS current armor readiness, coalescing, wake, owner, callback failure, reentry and scene cleanup")
+end
+
+for _,detached in ipairs({false,true}) do
+    for _,kind in ipairs({"cohort","cancel"}) do
+        local f=fixture(detached,nil,nil,kind)
+        if kind=="cohort" then assert(f.runtime:retire(f.entry) and f.runtime.manager.held_refs==0)
+        else assert(f==true) end
+    end
+end
+print("PASS immediate first-ready owner, promotion, coalescing, retirement before and after acceptance")
+
+do
+    for _,detached in ipairs({false,true}) do
+        for _,mode in ipairs({"ready","missing","no_head","end_scene","retire","interleaved"}) do
+            local f=fixture(detached)
+            local r,t=f.runtime,f.runtime.by_entry[f.entry]
+            local active=true
+            r.native.loading=function()return active end
+            r:configure_work_limit(8)
+            r.wake=function()end
+            local b=r.stats.events
+            for id=1,5 do t.creators[-id]=id-1 end
+            if mode=="no_head" then t.creators[-1]=nil end
+            for i=5,2,-1 do
+                t.ready_creators[-i]=true
+                assert(r:_queue_armor(t) and r.armor_pending==1)
+                assert((not not r:waiting_for_parts())==(mode=="no_head" and i==2))
+            end
+            if mode=="ready" then
+                t.ready_creators[-1]=true
+                assert(r:_queue_armor(t) and r.armor_pending==1)
+                assert(r:waiting_for_parts() and r.stats.ready_notifications==1)
+            end
+            if mode=="interleaved" then
+                r:_event(t,"ready")
+                assert(r:waiting_for_parts())
+            end
+            if mode=="missing" then active=false end
+            if mode=="end_scene" then assert(r:scene(1))
+            elseif mode=="retire" then assert(r:retire(f.entry))
+            else
+                r:begin_work_frame()
+                assert(r:drain(true,2,active and r.loading_parts or nil))
+                assert(r.stats.events==b+1,mode)
+            end
+            assert(not r:has_work() and not r:waiting_for_parts(),mode)
+        end
+    end
+    print("PASS staggered armor dispatch, empty helm, face interleave, partial and retire")
+end
+
+do
+    local total, after, reads, alerts = 0, 0, 0, 0
+    for i=1,24 do
+        local f=fixture(i%2==1)
+        local rt=f.runtime
+        local active=true
+        rt.native.loading=function()return active end
+        rt:configure_work_limit(8)
+        rt.wake=function()alerts=alerts+1 end
+        local rec=rt.by_entry[f.entry]
+        local orig=rt._index_owner
+        local ids=0
+        rt._index_owner=function(self,r)
+            ids=ids+1
+            return orig(self,r)
+        end
+        local sid=next(rt.settings)
+        local rid=next(rt.regions)
+        local ok=rt:_event(rec,"created")
+        assert(ok and rt:waiting_for_parts())
+        for n=1,19 do
+            local key,kind=sid,"material_setup"
+            if not sid or n%3==1 then key,kind=rid,"region_registered" end
+            if key then
+                assert(rt:_event(rec,kind,key))
+                total=total+1
+            end
+        end
+        assert(ids==1, 'Repeated notifications from established components must not reindex the actor')
+        reads=reads+ids
+        assert(rt.deferred_pending==1)
+        assert(rt:drain(true,1,rt.loading_parts))
+        assert(not rt:waiting_for_parts() and rt.deferred_pending==0)
+        assert(rt:sks_faces()[1]==f.face.transform and rec.active)
+        local done=ids
+        active=false
+        assert(rt:_event(rec,"material_setup",sid))
+        assert(not rt:waiting_for_parts() and ids>done)
+        after=after+ids
+        assert(rt:retire(f.entry))
+        assert(rt.deferred_pending==0 and not rt:waiting_for_parts())
+    end
+    assert(total==456 and reads==24 and after==72 and alerts==24)
+    print("PASS queued actor revalidation: 456 mapped notifications, 24 first passes, 24 final checks")
+end
+-- 只有已有归属的部件通知能合并。新创建器、未知归属和退场仍走原先的完整处理。
+do
+    for _,exit in ipairs({"keep","retire","scene","late","replace","error","loading_ended","busy","ownership"}) do
+        local env=fixture(false)
+        local rt=env.runtime
+        local rec=rt.by_entry[env.entry]
+        local active=true
+        local hair=env.part(HAIR,env.face)
+        register(env,hair,HAIR)
+        assert(not hair.mesh.enabled[1])
+        local first=assert(rt:capture("material_setup",hair.setting))
+        local second=assert(rt:capture("region_registered",hair.region))
+        local reads=0
+        local raw=rt._index_owner
+        rt._index_owner=function(self,r) reads=reads+1;return raw(self,r) end
+        rt.native.loading=function()return active end
+        rt:configure_work_limit(8)
+        rt.wake=function()end
+        assert(rt:complete(first,nil,true))
+        assert(reads==1 and rt.deferred_pending==1 and rt:waiting_for_parts())
+        local serial=rec.event_serial
+        for i=1,32 do
+            local token=assert(rt:capture(i%2==0 and "material_setup" or "region_registered",i%2==0 and hair.setting or hair.region))
+            assert(rt:complete(token,nil,true))
+        end
+        assert(reads==1 and rec.event_serial==serial+32 and rt.deferred_pending==1)
+        assert(rt:_event(rec,"region_registered","unregistered"))
+        assert(reads==2)
+        assert(rt:_event(rec,"material_setup",nil) and reads==3)
+        assert(rt:_event(rec,"created") and reads==4)
+        assert(rt:_event(rec,"creator_step") and reads==5)
+        hair.mesh.enabled[1]=true
+        if exit=="scene" then
+            assert(rt:scene(1))
+            assert(rt:complete(second,nil,true))
+            assert(not rt:waiting_for_parts() and not rt:has_work() and hair.mesh.enabled[1])
+        elseif exit=="retire" then
+            assert(rt:retire(env.entry))
+            assert(rt:complete(second,nil,true))
+            assert(not rt:waiting_for_parts() and not rt:has_work() and hair.mesh.enabled[1])
+        elseif exit=="loading_ended" then
+            active=false
+            assert(rt:complete(second,nil,true))
+            assert(reads>5 and not rt:waiting_for_parts() and not hair.mesh.enabled[1])
+        elseif exit=="ownership" then
+            rt.native.owns_input=function()return false end
+            assert(rt:complete(second,nil,true))
+            assert(rt:drain(true,1,rt.loading_parts))
+            assert(hair.mesh.enabled[1],"Wrote an actor after losing ownership")
+        else
+            local late
+            if exit=="replace" then
+                local next_face=env.part(FACE,env.entry.info.object)
+                env.creator.fields._Object,env.creator.fields._Mesh=next_face.object,next_face.mesh
+                env.root.parts[FACE]=next_face.object
+                assert(rt:_event(rec,"created")and reads==6)
+                assert(rt:sks_faces()[1]==next_face.object.transform)
+            elseif exit=="late" then
+                late=env.part(BROWS,env.face)
+                local token=assert(rt:capture("hair_root_registered",env.root,late.region))
+                env.root.parts[BROWS]=late.object
+                assert(rt:complete(token,nil,true))
+                assert(rt:complete(second,nil,true))
+            elseif exit=="busy" then
+                rt.busy=true
+                assert(rt:complete(second,nil,true))
+                rt.busy=false
+                assert(rt.deferred_pending==1)
+            elseif exit=="error" then
+                rt.native.loading=function()error("temporary scene query failure")end
+                assert(rt:complete(second,nil,true))
+                assert(reads>5 and not rt:waiting_for_parts())
+            end
+            rt:begin_work_frame()
+            assert(rt:drain(true,1,rt.loading_parts))
+            if exit~="replace" then assert(not hair.mesh.enabled[1],exit) end
+            if late then assert(not late.mesh.enabled[1])end
+            assert(not rt:waiting_for_parts() and rt.deferred_pending==0,exit)
+            for _,row in ipairs(rt.errors) do error(exit.." "..row.stage..": "..row.message)end
+        end
+    end
+    print("PASS queued setup notifications, late brows, face replacement, lost ownership, retirement and scene edges")
+end

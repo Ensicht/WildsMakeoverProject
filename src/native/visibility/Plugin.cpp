@@ -79,3 +79,23 @@ extern "C" __declspec(dllexport) bool reframework_plugin_initialize(const REFram
     if (!functions->on_lua_state_created(state_created)) { functions = nullptr; sdk = nullptr; return false; }
     return true;
 }
+
+#include "JointRead.hpp"
+#include "PoseOwner.hpp"
+#include "FaceReview.hpp"
+#include "RigReview.hpp"
+#include "AnimationFrame.hpp"
+#include "ActorRoot.hpp"
+#include "ExpressionPoint.hpp"
+#include "SeatedOrigin.hpp"
+
+#include "JointWrite.hpp"
+#include "JointRotation.hpp"
+#include "SeatedSample.hpp"
+#include "LinkedNumeric.hpp"
+#include "LinkedSit.hpp"
+#include "SeatedHands.hpp"
+#include "LinkedDrive.hpp"
+#include "HeelDrive.hpp"
+#include "GroundReview.hpp"
+#include "SeatedLoop.hpp"

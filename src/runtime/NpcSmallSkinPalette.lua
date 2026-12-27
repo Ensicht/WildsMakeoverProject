@@ -74,7 +74,7 @@ local function authored_toes(read, hierarchy, world, bones, joints, palette)
     return aliases
 end
 
-local function read_palette(read, size, measure_sole)
+local function read_palette(read, size, measure_sole, loose_name)
     local head = read(0,160)
     assert(head:sub(1,4) == "MESH")
     local names = string.unpack("<I2",head,21)
@@ -96,7 +96,9 @@ local function read_palette(read, size, measure_sole)
         assert(name < names)
         local offset = string.unpack("<I8",offsets,8*name+1)
         assert(offset < size)
-        local value = read(offset,math.min(64,size-offset)):match("^([^\0]*)\0")
+        local value
+        if loose_name then value = loose_name(offset)
+        else value = read(offset,math.min(64,size-offset)):match("^([^\0]*)\0") end
         if value then
             local row = {name=value,bone=joint,palette=i-1}
             weighted[#weighted+1] = row
@@ -125,7 +127,21 @@ function M.read(file, measure_sole)
         assert(#raw == count)
         return raw
     end
-    return read_palette(read, size, measure_sole)
+    -- 散装 MESH 的骨名通常相邻。每个文件只保留当前一页和跨页所需的 63 个字节，
+    -- 名称仍限定为 64 字节内有结束符。原包由后台读取，不经过这条路径。
+    local page, first
+    local function loose_name(offset)
+        assert(offset >= 0 and offset < size)
+        local base = offset - offset % 512
+        if first ~= base then
+            first = base
+            page = read(first, math.min(512+63, size-first))
+        end
+        local from = offset-first+1
+        local stop = page:find("\0", from, true)
+        if stop and stop-from < 64 then return page:sub(from, stop-1) end
+    end
+    return read_palette(read, size, measure_sole, loose_name)
 end
 
 local function mesh_key(path)

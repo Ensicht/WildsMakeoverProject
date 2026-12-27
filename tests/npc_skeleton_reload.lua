@@ -1129,3 +1129,118 @@ do
     assert(f.calls.stages>applied)
 end
 print("PASS ordinary NPC backend suspension, live update completion and resume")
+
+-- 固定登记只可提交签名匹配的候选。验证真实候选迭代和正式检查函数，不以次数代替结果。
+do
+local function read_file(file)
+    local f=assert(io.open(file,"rb"))
+    local v=f:read("a")
+    f:close()
+    return (v:gsub("\r\n","\n"))
+end
+local source=read_file("src/runtime/Skeleton.lua")
+local function extract(name)
+    local begin=assert(source:find("local function "..name.."(",1,true))
+    local finish=assert(source:find("\nend\n",begin,true))
+    return source:sub(begin,finish+3).."\n"
+end
+local src=extract("build_candidates")..extract("inspect_character")
+local function trial(signature,root_ready,child_ready,trace,defer,first,children,plain,player)
+    local root={name="root",address="root:1"}
+    local child={name="ch03_001_0002",address="child:2"}
+    local extra={name="additional",address="other:3"}
+    local stages,calls,variants,walks,probes,ended={},0,0,0,0,0
+    local diagnostics={inspections={}}
+    local performance={}
+    local function empty()end
+    local t={
+        config={enabled=true,auto_apply_bone=true,edit_region_trace=trace},
+        stats={matched=0,inspected=0,stage_attempts=0,stage_ok=0},
+        performance=performance,diagnostics=diagnostics,
+        lower_contains=function(n,token)return n:find(token,1,true)end,
+        get_game_object_name=function(v)return v.name end,
+        collect_scan_roots=function(r)return {r}end,
+        collect_child_game_objects=function(r)
+            assert(r==root)
+            walks=walks+1
+            return children and {root,child,child,extra}or{}
+        end,
+        is_any_player_character=function()return player,"player"end,
+        reject_normal_player_character=function()ended=ended+1 end,
+        build_edit_region_trace=empty,
+        API={resolve_bone_data=function()return {},'source'end,expression_scope=empty},
+        resource_path_from_bone_data=empty,
+        probe_candidate_bone_state=function(obj)
+            probes=probes+1
+            if (obj==root and not root_ready) or (obj==child and not child_ready) then return nil,"pending" end
+            return {signature=obj.address,motion=obj,custom_skeleton=obj,joints_constructed=true}
+        end,
+        inspect_candidate=function(obj,label,state)
+            calls=calls+1
+            return {},obj,obj
+        end,
+        perform_stage=function(c)
+            stages[#stages+1]=c.obj.address
+            return first or c.obj~=root,first and "ok" or "waiting_for_ubs_outfit_skeleton"
+        end,
+        apply_armor_variant_with_api=function()variants=variants+1;return true,"OK"end,
+        use_private_face_mode=function()return false end,
+        record_event=empty,write_report=empty,bs_log=empty,trim_text=function(v)return v end
+    }
+    setmetatable(t,{__index=_G})
+    local inspect=assert(load(src.."return inspect_character","@root_only_test","t",t))()
+    local opt={root_obj=root,expected_readiness_signature=signature,defer_candidate_children=defer}
+    local res={target={display_name='same',body_id='ch03_001_0002'},body_id='ch03_001_0002'}
+    if plain then opt.event_setupper=root end
+    local ok,detail=inspect('npc','entry',res,nil,opt)
+    local report=diagnostics.inspections[1]
+    if player then
+        assert(not ok and ended==1 and #stages==0 and calls==0 and not report)
+        return
+    end
+    local expect
+    if not signature then expect=first or children
+    elseif signature==root.address then expect=root_ready and first
+    elseif signature==child.address then expect=children and child_ready
+    else expect=false end
+    assert(ok==expect and report.ok==expect and variants==(expect and 1 or 0))
+    if signature then
+        assert(#stages<=1)
+        for _,v in ipairs(stages)do assert(v==signature) end
+    end
+    local stop=not first and root_ready and signature==root.address and not trace and defer
+    assert((report.candidate_inspection_scope=="confirmed_root_only")==stop)
+    assert((performance.confirmed_root_stops or 0)==(stop and 1 or 0))
+    if stop then
+        assert(walks==0 and calls==1 and probes==1 and not ok and report.status=="waiting_for_ubs_outfit_skeleton")
+        if not plain then
+            t.registered={}
+            t.API.waiting_on_outfit=function(e,state)
+                assert(state.signature==signature)
+                return e.outfit_wait.reason
+            end
+            local memory={outfit_wait={reason="waiting_for_ubs_outfit_skeleton"}}
+            local was=#stages
+            local waiting=inspect("npc","entry",res,memory,opt)
+            assert(not waiting and #stages==was and performance.outfit_retry_reused==1)
+            assert(walks==0 and variants==0)
+            memory.outfit_wait=nil
+        end
+        first=true
+        local retried=inspect("npc","entry",res,nil,opt)
+        assert(retried and variants==1 and #stages==2 and walks==0)
+    elseif trace or not defer or not signature or not root_ready or signature~=root.address then
+        assert(walks==1)
+    end
+end
+local count=0
+for _,sig in ipairs({false,"root:1","child:2","stale:9"})do
+    for mask=0,255 do
+        local function on(x)return mask&x~=0 end
+        trial(sig or nil,on(1),on(2),on(4),on(8),on(16),on(32),on(64),on(128))
+        count=count+1
+    end
+end
+assert(count==1024)
+print("PASS confirmed-root selection, guarded fallthrough and normal retry",count)
+end

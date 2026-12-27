@@ -28,14 +28,22 @@ function Installer:install()
         assert(method:get_return_type():get_full_name() == "System.Void", "return contract changed: " .. spec.name)
         methods[#methods + 1] = { spec = spec, method = method }
     end
+    -- 参数来自当前钩子的栈，不能让跨线程、重入调用共用一个装备副本。
+    local function retire(event, args)
+        self.driver:lifecycle(event, self.sdk.to_managed_object(args[2]))
+    end
+    local function finish()
+        local storage = self.thread.get_hook_storage()
+        local frame = storage and storage[storage_key]
+        if storage then storage[storage_key] = nil end
+        self.driver:after(frame)
+    end
     for _, item in ipairs(methods) do
         local spec = item.spec
         local result = self.sdk.hook(item.method, function(args)
             if not self.active then return end
             if spec.lifecycle then
-                local ok, err = pcall(function()
-                    self.driver:lifecycle(spec.lifecycle, self.sdk.to_managed_object(args[2]))
-                end)
+                local ok, err = pcall(retire, spec.lifecycle, args)
                 if not ok then self.driver:failed(spec.name .. "_binding", err) end
                 return
             end
@@ -64,12 +72,7 @@ function Installer:install()
             -- Never skip the original game method or alter unrelated parameters.
         end, function(retval)
             if not spec.lifecycle then
-                local ok, err = pcall(function()
-                    local storage = self.thread.get_hook_storage()
-                    local frame = storage and storage[storage_key]
-                    if storage then storage[storage_key] = nil end
-                    self.driver:after(frame)
-                end)
+                local ok, err = pcall(finish)
                 if not ok then self.driver:failed(spec.name .. "_post_binding", err) end
             end
             return retval

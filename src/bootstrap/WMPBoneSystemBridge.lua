@@ -137,8 +137,8 @@ local function attach()
         adapters.global_face_enabled = clone.global_face_enabled(found.fix_bone)
         adapters.settings = _G.WMPNpcPerformance
         local stock_bind = sdk.bind_face
-        adapters.controller = function(resolve, allowed, retire, special, event_retirement)
-            return Controller.new(_G, {resolve = resolve, allow_binding = allowed, retire = retire,
+        adapters.controller = function(resolve, allowed, retire, special, event_retirement, review)
+            return Controller.new(_G, {resolve = resolve, review = review, allow_binding = allowed, retire = retire,
                 stock_bind = stock_bind, special_binding = special, event_retirement = event_retirement,
                 recital_target = adapters.recital_target, expression_policy = adapters.expression_policy,
                 face_identity = adapters.face_identity, stock_scope = adapters.stock_scope})

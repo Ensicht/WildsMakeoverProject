@@ -94,7 +94,10 @@ local function public_call(self, tx, method, obj, ...)
 end
 
 function Native.new(sdk, shared, owner_native, options)
-    return safe(function()
+    local public = rawget(_G, "wmp_visibility_predicate_v1")
+    local started = false
+    local function initialize(bind_type, bind_field)
+        started = true
         need(type(sdk) == "table" and type(shared) == "table" and type(owner_native) == "table", "sdk/shared/native required")
         for _, name in ipairs({ "find_type_definition", "typeof", "is_managed_object" }) do
             need(type(sdk[name]) == "function", "missing sdk " .. name)
@@ -108,12 +111,15 @@ function Native.new(sdk, shared, owner_native, options)
             generation = options.generation or 0, detached_hair = options.detached_hair == true, records = {}, owners = {}, fences = {}, static_inputs = {}, meshes = {},
             count = 0, sequence = 0, defs = {}, fields = {}, arrays = {}, array_guards = {},
             methods = {}, method_owners = {}, names = {} }, Adapter)
-        local public = rawget(_G, "wmp_visibility_predicate_v1")
         if sdk == rawget(_G, "sdk") and type(public) == "table"
             and public.schema == "wmp.visibility_predicate.v1" and type(public.bind) == "function" then
             self.public_bind, self.public_predicates, self.public_sdk = public.bind, {}, sdk
             if type(public.bind_field_key) == "function" then self.field_key_bind = public.bind_field_key end
             self._is, self._call = public_is, public_call
+        end
+        local regular_bind, regular_field = self.public_bind, self.field_key_bind
+        if regular_field and type(bind_type) == "function" and type(bind_field) == "function" then
+            self.public_bind, self.field_key_bind = bind_type, bind_field
         end
         local function canonical(td, depth)
             need(td ~= nil and (depth or 0) < 8, "unresolved type")
@@ -144,7 +150,7 @@ function Native.new(sdk, shared, owner_native, options)
             need(td ~= nil and canonical(td) == n, "missing type " .. n)
             return td
         end
-        local function fields(n, wanted)
+        local function fields(n, wanted, direct_only)
             if self.fields[n] then return self.fields[n] end
             local td, out = definition(n), {}
             local all
@@ -165,7 +171,8 @@ function Native.new(sdk, shared, owner_native, options)
                 local ft = f:get_type()
                 local descriptor = { native = f, type = canonical(ft), static = f:is_static(), td = td }
                 out[key] = descriptor
-                if self.field_key_bind and not descriptor.static then
+                -- 仅用于即时核对的字段不会写入 FIELD_SLOT，保留实际读取和归属校验。
+                if not direct_only and self.field_key_bind and not descriptor.static then
                     local ok, reader = pcall(self.field_key_bind, td:get_fqn_hash(), td:get_full_name(), key, ft:get_full_name())
                     descriptor.key_reader = ok and type(reader) == "function" and reader or false
                 end
@@ -216,7 +223,7 @@ function Native.new(sdk, shared, owner_native, options)
             if event_error then error(event_error, 0) end
             local ok, failure = pcall(function()
                 local wanted = { _VisualController = P, _NPCVisualSetting = "app.user_data.NpcVisualSetting" }
-                local actual = fields(EVENT, wanted)
+                local actual = fields(EVENT, wanted, true)
                 for k, ft in pairs(wanted) do
                     need(actual[k] and actual[k].type == ft and not actual[k].static, "field contract " .. EVENT .. "." .. k)
                 end
@@ -237,7 +244,7 @@ function Native.new(sdk, shared, owner_native, options)
                     [CREATOR] = { _VisualSetting = "app.user_data.NpcVisualSetting", _MiniComponents = MINI },
                     [MINI] = { ["<VisualCtrl>k__BackingField"] = PREVIEW },
                 }) do
-                    local actual = fields(n)
+                    local actual = fields(n, nil, true)
                     for k, ft in pairs(wanted) do
                         need(actual[k] and actual[k].type == ft and not actual[k].static, "field contract " .. n .. "." .. k)
                     end
@@ -329,12 +336,26 @@ function Native.new(sdk, shared, owner_native, options)
             components_array = "via.Component[] Get(Int32):32328", children = LIST .. " _items/_size/_version; GameObject[] Get(Int32):4013",
             material_setter = "via.render.Mesh.setMaterialsEnable(UInt64,bool):10123",
             resource_version = "exact detached mesh/MDF paths + counts; same-path in-place reload remains unknown" }
+        -- 播片与预览可稍后才建立，沿用原绑定器，不保留启动期的临时数据。
+        self.public_bind, self.field_key_bind = regular_bind, regular_field
         return self
-    end)
+    end
+    local scope = sdk == rawget(_G, "sdk") and type(public) == "table" and rawget(public, "with_metadata")
+    if type(scope) == "function" then
+        local value, detail = safe(scope, rawget(public, "bind"), rawget(public, "bind_field_key"), initialize)
+        -- 旧接口直接走原路径。已开始的装配保留本次结果或错误，不重放半次初始化。
+        if started then return value, detail end
+    end
+    return safe(initialize)
 end
 
 function Adapter:_id(obj) return self.shared.identity(obj) end
-function Adapter:_same(a, b) return a == nil and b == nil or a ~= nil and b ~= nil and self:_id(a) == self:_id(b) end
+function Adapter:_same(a, b)
+    if a == nil or b == nil then return a == nil and b == nil end
+    local id = self.shared.object_id
+    if id then return id(a) == id(b) end
+    return self:_id(a) == self:_id(b)
+end
 function Adapter:_is(obj, n)
     return obj ~= nil and self.sdk.is_managed_object(obj) and obj:get_type_definition():is_a(self.defs[n]) == true
 end
@@ -419,8 +440,20 @@ function Adapter:_array(tx, array, n, cap, guards)
     local count = self:_call(tx, self.length, array, 0)
     need_capacity(int(count, 0, cap), n, count, cap)
     local values = { count = count }
+    -- 类型与方法在同一实例上已经核对。连续只读数组时保持原顺序、预算和下标，
+    -- 不跨回调缓存数组内容，也不把数组元素当作已经验证的组件。
+    local get = self.arrays[n]
+    local typed = get ~= nil and self.defs[n] ~= nil and self.method_owners[get] == self.defs[n]
     for i = 0, count - 1 do
-        local v = self:_call(tx, self.arrays[n], array, math.tointeger(i)); values[i + 1] = v
+        local v
+        if typed then
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(self.sdk.is_managed_object(array), "method receiver type")
+            v = get:call(array, i)
+        else
+            v = self:_call(tx, get, array, math.tointeger(i))
+        end
+        values[i + 1] = v
         if guards then
             local index = guard_index(guards)
             local reader = self:_array_guard(n)
@@ -679,9 +712,24 @@ function Adapter:_components(tx, object, cap)
     if tx.components[id] then return tx.components[id] end
     need(self:_is(object, "via.GameObject") and self:_call(tx, self.go_valid, object) == true, "registered GameObject invalid")
     local list = self:_array(tx, self:_call(tx, self.components, object), "via.Component[]", cap or LIMIT.components)
+    local valid, owner = self.comp_valid, self.comp_go
+    local td = self.defs["via.Component"]
+    local typed = td ~= nil and self.method_owners[valid] == td and self.method_owners[owner] == td
     for i = 1, list.count do
-        need(self:_is(list[i], "via.Component") and self:_call(tx, self.comp_valid, list[i]) == true
-            and self:_same(self:_call(tx, self.comp_go, list[i]), object), "component ownership mismatch")
+        local item = list[i]
+        -- 同一组件的两个连续只读方法声明在同一类型上。先验证每个元素，
+        -- 再按原顺序读取有效性和所属对象。归属结果不跨帧复用。
+        need(self:_is(item, "via.Component"), "component ownership mismatch")
+        if typed then
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(valid:call(item) == true, "component ownership mismatch")
+            tx.calls = tx.calls + 1; need(tx.calls <= LIMIT.calls, "native call budget")
+            need(self.sdk.is_managed_object(item), "method receiver type")
+            need(self:_same(owner:call(item), object), "component ownership mismatch")
+        else
+            need(self:_call(tx, valid, item) == true and self:_same(self:_call(tx, owner, item), object),
+                "component ownership mismatch")
+        end
     end
     list.object = object
     tx.components[id] = list; return list

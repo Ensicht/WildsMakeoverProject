@@ -165,6 +165,29 @@ local function support_fixture(height, measured, shifts, fault)
     assert(status == "post_solve" and placement and timing == "before_late_update_with_targets")
     assert(math.abs(lift - (measured and 0.075 or 0.048)*height) < 1e-7)
     assert(placement.current(root), "new verified placement could not be read back")
+    -- 换装可更换资源内容但保持相同的层对象。路径、启用状态和目标必须每次复查。
+    for index,layer in ipairs(layers) do
+        local asset = layer.JointConstraintsAsset
+        local path = asset.ResourcePath
+        for i=1,80 do
+            local alias = i%2==0 and "@"..path:upper():gsub("/", "\\")..".102" or path
+            layer.JointConstraintsAsset = {ResourcePath=alias}
+            assert(placement.current(root))
+            layer.JointConstraintsAsset.ResourcePath = path..".other"
+            assert(not placement.current(root))
+            layer.JointConstraintsAsset = nil
+            assert(not placement.current(root))
+            layer.JointConstraintsAsset = asset
+            assert(placement.current(root))
+            for name,value in pairs({Pause=true,BlendRate=0.5,EnabledOverrideUpdateTiming=false,OverrideUpdateTiming=1}) do
+                local old=layer[name]
+                layer[name]=value
+                assert(not placement.current(root))
+                layer[name]=old
+            end
+            assert(placement.current(root))
+        end
+    end
     if shifts then
         assert(ik.FootPositionCtrl==1 and placement.forward and ik.LeftFootPos.z~=ik.RightFootPos.z)
         assert(math.abs(ik.LeftFootPos.z-shifts.L*height)<1e-6 and math.abs(ik.RightFootPos.z-shifts.R*height)<1e-6)

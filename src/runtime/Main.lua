@@ -13,10 +13,11 @@ local LiveReload = require("WildsMakeoverProject.NpcLiveReload")
 local ReloadChanges = require("WildsMakeoverProject.NpcReloadChanges")
 local OutfitSource = require("WildsMakeoverProject.OutfitSource")
 local AvmPresets = require("WildsMakeoverProject.AvmPresets")
+local ManagedAccess = require("WildsMakeoverProject.ManagedAccess")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.4"
+Main.VERSION = "1.3.5"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -158,7 +159,7 @@ function Main:install(entry_us)
             self.saved_outfits = require("WildsMakeoverProject.SavedOutfits").new(env.sdk, storage)
         end
         self.assembly = require("WildsMakeoverProject.NpcAssembly").open(env, self.store, self.saved_outfits)
-        self.personal_faces = PersonalCache.new(self.assembly.api, env.json)
+        self.personal_faces = PersonalCache.new(self.assembly.api, env.json, self.assembly)
         self.active_npc_mode = self.assembly.mode
         if self.active_npc_mode == "static" and config_timing then
             timing = require("WildsMakeoverProject.StartupTiming").new(native_session, env.json, entry_us, config_start, config_timing)
@@ -285,7 +286,11 @@ function Main:install(entry_us)
             if self.outfit_sources and self.outfit_sources:requested() == "saved" then
                 self.outfit_sources:refresh()
             end
-            if runtime:queue_catalog_warmup() then self.hunters:wake() end
+            local opts = self.expression_policy and self.expression_policy.options
+            local face = SksCompatibility.scene_face_hold
+            local pending = reclamation and face and reclamation:setup_ready(self.driver, runtime,
+                face(), opts and opts.context, face)
+            if runtime:queue_catalog_warmup() or pending then self.hunters:wake() end
         end)
         local value = self.store.value
         local matching = value.face_matching
@@ -349,7 +354,7 @@ function Main:install(entry_us)
         local next_static_check = 0
         if timing then timing:advance("npc_metadata_and_hook_install") end
         -- Resolve metadata once, before activating the creation-input hooks.
-        local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes)
+        local api, failure = m.NpcSdk.new(env.sdk, m.NpcTypes, ManagedAccess)
         assert(api, failure)
         local expression = m.ExpressionNative.new(env.sdk, function() return reader:origin() end)
         expression.now, expression.settings = self.hunters.runtime.now, self.store.value.performance
@@ -449,7 +454,12 @@ function Main:install(entry_us)
                 end
                 if visibility_work then
                     visibility:begin_work_frame()
-                    if not paused then
+                    if visibility:waiting_for_parts() and not (runtime.driver and runtime.driver.faulted) then
+                        -- 仅接续加载中已登记的通知，普通重试与换装队列保持原来的暂停规则。
+                        prepare_catalog = false
+                        local drained, failure = visibility:drain(true, clock(), visibility.loading_parts)
+                        if not drained then self:error("npc_visibility_parts", failure) end
+                    elseif not paused then
                         local now = clock()
                         if visibility:due(now) and not native:loading() then
                             prepare_catalog = false

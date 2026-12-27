@@ -53,12 +53,17 @@ local function finish(self, task, status, reason)
         self.last = {generation = task.generation, trigger = task.trigger,
             old_visibility_refs = task.old_visibility_refs, status = status, reason = reason, window = task.window,
             sks_status = task.sks_status, sks_ticket = task.sks_ticket,
+            budget_step = task.extra_step, budget_kib = task.budget_kib,
             sks_drain_requested = task.sks_drain_requested, skeleton_retired = task.skeleton_retired}
     end
     cancel_sks(task)
 end
 
 function Reclamation:cancel(reason, task)
+    -- 析构函数可能同步触发关停。原请求已被消费，只取消尚未执行的后续步骤。
+    if self.collecting and (not task or task == self.collecting) then
+        self.collecting.skip_step = true
+    end
     local pending = self.pending
     if pending and (not task or task == pending) then finish(self, pending, "skipped", reason) end
 end
@@ -138,6 +143,55 @@ local function same_generation(task, driver, remote)
     return driver.generation == task.generation and remote.selection.generation == task.generation
 end
 
+-- 首次读档先收到场景通知，再建立角色和表情。只在原生读档期间跟随这一批初始化。
+-- 这里不撤销新场景的登记，也不在首次可操作后补做全量回收。
+local function setting_up(self, driver, remote, generation)
+    return self.generation == generation and driver.generation == generation
+        and remote.selection.generation == generation and not remote.event_loading and not remote.wait_fade
+        and remote.last_scene_event == "app.PlayerManager.evSceneLoadEnd"
+end
+
+function Reclamation:setup_ready(driver, remote, hold, mode, provider)
+    local generation = self.generation
+    if self.pending or self.collecting or self.sks_draining or self.setup_reading
+        or self.setup_generation == generation or generation == 0
+        or not driver or type(mode) ~= "function" or type(hold) ~= "table"
+        or type(hold.capturing) ~= "function" or type(hold.active) ~= "function"
+        or not setting_up(self, driver, remote, generation) then return false end
+    self.setup_reading = true
+    local loading = loading_state(self, true)
+    self.setup_reading = nil
+    if loading ~= true or self.pending or self.setup_generation == generation
+        or not setting_up(self, driver, remote, generation) then return false end
+    self.setup_generation = generation
+    self.pending = {generation=generation, trigger=remote.last_scene_event, armed=true,
+        setup=true, hold=hold, mode=mode, provider=provider, window="game_setup",
+        old_visibility_refs=0, sks_status="current_scene"}
+    return true
+end
+
+-- 菜单与世界可先后初始化同一角色。确认进入世界后的首批表情已经完成捕捉。
+local function first_batch(self, task, driver)
+    local count = driver.count or 0
+    if count == 0 then task.captured = nil; return false end
+    if task.provider then
+        local ok, current = pcall(task.provider)
+        if not ok or current ~= task.hold then return nil, "face_state_closed" end
+        if self.pending ~= task then return end
+    end
+    local read, mode = pcall(task.mode)
+    if self.pending ~= task then return end
+    if not read or mode ~= "gameplay" then task.captured = nil; return false end
+    local ok, pending = pcall(task.hold.capturing)
+    if self.pending ~= task then return end
+    if not ok or type(pending) ~= "boolean" then return nil, "face_state_unknown" end
+    if pending then task.captured = count; return false end
+    if task.captured ~= count then return false end
+    local valid, active = pcall(task.hold.active)
+    if not valid or active ~= true then return nil, "face_state_closed" end
+    return true
+end
+
 local function sks_state(self, task)
     if self.sks_lifetime() == task.sks then
         local ok, status = pcall(task.sks.state, task.sks_ticket)
@@ -149,8 +203,13 @@ end
 -- 快速移动时 GameFlowManager.Loading 可一直为 false。只在原生装载前后两个
 -- 事件之间接受同一代次的快速移动，不用黑屏请求、经过时长或地图编号推断。
 local function in_window(self, task, remote)
-    local loading = loading_state(self)
+    if task.setup then task.probing = true end
+    local loading = loading_state(self, task.setup)
+    if task.setup then task.probing = nil end
     if loading == nil then return end
+    if task.setup then
+        return loading and remote.last_scene_event == task.trigger and not remote.event_loading and not remote.wait_fade
+    end
     if loading then
         task.window = "game_loading"
         return true
@@ -164,10 +223,43 @@ local function in_window(self, task, remote)
     return false
 end
 
+-- 仅在原有整轮回收的加载窗口内观察。未知接口、Lua 自管和读数不足均保留原流程。
+local function paused_heap(gc)
+    if gc("isrunning") ~= false then return end
+    local size = gc("count")
+    if type(size) == "number" and size >= 0 and size < math.huge then return size end
+end
+
+-- REF 托管的分代回收按分配压力决定何时工作。一次集中释放可能把接下来
+-- 的小回收推迟很多帧。只补回实际减少的整 KiB，不改回收器模式、倍率或暂停状态。
+local function restore_budget(self, task, driver, remote, before)
+    if task.skip_step or self.generation ~= task.generation
+        or not same_generation(task, driver, remote) then return "cancelled" end
+    local after = paused_heap(self.collect)
+    if not after then return "unavailable" end
+    local kib = math.floor(before - after)
+    -- Lua 从 KiB 读入 C int；0 有“立即执行一步”的不同含义。
+    if kib <= 0 or kib > 0x7fffffff then return "unchanged" end
+    if task.sks_ticket and sks_state(self, task) ~= "drained" then return "sks_busy" end
+    if task.setup and (not setting_up(self, driver, remote, task.generation)
+        or task.captured ~= driver.count or (task.provider and task.provider() ~= task.hold)
+        or task.mode() ~= "gameplay" or task.hold.capturing() ~= false
+        or task.hold.active() ~= true) then return "setup_ended" end
+    if in_window(self, task, remote) ~= true or not drained(driver, remote, task)
+        or self.collect("isrunning") ~= false or task.skip_step
+        or self.generation ~= task.generation or not same_generation(task, driver, remote) then
+        return "window_ended"
+    end
+    -- false 是一步尚未结束整个周期，也算正常返回。结果未知时不补做。
+    if type(self.collect("step", kib)) ~= "boolean" then return "unknown" end
+    task.budget_kib = kib
+    return "returned"
+end
+
 function Reclamation:work(driver, remote)
     local task = self.pending
     if not task or not task.armed or self.collecting then return false end
-    if self.sks_draining then return true end
+    if self.sks_draining or task.probing then return true end
     if not same_generation(task, driver, remote) then
         finish(self, task, "skipped", "native_scene_changed")
         return false
@@ -184,9 +276,20 @@ function Reclamation:work(driver, remote)
         return false
     end
     task.saw_loading = true
+    if task.setup then
+        task.probing = true
+        local ready, cause = first_batch(self, task, driver)
+        task.probing = nil
+        if self.pending ~= task then return self.pending and self.pending.armed == true or false end
+        if ready == nil then
+            finish(self, task, "skipped", cause)
+            return false
+        end
+        if not ready then return true end
+    end
     if not drained(driver, remote, task) then return true end
     local skeleton = self.skeleton_lifetime
-    if skeleton and not task.skeleton_retired then
+    if not task.setup and skeleton and not task.skeleton_retired then
         -- UBS 的 WMP 实例修正在主 Lua。仅在其旧登记已隔离后释放这批引用。
         local ok, retired = pcall(skeleton.retire_loading_scene, skeleton, task.window)
         if self.pending ~= task then return self.pending and self.pending.armed == true or false end
@@ -234,6 +337,16 @@ function Reclamation:work(driver, remote)
         end
         if status == "pending" or not drained(driver, remote, task) then return true end
     end
+    if task.setup then
+        local present = in_window(self, task, remote)
+        if self.pending ~= task then return self.pending and self.pending.armed == true or false end
+        if not present or not setting_up(self, driver, remote, task.generation)
+            or not driver.count or task.captured ~= driver.count then
+            finish(self, task, "skipped", "setup_ended")
+            return false
+        end
+        if not drained(driver, remote, task) then return true end
+    end
     if not same_generation(task, driver, remote) then
         finish(self, task, "skipped", "native_scene_changed")
         return false
@@ -241,7 +354,12 @@ function Reclamation:work(driver, remote)
 
     -- 先消费请求。析构可能进入原生回调，发生异常也不能重试同一场景。
     self.pending, self.collecting = nil, task
-    local ok = pcall(self.collect, "collect")
+    local measured, before = pcall(paused_heap, self.collect)
+    local ok, signal = pcall(self.collect, "collect")
+    if ok and signal == 0 and measured and before then
+        local known, result = pcall(restore_budget, self, task, driver, remote, before)
+        task.extra_step = known and result or "unknown"
+    end
     self.collecting = nil
     if ok then
         self.collections = self.collections + 1

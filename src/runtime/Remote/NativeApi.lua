@@ -55,18 +55,20 @@ function NativeApi:managed(object, name)
         and object:get_type_definition():get_full_name() == name
 end
 
+local guid_format, empty_guid = string.rep("%02x", 16), string.rep("0", 32)
+
 function NativeApi:guid_key(value)
     self.trace("guid_read_begin")
     if not value or value:get_type_definition():get_full_name() ~= "System.Guid" then return nil end
     -- The binding returns an owned 16-byte ValueType copy, not a live pointer.
-    local bytes, any = {}, false
-    for i = 0, 15 do
-        local byte = value:read_byte(i)
-        if byte ~= 0 then any = true end
-        bytes[#bytes + 1] = string.format("%02x", byte)
-    end
+    -- Format the same 16 bytes in read order without allocating an intermediate table.
+    local key = string.format(guid_format,
+        value:read_byte(0),  value:read_byte(1),  value:read_byte(2),  value:read_byte(3),
+        value:read_byte(4),  value:read_byte(5),  value:read_byte(6),  value:read_byte(7),
+        value:read_byte(8),  value:read_byte(9),  value:read_byte(10), value:read_byte(11),
+        value:read_byte(12), value:read_byte(13), value:read_byte(14), value:read_byte(15))
     self.trace("guid_read_end")
-    return any and table.concat(bytes) or nil
+    return key ~= empty_guid and key or nil
 end
 
 function NativeApi:unbox_int32(value)
@@ -780,6 +782,14 @@ function NativeApi:read_reload(control, hunter_id, submitted)
     return "ready", evidence
 end
 
+local weapon_fields = { "_WpID", "_ReserveWpID", "_WpType", "_ReserveWpType" }
+local protected_fields = { "_WpID", "_ReserveWpID", "_WpType", "_ReserveWpType", "_AmuletType" }
+
+local function matches_slots(slots, clone, expected)
+    if slots.matches then return slots.matches(clone, expected) end
+    return slots.same(slots.read(clone), expected)
+end
+
 function NativeApi:clone_with_slots(original, wanted)
     self.trace("clone_begin")
     self.slots.validate(wanted)
@@ -789,15 +799,17 @@ function NativeApi:clone_with_slots(original, wanted)
     required(self:managed(clone, "app.cHunterCreateInfo") and address(clone) ~= address(original), "clone is not independent")
     clone:add_ref()
     local source = self.slots.read(original)
-    required(self.slots.same(source, self.slots.read(clone)), "clone slot mismatch")
+    required(matches_slots(self.slots, clone, source), "clone slot mismatch")
     required(address(original:get_field("_Appearance")) == address(clone:get_field("_Appearance")), "clone appearance mismatch")
-    for _, name in ipairs({ "_WpID", "_ReserveWpID", "_WpType", "_ReserveWpType" }) do
+    for _, name in ipairs(weapon_fields) do
         required(original:get_field(name) == clone:get_field(name), "clone weapon mismatch")
     end
     self.slots.write_clone(clone, source, wanted, self.armor_layout)
-    required(self.slots.same(self.slots.read(clone), wanted), "clone visual write failed")
-    for _, name in ipairs({ "_WpID", "_ReserveWpID", "_WpType", "_ReserveWpType", "_AmuletType" }) do
-        required(original:get_field(name) == clone:get_field(name), "post-write protected field mismatch " .. name)
+    required(matches_slots(self.slots, clone, wanted), "clone visual write failed")
+    for _, name in ipairs(protected_fields) do
+        if original:get_field(name) ~= clone:get_field(name) then
+            error("post-write protected field mismatch " .. name)
+        end
     end
     self.trace("clone_end")
     return clone
@@ -831,7 +843,7 @@ end
 
 -- set_Gender runs after the armor byte guard. Verify its protected values too.
 function NativeApi:equipment_unchanged(original, clone)
-    for _, name in ipairs({ "_WpID", "_ReserveWpID", "_WpType", "_ReserveWpType", "_AmuletType" }) do
+    for _, name in ipairs(protected_fields) do
         if original:get_field(name) ~= clone:get_field(name) then return false end
     end
     return true

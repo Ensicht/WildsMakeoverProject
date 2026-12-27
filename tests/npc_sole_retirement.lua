@@ -91,7 +91,7 @@ local function run(kind)
         end}
     end}
     local env = setmetatable({
-        sdk=sdk, get_component=component, address=address, read=read, read_linked=read,
+        API={native=function()return nil end}, sdk=sdk, get_component=component, address=address, read=read, read_linked=read,
         managed={address=address}, performance={}, scene_generation=1, dictionary_generation=1,
         linked_pose_module=function() return {} end, load_adult_sole=function() end,
         adult_sole_math=pose, nonhuman_family={adult_sole_reference=profile},

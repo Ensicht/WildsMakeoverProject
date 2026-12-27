@@ -43,11 +43,13 @@ function Hooks:install_visibility(visibility)
         -- A new waiting cycle retires only its old ready notification.
         -- The later false return still needs get_IsReady() proof.
         if token then
-            local terminal
-            if spec.event == "creator_step" then terminal = self.sdk.to_int64(retval) == 0
-            elseif spec.event == "hair_root_registered" then terminal = self.sdk.to_int64(retval) ~= 0
-            else terminal = true end
-            visibility:complete(token, generation, terminal)
+            if spec.event == "creator_step" then
+                -- creating() 内部还可能登记当前部件，等原生调用返回后再核对归属并读取结果。
+                visibility:complete(token, generation, retval, true)
+            else
+                local terminal = spec.event ~= "hair_root_registered" or self.sdk.to_int64(retval) ~= 0
+                visibility:complete(token, generation, terminal)
+            end
         end
     end
     local function install(spec)

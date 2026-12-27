@@ -192,3 +192,48 @@ for _, scenario in ipairs({"active", "late", "replaced", "absent", "no_owner", "
     assert(owner.feet_j==once, "a queued refresh repeated")
 end
 print("PASS UBS private skeleton identity, stale assignment, source, layout, fallback, and ordinary outfit")
+
+-- 已经判为等待的角色只有在同一主体和同一资源时可以省去重复计算。
+do
+    local api, actor, inv = fixture({native_resource=96})
+    local ok, reason
+    local expect = "waiting_for_ubs_outfit_skeleton"
+    local data = {FbxPath=private}
+    local actor_state = {custom_skeleton=actor,signature="a"}
+    local entry = {pending_key="current",readiness_signature=actor_state.signature}
+    api.initialize_skeleton({measure_root=function(_,fn,...) return pcall(fn,...)end})
+    local function call()
+        return api.apply_skeleton({label="root"},nil,actor,{},data,body,nil,{},entry)
+    end
+    ok, reason=call()
+    assert(not ok and reason==expect and entry.outfit_wait and inv.sets==0)
+    local function waiting()
+        return api.waiting_on_outfit(entry,actor_state,body,{},data)
+    end
+    for n=1,24 do assert(waiting()==expect and inv.sets==0) end
+    for mask=0,127 do
+        local function bit(n) return (mask & (1<<n))~=0 end
+        entry.pending_key=bit(0)and "other"or "current"
+        actor_state.signature=bit(1)and "b"or "a"
+        actor.address=bit(2)and 32 or 96
+        local target={};if bit(3)then target.stock_fallback={}end
+        if bit(4) then target.wyverian_fallback={}end
+        local cfg={Enable=not bit(5)}
+        local original=bit(6)and "changed"or body
+        local status=api.waiting_on_outfit(entry,actor_state,original,target,cfg)
+        assert((status==expect)==(mask==0))
+    end
+    actor_state.signature, entry.pending_key, actor.address="a","current",96
+    actor_state.custom_skeleton={call=function()error("stale")end}
+    assert(not waiting())
+    actor_state.custom_skeleton=actor
+    actor.address=nil
+    assert(not waiting())
+    actor.address=96
+    data.FixBone=false;assert(not waiting());data.FixBone=nil
+    actor.address=32
+    assert(not waiting())
+    ok, reason=call()
+    assert(ok and reason=="wmp_special_skeleton_applied"and not entry.outfit_wait and inv.sets==1)
+    print("PASS 128 owner, appearance, target, provider and identity combinations; ready resumes once")
+end

@@ -127,7 +127,8 @@ function Reader:family(species, skeleton)
     return nil
 end
 
-function Reader:describe(context)
+-- 所有权复核只需要固定身份和种族分组。每次仍读当前上下文。
+function Reader:identity_family(context)
     if not context then return nil end
     local fixed = context:get_field("NpcID_Fixed")
     local id = self.fixed_names[fixed]
@@ -135,6 +136,12 @@ function Reader:describe(context)
     local species, skeleton = context:get_field("Species"), context:get_field("SkeletonType")
     local family = self:family(species, skeleton)
     if not family then return nil end
+    return id, family, species, skeleton
+end
+
+function Reader:describe(context)
+    local id, family, species, skeleton = self:identity_family(context)
+    if not id then return nil end
     return { kind = "npc", npc_id = id, native_id = context:get_field("NpcID"), family = family,
         source_gender = context:get_field("Gender"), species = species, skeleton = skeleton }
 end

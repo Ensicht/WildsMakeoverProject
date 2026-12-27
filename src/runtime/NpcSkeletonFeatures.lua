@@ -1,8 +1,12 @@
 -- Read-only FBXSKEL7 metadata. This never creates resources or changes a pose.
 local Features = { maximum_bytes = 2 * 1024 * 1024 }
-local names = {}
+local resource_key = require("WildsMakeoverProject.NpcNeckResource").key
+local names, widths = {}, {}
 for _, name in ipairs({ "Spine_2", "Neck_0", "Neck_1", "Head" }) do
-    names[name] = name:gsub(".", "%0\0") .. "\0\0"
+    local bytes = name:gsub(".", "%0\0") .. "\0\0"
+    local initial = name:byte()
+    assert(not widths[initial] or widths[initial] == #bytes)
+    names[bytes], widths[initial] = name, #bytes
 end
 
 function Features.path(name)
@@ -16,9 +20,7 @@ end
 
 -- Content cache key, not a security/authenticity signature or a game-version gate.
 function Features.key(data)
-    local hash = 0xcbf29ce484222325
-    for index = 1, #data do hash = (hash ~ data:byte(index)) * 0x100000001b3 end
-    return string.format("%d:%016x", #data, hash)
+    return tostring(#data) .. ":" .. resource_key(data)
 end
 
 function Features.inspect(data)
@@ -35,16 +37,17 @@ function Features.inspect(data)
             local offset = start + index * 64
             local text = string.unpack("<I8", data, offset + 1)
             assert(text >= finish and text < #data and text % 2 == 0)
-            for name, encoded in pairs(names) do
-                if data:sub(text + 1, text + #encoded) == encoded then
-                    assert(not found[name])
-                    local parent = string.unpack("<i2", data, offset + 13)
-                    local x, y, z, w = string.unpack("<ffff", data, offset + 17)
-                    local square = x*x + y*y + z*z + w*w
-                    assert(parent >= -1 and parent < count and square == square and square > 1e-24
-                        and square < math.huge)
-                    found[name] = { index = index, parent = parent, cosine = math.abs(w) / math.sqrt(square) }
-                end
+            -- 先按首字节和长度筛选。只有全名以及终止符同时匹配才承认该节点。
+            local width = widths[data:byte(text + 1)]
+            local name = width and names[data:sub(text + 1, text + width)]
+            if name then
+                assert(not found[name])
+                local parent = string.unpack("<i2", data, offset + 13)
+                local x, y, z, w = string.unpack("<ffff", data, offset + 17)
+                local square = x*x + y*y + z*z + w*w
+                assert(parent >= -1 and parent < count and square == square and square > 1e-24
+                    and square < math.huge)
+                found[name] = { index = index, parent = parent, cosine = math.abs(w) / math.sqrt(square) }
             end
         end
         local result = { kind = "ordinary", nodes = count, key = Features.key(data) }

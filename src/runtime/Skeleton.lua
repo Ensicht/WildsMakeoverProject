@@ -232,7 +232,28 @@ local function resolve_quest_menu_id()
     return quest_menu_id
 end
 
+-- 只保留方法元数据，实例仍从当前场景取。缺少同一重载时沿用按名调用。
+function API.registration_method(owner, name, result, parameter, inherited)
+    local ok, method = pcall(function()
+        local td = sdk.find_type_definition(owner)
+        local candidate = td and td:get_method(name)
+        if not candidate or candidate:is_static() or candidate:get_num_params() ~= (parameter and 1 or 0)
+            or (not inherited and candidate:get_declaring_type():get_full_name() ~= owner) then return end
+        if parameter and candidate:get_param_types()[1]:get_full_name() ~= parameter then return end
+        if result and candidate:get_return_type():get_full_name() ~= result then return end
+        return candidate
+    end)
+    return ok and method or false
+end
+
 function API.find_quest_gui(manager, menu_id)
+    local method = API.quest_gui_method
+    if method == nil then
+        -- 任务菜单接口可由 GUIManager 的基类声明。仍逐帧查询当前窗口，不保留窗口句柄。
+        method = API.registration_method("app.GUIManager", "getGUI(app.GUIID.ID)", nil, "app.GUIID.ID", true)
+        API.quest_gui_method = method
+    end
+    if method then return method:call(manager, menu_id) end
     return manager:call("getGUI(app.GUIID.ID)", menu_id)
 end
 
@@ -255,6 +276,7 @@ local function read_quest_fullscreen_open()
 
     local gui_ok, gui = pcall(API.find_quest_gui, normal_runtime_gui_manager, menu_id)
     if not gui_ok then
+        API.quest_gui_method = false
         normal_runtime_gui_manager = nil
         return quest_menu_last_state
     end
@@ -513,6 +535,7 @@ end
 
 function API.retire_registered_entry(entry, restore_current, replacing)
     if not entry then return end
+    entry.registration_retiring = true
     local pointer = entry.update_pointer
     if pointer and API.npc_update_entries[pointer] == entry then API.npc_update_entries[pointer] = nil end
     entry.update_pointer = nil
@@ -585,6 +608,7 @@ scene_transition.mark_start = function(reason, requires_fade_in)
     -- Keep this game-owned load-before callback allocation-free and free of managed-wrapper
     -- destruction. Cache detachment and all diagnostics run later from UpdateMotion.
     scene_transition.previous_key = scene_context_key
+    if API.npc_lifetimes then API.npc_lifetimes.transition() end
     scene_generation = scene_generation + 1
     diagnostics.scene_transition.quarantine_released_during_loading = false
     scene_context_initialized = false
@@ -784,7 +808,12 @@ scene_transition.update = function()
     end
     performance.scene_transition_resume_checks = performance.scene_transition_resume_checks + 1
     local loading = scene_transition.read_loading()
-    if loading == true then
+    -- 首次进场实测，从原生 load-end 到淡入尚有数秒。只有本场刚开始、
+    -- 已有效的 NPC 可启动预装。缺少生命周期通知或快速移动仍按原路径等待。
+    local life = API.npc_lifetimes
+    local arrival = loading == true and scene_transition.end_seen and not scene_transition.requires_fade_in
+        and scene_transition.detached_generation == scene_generation and life and life.has_arrival()
+    if loading == true and not arrival then
         scene_transition.saw_loading = true
         scene_transition.candidate_key = nil
         scene_transition.stable_frames = 0
@@ -849,6 +878,7 @@ scene_transition.update = function()
         performance.scene_transition_end_signals = performance.scene_transition_end_signals + 1
     end
     scene_transition.release(current_key)
+    if arrival then life.warming, life.arrival_sources = true, {} end
     return false
 end
 
@@ -1175,24 +1205,31 @@ local function install_scene_transition_hook()
     return true
 end
 
-local function get_runtime_type(type_name)
-    local td = safe_sdk_type(type_name)
-    if td then
-        local ok_rt, rt = pcall(function()
-            return td:get_runtime_type()
-        end)
-        if ok_rt and rt then
-            return rt
+-- 只复用当前脚本状态中已经取得的组件类型。空值仍可重试，角色实例和实际挂载每次重查。
+local get_runtime_type = (function()
+    local types = {}
+    local function runtime_of(td) return td:get_runtime_type() end
+    return function(type_name)
+        local known = types[type_name]
+        if known then return known end
+        local td = safe_sdk_type(type_name)
+        if td then
+            local ok, value = pcall(runtime_of, td)
+            if ok and value then
+                types[type_name] = value
+                return value
+            end
         end
-    end
-    if sdk and sdk.typeof then
-        local ok_typeof, rt = pcall(sdk.typeof, type_name)
-        if ok_typeof and rt then
-            return rt
+        if sdk and sdk.typeof then
+            local ok, value = pcall(sdk.typeof, type_name)
+            if ok and value then
+                types[type_name] = value
+                return value
+            end
         end
+        return nil
     end
-    return nil
-end
+end)()
 
 local function is_valid_managed_object(obj)
     if not obj then
@@ -1238,11 +1275,11 @@ local function get_transform(game_obj)
     return nil
 end
 
-local function get_game_object_name(game_obj)
+local function get_game_object_name(game_obj, read)
     if not game_obj then
         return ""
     end
-    local ok, name = safe_call(game_obj, "get_Name")
+    local ok, name = (read or safe_call)(game_obj, "get_Name")
     if ok and name then
         return tostring(name)
     end
@@ -1796,7 +1833,8 @@ end
 -- =============================================================================
 -- 有界子对象遍历；所有玩家含晚到的联机副本在自动匹配前排除。
 
-local function collect_child_game_objects(root_obj)
+local function collect_child_game_objects(root_obj, read)
+    read = read or safe_call
     local result, complete = {}, true
     local limit = tonumber(config.max_recursive_children) or 128
     local function visit(game_obj, depth)
@@ -1805,19 +1843,20 @@ local function collect_child_game_objects(root_obj)
             return
         end
         table.insert(result, game_obj)
-        local transform = get_transform(game_obj)
-        if not transform then
+        local ok, transform = read(game_obj, "get_Transform")
+        if not ok or not transform then ok, transform = safe_call(game_obj, "get_transform") end
+        if not ok or not transform then
             complete = false
             return
         end
-        local ok_child, child = safe_call(transform, "get_Child")
+        local ok_child, child = read(transform, "get_Child")
         if not ok_child then complete = false end
         while ok_child and child and #result < limit do
-            local ok_obj, child_obj = safe_call(child, "get_GameObject")
+            local ok_obj, child_obj = read(child, "get_GameObject")
             if ok_obj and child_obj then
                 visit(child_obj, depth + 1)
             else complete = false end
-            ok_child, child = safe_call(child, "get_Next")
+            ok_child, child = read(child, "get_Next")
             if not ok_child then complete = false end
         end
         if child then complete = false end
@@ -1892,32 +1931,33 @@ local function npc_id_from_serializable(value)
     if ok and type(fixed) == "number" then return build_npc_id_value_map("app.NpcDef.ID_Fixed")[fixed] end
     return type(value) == "string" and value:match("^NPC%d%d%d_%d%d_%d%d%d$") or nil
 end
-local function read_npc_id(character, root_obj)
-    local values = {
-        tostring(character or ""),
-        tostring(root_obj or ""),
-        get_game_object_name(root_obj)
-    }
-    for _, field_name in ipairs({ "_NpcID", "_NpcId", "_NPCID", "_NPCId" }) do
-        local ok, value = safe_field(character, field_name)
-        if ok and value ~= nil then
-            table.insert(values, tostring(value))
-        end
+-- 保持原生身份的查找顺序。上一级已能确定时不再调用其余别名。
+local read_npc_id = (function()
+    local fields = { "_NpcID", "_NpcId", "_NPCID", "_NPCId" }
+    local methods = { "get_NpcID", "get_NpcId", "get_NPCID", "get_NPCId" }
+    local function identity(value)
+        return string.match(tostring(value or ""), "NPC%d+_%d+_%d+")
     end
-    for _, method_name in ipairs({ "get_NpcID", "get_NpcId", "get_NPCID", "get_NPCId" }) do
-        local ok, value = safe_call(character, method_name)
-        if ok and value ~= nil then
-            table.insert(values, tostring(value))
+    return function(character, root_obj)
+        local id = identity(character) or identity(root_obj) or identity(get_game_object_name(root_obj))
+        if id then return id end
+        for _, name in ipairs(fields) do
+            local ok, value = safe_field(character, name)
+            if ok and value ~= nil then
+                id = identity(value)
+                if id then return id end
+            end
         end
-    end
-    for _, value in ipairs(values) do
-        local npc_id = string.match(value, "NPC%d+_%d+_%d+")
-        if npc_id then
-            return npc_id
+        for _, name in ipairs(methods) do
+            local ok, value = safe_call(character, name)
+            if ok and value ~= nil then
+                id = identity(value)
+                if id then return id end
+            end
         end
+        return nil
     end
-    return nil
-end
+end)()
 
 function API.event_resource_npc_id(resource)
     if not resource then return nil end
@@ -2172,16 +2212,45 @@ local function collect_scan_roots(root_obj, extra_roots)
     return roots
 end
 
+-- 仅普通登记的单根 GameObject/Transform 树使用已核对的取值方法。
+-- 不缓存子对象或结果，仍在每次原有复查时从当前根完整遍历。
+do
+    local methods
+    local function invoke(method, obj) return method:call(obj) end
+    function API.registration_read(obj, name)
+        if not methods then
+            local bind = API.registration_method
+            methods = {
+                get_Transform = bind("via.GameObject", "get_Transform", "via.Transform"),
+                get_Name = bind("via.GameObject", "get_Name", "System.String"),
+                get_Child = bind("via.Transform", "get_Child", "via.Transform"),
+                get_Next = bind("via.Transform", "get_Next", "via.Transform"),
+                get_GameObject = bind("via.Transform", "get_GameObject", "via.GameObject")
+            }
+        end
+        local method = methods[name]
+        if method then
+            local ok, value = pcall(invoke, method, obj)
+            if ok then return true, value end
+            methods[name] = false
+        end
+        return safe_call(obj, name)
+    end
+end
+
 -- 直接 Chest 不可用时才遍历有限子树，已找到的载体按对象身份复用。
 local function scan_fallback_outfit(root_obj, expected_body_id, entry, extra_roots)
     performance.fallback_scans = performance.fallback_scans + 1
     local scanned = {}
-    for _, scan_root in ipairs(collect_scan_roots(root_obj, extra_roots)) do
-        for _, obj in ipairs(collect_child_game_objects(scan_root)) do
+    local read = entry.registration_key and not extra_roots and API.registration_read or nil
+    local roots = extra_roots and collect_scan_roots(root_obj, extra_roots) or {root_obj}
+    for _, scan_root in ipairs(roots) do
+        for _, obj in ipairs(collect_child_game_objects(scan_root, read)) do
             local key = tostring(obj)
             if not scanned[key] then
                 scanned[key] = true
-                local name = get_game_object_name(obj)
+                local name = get_game_object_name(obj, read)
+                if not name:find("ch0", 1, true) then goto next_child end
                 for body_id in string.gmatch(name, "(ch0[23]_%d%d%d_%d%d%d%d)") do
                     local matched = expected_body_id and body_id == expected_body_id
                         or (not expected_body_id and auto_by_body_id[body_id] ~= nil)
@@ -2200,6 +2269,7 @@ local function scan_fallback_outfit(root_obj, expected_body_id, entry, extra_roo
                     end
                 end
             end
+            ::next_child::
         end
     end
     clear_fallback_cache(entry)
@@ -2232,6 +2302,7 @@ local function update_resolution_cache(entry, npc_id, outfit_state)
         entry.pending_match_source = nil
         entry.pending_dictionary_generation = nil
         entry.pending_key = nil
+        entry.outfit_wait = nil
         entry.readiness_signature = nil
         entry.readiness_stable_frames = 0
         entry.readiness_burst_checks = 0
@@ -2310,13 +2381,13 @@ function API.unmatched_cached(entry, key)
     return session_unmatched_cache[key]
 end
 
-function API.owned_wyverian(character, root, entry)
-    if not entry then return nil end
-    if API.owned_wyverian_lookup == nil then
-        API.owned_wyverian_lookup = API.native("wmp_owned_wyverian") or false
-    end
-    if not API.owned_wyverian_lookup then return nil end
-    local ok, body_id, chest, chest_name = pcall(function()
+do
+    local function read_owned_profile(character, root, retry_empty)
+        -- 确认当前根没有登记时，空胸甲的例行复查可以省去整条外观控制器查询。
+        -- 已登记、接口不支持或状态未知时，仍按当前可视表和现役部件逐项核对。
+        if retry_empty and API.owned_wyverian_lookup(0x42534638, 4, root:get_address(), 0, 0, 0, 0)==1 then
+            return
+        end
         local context = character:call("get_NpcContext")
         if not API.owned_wyverian_metadata then
             local values = assert(sdk.find_type_definition("app.NpcDef.SPECIES"))
@@ -2355,19 +2426,29 @@ function API.owned_wyverian(character, root, entry)
         if not set or not sub or (gender ~= 0 and gender ~= 1)
             or code ~= (gender + 2) * 10000000 + set * 10000 + sub * 10 + 2 then return end
         return string.format("ch0%d_%03d_%03d2", gender + 2, set, sub), object, object:call("get_Name")
-    end)
-    if not ok or not body_id then return nil end
-    local target = entry.owned_wyverian_target
-    if not target or target.body_id ~= body_id then
-        target = { body_id = body_id, bone_system_body_id = body_id, wyverian_fallback = {
-            FbxPath = body_id:sub(3, 4) == "03" and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
-            Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
-            HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
-        } }
-        entry.owned_wyverian_target = target
     end
-    return target, { chest_object = chest, chest_name = chest_name, chest_body_id = body_id,
-        source = "wmp_owned_armor_creator", cache_route = "direct" }
+
+    function API.owned_wyverian(character, root, entry)
+        if not entry then return nil end
+        if API.owned_wyverian_lookup == nil then
+            API.owned_wyverian_lookup = API.native("wmp_owned_wyverian") or false
+        end
+        if not API.owned_wyverian_lookup then return nil end
+        local retry_empty = entry.empty_chest and entry.empty_chest == entry.session_unmatched_key
+        local ok, body_id, chest, chest_name = pcall(read_owned_profile, character, root, retry_empty)
+        if not ok or not body_id then return nil end
+        local target = entry.owned_wyverian_target
+        if not target or target.body_id ~= body_id then
+            target = { body_id = body_id, bone_system_body_id = body_id, wyverian_fallback = {
+                FbxPath = body_id:sub(3, 4) == "03" and "WMP_StockHumanFemale" or "WMP_StockHumanMale",
+                Enable = true, FixBone = true, HideFace = false, HideHair = false, BindFace = false,
+                HideSlinger = false, DispOffOutDoorCookingHelmChange = false,
+            } }
+            entry.owned_wyverian_target = target
+        end
+        return target, { chest_object = chest, chest_name = chest_name, chest_body_id = body_id,
+            source = "wmp_owned_armor_creator", cache_route = "direct" }
+    end
 end
 
 -- 玩家隔离 -> 专属规则 -> 自动字典；未命中缓存和艺术馆隔离选项在同一处执行。
@@ -2578,23 +2659,28 @@ end
 -- =============================================================================
 -- 只对未就绪候选重试；构建完成后在同帧应用，并在写入前重新核对身份。
 
-local function get_component(game_obj, type_name)
-    local rt = get_runtime_type(type_name)
-    if not rt then
-        return nil
-    end
-    local ok, component = safe_call(game_obj, "getComponent(System.Type)", rt)
-    if ok and component then
-        return component
-    end
-    ok, component = pcall(function()
-        return game_obj:getComponent(rt)
-    end)
-    if ok and component then
-        return component
-    end
+local managed = assert(loadfile("reframework/autorun/WildsMakeoverProject/ManagedAccess.lua", "t", _ENV))()
+-- 只在已确定是托管实例的读取点复用 REF 类方法。值类型、尾部空参数等仍走 safe_call。
+function managed.read(object, method, ...)
+    if not object then return nil end
+    local ok, value = pcall(managed.call, object, method, ...)
+    if ok then return value end
+    stats.last_error = tostring(value)
     return nil
 end
+local get_component = (function()
+    local function fallback(obj, rt) return obj:getComponent(rt) end
+    return function(game_obj, type_name)
+        local rt = get_runtime_type(type_name)
+        if not rt or not game_obj then return nil end
+        local ok, component = pcall(managed.call, game_obj, "getComponent(System.Type)", rt)
+        if ok and component then return component end
+        if not ok then stats.last_error = tostring(component) end
+        ok, component = pcall(fallback, game_obj, rt)
+        if ok then return component end
+        return nil
+    end
+end)()
 
 local function inspect_candidate(game_obj, label, current_state)
     local motion, custom
@@ -2772,6 +2858,7 @@ local function clear_entry_readiness(entry, status, clear_pending)
     if clear_pending then
         entry.next_readiness_probe = nil
         entry.pending_key = nil
+        entry.outfit_wait = nil
         entry.pending_target = nil
         entry.pending_body_id = nil
         entry.pending_bone_body_id = nil
@@ -3218,6 +3305,20 @@ end
 -- =============================================================================
 -- 按材质名称选择实际承载部件，兼容头发和身体合并模型；不用旧的纯后缀选槽路径。
 
+-- 进场分帧挂骨时，同一服装和同一份 WMP 设置可能由多个角色读取。
+-- 每批仍读取磁盘原文，只复用字节完全相同的解析结果。只在本次加载内保留，
+-- 按角色选差分、查当下部件、实际写入都沿用原流程。常态和手动刷新不保留文件。
+function API.read_arrival_source(path, sources)
+    local contents = fs.read(path)
+    if type(contents) ~= "string" or contents == "" then return nil, "missing or empty file" end
+    local item = sources and sources[path]
+    if item and item.raw == contents then return item.data end
+    local data = json.load_string(contents)
+    if type(data) ~= "table" then return nil, "invalid ArmorVariant JSON" end
+    if sources then sources[path] = {raw = contents, data = data} end
+    return data
+end
+
 local function load_armor_variant_config(body_id, cache)
     if not body_id or body_id == "" then
         return nil, "empty body id"
@@ -3228,11 +3329,8 @@ local function load_armor_variant_config(body_id, cache)
     if cached then return cached, path end
     local ok, data = pcall(function()
         -- 部件没有独立配置是正常情况。REF 的 load_file 会把它写成错误日志。
-        local contents = fs.read(path)
-        if type(contents) ~= "string" or contents == "" then return "missing or empty file" end
-        local decoded = json.load_string(contents)
-        if type(decoded) ~= "table" then return "invalid ArmorVariant JSON" end
-        return decoded
+        local decoded, issue = API.read_arrival_source(path, cache and cache.arrival_sources)
+        return decoded or issue
     end)
     if ok and type(data) == "table" then
         if cache then cache[body_id] = data end
@@ -3587,8 +3685,8 @@ local function selected_avm_presets(options, body_id, batch)
     local settings = batch and batch.settings
     if settings == nil then
         local ok, document = pcall(function()
-            local contents = fs.read("WildsMakeoverProject/Settings.json")
-            return type(contents) == "string" and json.load_string(contents)
+            local sources = batch and batch.configs and batch.configs.arrival_sources
+            return API.read_arrival_source("WildsMakeoverProject/Settings.json", sources)
         end)
         settings = ok and type(document) == "table" and document or false
         if batch then batch.settings = settings end
@@ -3995,18 +4093,31 @@ function API.expression_scope(entry, root)
     if current_entry() ~= entry then return end
     API.retire_expression_scope(entry)
     local generation = scene_generation
-    local expected_root = root and root:get_address()
+    local expected_root = root and managed.address(root)
     API.expression_sequence = API.expression_sequence + 1
     local life = API.expression_sequence
     entry.expression_life = life
     entry.expression_retirement = { sequence = 0, callbacks = {} }
-    return { life = life, event = event_key ~= nil, resolve = function(validating)
+    -- 已经登记的根只作弱引用。仍在每一次调用中检查角色和当前根，
+    -- 旧包装释放或控制器变化时，按原顺序解析。播片演员继续核对控制器与输入。
+    local inspect = not event_key and API.native("wmp_actor_root_current")
+    local pointer = inspect and sdk.to_ptr
+    local weak_root
+    if type(pointer) == "function" and type(root) == "userdata" and managed.has_address then
+        weak_root = setmetatable({root}, {__mode="v"})
+    end
+    local function resolve(validating)
         local current = current_entry()
         if scene_transition.active or generation ~= scene_generation or not current
-            or current.expression_life ~= life or not current.character
-            or not is_valid_managed_object(current.character) then return end
+            or current.expression_life ~= life or not current.character then return end
         if not validating and not current.applied then return end
-        if current.character:call("get_Valid") ~= true then return end
+        local known = weak_root and weak_root[1]
+        if known and sdk.to_ptr == pointer and type(current.character) == "userdata"
+            and inspect(pointer(current.character), pointer(known), expected_root) then
+            return known, expected_root
+        end
+        if not is_valid_managed_object(current.character) then return end
+        if managed.call(current.character, "get_Valid") ~= true then return end
         if event_key then
             if not config.enabled or config.auto_apply_bone == false then return end
             local _, controller = safe_field(current.character, "_VisualController")
@@ -4014,10 +4125,20 @@ function API.expression_scope(entry, root)
             if scene_object_key(controller) ~= current.controller_id
                 or scene_object_key(input) ~= current.input_id then return end
         end
-        local current_root = current.character:call("get_GameObject")
-        local actual_root = current_root and current_root:get_address()
-        if actual_root == expected_root then return current_root end
-    end, subscribe_retirement = function(callback)
+        local current_root = managed.call(current.character, "get_GameObject")
+        local actual_root = current_root and managed.address(current_root)
+        if actual_root == expected_root then
+            -- 只在这次调用内传回刚核对过的根地址。脚本代理仍逐次取值。
+            if managed.has_address and type(current_root) == "userdata" then
+                if weak_root then weak_root[1] = current_root end
+                return current_root, actual_root
+            end
+            return current_root
+        end
+    end
+    return { life = life, event = event_key ~= nil, resolve = resolve,
+        receiver_current = API.native("wmp_npc_receiver_current"),
+        checked_resolver = resolve, subscribe_retirement = function(callback)
         local current = current_entry()
         if type(callback) ~= 'function' or scene_transition.active or generation ~= scene_generation
             or not current or current.expression_life ~= life then return end
@@ -4079,7 +4200,7 @@ local function perform_stage(candidate, motion, custom_skeleton, target, bone_bo
         end
     end
     local accepted, status = API.apply_skeleton(candidate, motion, custom_skeleton, target, data,
-        original_path, expression_scope, operation)
+        original_path, expression_scope, operation, not event_setupper and cache_entry or nil)
     if accepted and cache_entry and candidate.label == "root" and config.mode ~= "probe" then
         accepted, status = API.record_npc_bone(candidate.obj, motion, custom_skeleton,
             operation.desired_resource_path, status)
@@ -4138,7 +4259,7 @@ local nonhuman_family = (function()
             if config.enabled and config.auto_apply_bone ~= false and not scene_transition.active then
                 return scene_generation
             end
-        end)
+        end, managed)
     local select_heel, retain_heel = heel.new(files, resource, false, nil, true)
     local load_prefix = "reframework/autorun/WildsMakeoverProject/"
     helper.adult_sole_reference = assert(loadfile(load_prefix.."NpcAdultSoleReference.lua"))().idle
@@ -4210,13 +4331,17 @@ local nonhuman_family = (function()
     function helper.bind_adult_head(root, entry, pending)
         -- A new native assembly can replace HeadCtrl while keeping the actor.
         local previous_release = entry.retire_adult_head
-        local key = tostring(entry.character)
-        local function owns_actor() return registered[key] == entry end
-        -- Resolve the registered NPC's own typed getter before consulting the
-        -- replaceable LookAtWorker stored on its Core.
-        local release, reason, actual_type = attach_head(function(current)
-            if current() then return native_character_head(entry.character) end
-        end, entry.scene_generation, owns_actor, entry)
+        -- 定期复查只复用本登记的解析函数。每次仍重新取得角色和实际控制器。
+        local owns_actor, direct = entry.head_owner, entry.head_resolver
+        if not owns_actor then
+            local key = tostring(entry.character)
+            owns_actor = function() return registered[key] == entry end
+            direct = function(current)
+                if current() then return native_character_head(entry.character) end
+            end
+            entry.head_owner, entry.head_resolver = owns_actor, direct
+        end
+        local release, reason, actual_type = attach_head(direct, entry.scene_generation, owns_actor, entry)
         local source, direct_reason, direct_type = "native_character", reason, actual_type
         if not release and (reason == "controller_unavailable" or reason == "controller_type_mismatch") then
             source = "core_worker"
@@ -4683,6 +4808,20 @@ local nonhuman_retry = (function()
         state.status, state.detail = "pending", tostring(detail or "not ready")
         state.checks, state.retry_mode = plan.checks, slow and "throttled" or "initial"
     end
+
+    -- 待办的下次检查时间沿用各自的计划。IK 完成前，脚掌只能等待同一腿部计划。
+    -- 装备和原生构建仍可能在下一帧就绪，由原有入口逐帧跟进。
+    function helper.next_due(entry, due)
+        if entry.pending_target or entry.outfit_refresh_task then return nil end
+        local legs = entry.nonhuman_ik_pending or entry.nonhuman_forefoot_pending
+        local head, fingers, aux = entry.adult_head_pending, entry.nonhuman_fingers_pending, entry.human_aux_pending
+        if not (legs or head or fingers or aux) then return nil end
+        if legs then due = math.min(due, legs.next_check) end
+        if head then due = math.min(due, head.next_check) end
+        if fingers then due = math.min(due, fingers.next_check) end
+        if aux then due = math.min(due, aux.next_check) end
+        return due
+    end
     return helper
 end)()
 
@@ -4742,7 +4881,7 @@ local nonhuman_ik = (function()
     -- tostring(obj) 是 Lua 包装身份，跨帧可变；不可把它当作原生指针的回退值。
     local function native_address(object)
         if not object then return nil end
-        local ok, value = pcall(function() return object:get_address() end)
+        local ok, value = pcall(managed.address, object)
         if ok and type(value) == "number" and value > 0 and value % 1 == 0 then return value end
         return nil
     end
@@ -4754,6 +4893,13 @@ local nonhuman_ik = (function()
     local apply_retarget = retarget.new(native_leg_env)
     API.release_npc_retarget = retarget.new_release(native_leg_env)
     native_leg_env.prepare_placement = nonhuman_family.prepare_adult_placement
+    -- 每次复查仍读取当前的两个约束层、控制模式和足部位置。
+    local check = API.native("wmp_ground_current")
+    if check and type(sdk.to_ptr) == "function" then
+        native_leg_env.check = function(object, ...)
+            if type(object) == "userdata" then return check(sdk.to_ptr(object), ...) end
+        end
+    end
     local apply_adult_support = retarget.new_support(native_leg_env)
     if re and re.on_script_reset then
         re.on_script_reset(function()
@@ -4998,7 +5144,7 @@ local nonhuman_ik = (function()
             or now - entry.last_seen > (tonumber(config.readiness_recent_seen_window) or 0.5) then
             return false
         end
-        local root = read(entry.character, "get_GameObject")
+        local root = managed.read(entry.character, "get_GameObject")
         local id = is_valid_managed_object(root) and native_address(root)
         if not id then return false end
         if id ~= expected_root then return true end
@@ -5014,20 +5160,26 @@ local nonhuman_ik = (function()
         local head_body = entry.adult_head_body
         local body = leg_component and family or head_body
         if body then
-            -- Compare the identity of attachments already used by this body.
-            -- A missing component is a loading state, so wait for a confirmed replacement.
-            local motion = body.motion and get_component(root, "via.motion.Motion")
-            local motion_id = native_address(motion)
-            if motion_id and motion_id ~= body.motion then return true end
+            -- 成功时只跨一次 Lua 边界。部件正在重建或接口不可用时，
+            -- 保持旧逻辑，只有看到不同的新组件才重新登记。
             local previous_epoch = (leg_component and legs.motion_epoch)
                 or (head_body and head_body.motion == body.motion and head_body.motion_epoch)
-            local epoch = previous_epoch and motion_epoch(motion)
-            if epoch and epoch ~= previous_epoch then return true end
             local rig = leg_component and legs.retarget_rig
-            if component_replaced(root, "via.motion.CustomSkeleton", body.skeleton)
-                or component_replaced(root, "via.motion.IkLeg2", leg_component)
-                or component_replaced(root, "via.motion.RetargetRig", rig) then
-                return true
+            local check = API.native("wmp_rig_current")
+            local current = check and body.motion and sdk.to_ptr
+                and check(sdk.to_ptr(root), body.motion, body.skeleton or nil, leg_component or nil,
+                    rig or nil, previous_epoch or nil)
+            if not current then
+                local motion = body.motion and get_component(root, "via.motion.Motion")
+                local motion_id = native_address(motion)
+                if motion_id and motion_id ~= body.motion then return true end
+                local epoch = previous_epoch and motion_epoch(motion)
+                if epoch and epoch ~= previous_epoch then return true end
+                if component_replaced(root, "via.motion.CustomSkeleton", body.skeleton)
+                    or component_replaced(root, "via.motion.IkLeg2", leg_component)
+                    or component_replaced(root, "via.motion.RetargetRig", rig) then
+                    return true
+                end
             end
         end
 
@@ -5074,7 +5226,7 @@ local nonhuman_ik = (function()
             if measured and plan.measured_lift == nil then return "sole_geometry_unavailable" end
             -- 直接把鞋形投影交给本人的落脚控制器，左右前移与整体抬升一起提交和撤销。
             local shifts = nonhuman_family.adult_forward_offsets(plan.desired)
-            local ok, status, lift, timing, placement = pcall(apply_adult_support, root, root_transform, component, read,
+            local ok, status, lift, timing, placement = pcall(apply_adult_support, root, root_transform, component, managed.read,
                 measured and plan.measured_lift or nil, shifts, entry.adult_support)
             if not ok then return "call_failed" end
             if placement and placement ~= entry.adult_support then
@@ -5536,6 +5688,32 @@ local nonhuman_forefoot = (function()
         R = {x=-.11299999803304672, y=-.11999999731779099, z=0},
     }
 
+    local read_linked = managed.read
+
+    -- 只认当前状态中同一项 sol2 公开类型登记。脚本代理或缺少类型资料时沿用原调用。
+    local function exact_value(class)
+        if type(class) ~= "table" or not debug or not debug.getinfo then return end
+        local ok, record = pcall(function() return class.__type end)
+        if not ok or type(record) ~= "table" then return end
+        local test = rawget(record,"is")
+        if type(test) ~= "function" or debug.getinfo(test,"S").what ~= "C" then return end
+        return test
+    end
+    local motion_value = exact_value(REManagedObject)
+    -- 借用的地址只用于当前绑定，角色与动作仍由下方 owns_joints 的闭包保活。
+    local function prepare_owner(root, motion, transform, epoch, adult)
+        local inspect = API.native("wmp_pose_owner")
+        if not inspect or type(sdk.to_ptr) ~= "function" then return end
+        local obj, animation = sdk.to_ptr(root), sdk.to_ptr(motion)
+        local owner
+        if not adult then
+            owner = sdk.to_ptr(transform)
+            if not owner then return end
+        end
+        local sequence = math.tointeger(epoch)
+        if not sequence or not obj or not animation then return end
+        return function() return inspect(obj, animation, sequence, owner) end, obj, animation, sequence
+    end
     local function linked_runtime()
         if linked then return linked end
         local directory = "reframework/autorun/WildsMakeoverProject/"
@@ -5546,38 +5724,66 @@ local nonhuman_forefoot = (function()
         performance.nonhuman_small_linked = stats
         linked = lifecycle.new(function(root, transform, carrier, sockets, current_carrier, options)
             local motion = get_component(root, "via.motion.Motion")
-            if read(motion, "get_JointsConstructed") ~= true then return end
-            local epoch = tonumber(read(motion, "get_SkeletonConstructCount"))
+            if read_linked(motion, "get_JointsConstructed") ~= true then return end
+            local epoch = tonumber(read_linked(motion, "get_SkeletonConstructCount"))
             local motion_id, carrier_id = address(motion), address(carrier)
             if not epoch or not motion_id or not carrier_id then return end
             local adult = options.adult_sole
+            local prepared, probe, actor, animation, count = pcall(prepare_owner, root, motion, transform, epoch, adult)
+            if not prepared then probe = nil end
             local function owns_joints(restoring, shoe)
+                if adult and probe and not restoring and not shoe then
+                    local active, why = probe()
+                    if active ~= nil then return active, why end
+                end
                 -- 角色退场时，旧 Motion 仍可能报告已构建、代次不变。小型姿态已有自己的根检查。
                 if adult then
-                    local valid = read(root, "get_Valid")
+                    local valid = read_linked(root, "get_Valid")
                     if valid ~= true then return false, valid == false and "retired" or "pending" end
                 end
                 -- 只在脚踝读空时重新核对这只脚与当前组件。有效角色的瞬时空值等下一帧。
-                if shoe and (read(shoe.ankle, "get_Valid") == false
-                    or read(shoe.heel, "get_Valid") == false) then return false end
+                if shoe and (read_linked(shoe.ankle, "get_Valid") == false
+                    or read_linked(shoe.heel, "get_Valid") == false) then return false end
                 if restoring and (address(get_component(root, "via.motion.Motion")) ~= motion_id
                     or address(current_carrier()) ~= carrier_id) then return false end
-                return read(motion, "get_JointsConstructed") == true
-                    and tonumber(read(motion, "get_SkeletonConstructCount")) == epoch
+                return read_linked(motion, "get_JointsConstructed") == true
+                    and tonumber(read_linked(motion, "get_SkeletonConstructCount")) == epoch
             end
             if options.adult_sole then
                 load_adult_sole()
-                local tick, reset = adult_sole_binding.new(sdk,read,transform,owns_joints,adult_sole_math,
-                    nonhuman_family.adult_sole_reference)
+                local tick, reset = adult_sole_binding.new(sdk,read_linked,transform,owns_joints,adult_sole_math,
+                    nonhuman_family.adult_sole_reference, {
+                        read_bind = API.native("wmp_joint_read_bind"),
+                        read = API.native("wmp_joint_read_batch"),
+                        rotate_bind = API.native("wmp_joint_rotation_bind"),
+                        drive = API.native("wmp_heel_drive"),
+                        actor = actor, motion = animation, sequence = count,
+                    })
                 if tick and tick() == "applied" then return tick,reset end
                 return
             end
+            options.frame_owner = probe
+            options.root_address = managed.address
+            -- 仅在本次挂接时获取宿主已登记的批处理接口，未提供时逐关节处理。
+            options.joint_read_bind = API.native("wmp_joint_read_bind")
+            options.joint_read_batch = API.native("wmp_joint_read_batch")
+            options.joint_write_bind = API.native("wmp_joint_write_bind")
+            options.joint_rotation_bind = API.native("wmp_joint_rotation_bind")
+            options.seated_origin = API.native("wmp_seated_origin")
+            options.seated_sample = API.native("wmp_seated_sample")
+            options.seated_loop = API.native("wmp_seated_loop_bind")
+            options.seated_hands = API.native("wmp_seated_hands")
+            options.linked_walk = API.native("wmp_linked_walk")
+            options.linked_drive = API.native("wmp_linked_drive")
+            options.linked_sit = API.native("wmp_linked_sit")
             options.ground_track = ground
-            options.ground_sample = ground.bind(motion, read, stats)
-            return pose.bind(sdk, read, root, transform, carrier, sockets, nil, owns_joints, options)
+            options.ground_sample = ground.bind(motion, read, stats, true, read_linked, motion_value,
+                API.native("wmp_ground_animation"), sdk.to_ptr)
+            return pose.bind(sdk, read_linked, root, transform, carrier, sockets, nil, owns_joints, options)
         end, function(entry)
             return entry.scene_generation == scene_generation
                 and entry.dictionary_generation == dictionary_generation and not entry.player_character_rejected
+                and not entry.lifetime_ended
         end, stats)
         return linked
     end
@@ -5677,6 +5883,9 @@ local nonhuman_forefoot = (function()
 
     function helper.finish(plan, bone_ok, entry)
         if not plan or not bone_ok then return end
+        -- 姿态更新阶段也会提交待处理任务，下次注册循环须立刻处理。
+        if API.npc_lifetimes then API.npc_lifetimes.due = nil end
+        entry.registration_idle = nil
         entry.nonhuman_forefoot_pending, entry.forefoot_root_failure = plan, nil
         entry.nonhuman_forefoot = { status = "pending", detail = "waiting for equipment bindings" }
     end
@@ -6215,6 +6424,16 @@ local function inspect_character(character, source, resolution, cache_entry, opt
                 final_ok = true
                 final_status = options.armor_only and "provider_npc_disabled" or "bone disabled by config"
             else
+                local waiting = normal_bone_state and candidate.label == "root" and not candidate_state.expanded
+                    and cache_entry and cache_entry.outfit_wait and API.waiting_on_outfit
+                    and API.waiting_on_outfit(cache_entry, normal_bone_state, original_path, target, bone_data)
+                if waiting then
+                    -- 仍按原有周期重试。等候时保留已登记的状态，不重复准备尚不能提交的腿部修正。
+                    performance.outfit_retry_reused = (performance.outfit_retry_reused or 0) + 1
+                    candidate_state.confirmed_root = true
+                    final_status = waiting
+                    break
+                end
                 stats.stage_attempts = stats.stage_attempts + 1
                 local nonhuman_plan = cache_entry and registered[tostring(character)] == cache_entry
                     and expected_readiness_signature
@@ -6313,6 +6532,13 @@ local function inspect_character(character, source, resolution, cache_entry, opt
             end
         end
         if final_ok then break end
+        -- 本次重试只允许提交刚才验过的骨架。签名含根对象地址，子对象不可能匹配。
+        -- 尚未确认根、完整诊断和没有指定签名的入口仍按原顺序查找。下一次照常重新取样。
+        if normal_bone_state and candidate.label == "root" and not candidate_state.expanded then
+            candidate_state.confirmed_root = true
+            performance.confirmed_root_stops = (performance.confirmed_root_stops or 0) + 1
+            break
+        end
     end
 
     if not bone_data then
@@ -6339,7 +6565,8 @@ local function inspect_character(character, source, resolution, cache_entry, opt
         candidate_count = #candidates,
         candidate_count_scope = candidate_state.expanded and "all_candidates" or "root_only",
         inspected_candidate_count = #candidate_reports,
-        candidate_inspection_scope = final_ok and "through_first_success" or "all_candidates",
+        candidate_inspection_scope = final_ok and "through_first_success"
+            or candidate_state.confirmed_root and "confirmed_root_only" or "all_candidates",
         candidates = candidate_reports,
         edit_region_trace = edit_region_trace,
         status = tostring(final_status),
@@ -6777,6 +7004,7 @@ local function register_character(character, source, replace_entry, restore_curr
     if normal_player_rejections[key] then
         return
     end
+    if API.npc_lifetimes then API.npc_lifetimes.due = nil end
     local entry = registered[key]
     if entry and entry.ignored_runtime_type and entry.character ~= character then entry = nil end
     local now = normal_runtime_clock()
@@ -6830,6 +7058,7 @@ local function register_character(character, source, replace_entry, restore_curr
             applied = false
         }
         registered[key] = entry
+        if API.npc_lifetimes then API.npc_lifetimes.track(entry) end
         if ignored_type then
             performance.ignored_runtime_types = (performance.ignored_runtime_types or 0) + 1
             record_event("ignored_runtime_type", ignored_type .. "; character=" .. key)
@@ -6847,25 +7076,18 @@ function API.npc_update_identity(character)
 end
 
 -- 只有可由 Lua 保活的对象才缓存原生 this。局部对象与未知包装沿用原登记路径。
-function API.observe_npc_update(pointer, source)
-    if not pointer then return end
-    local entry = API.npc_update_entries[pointer]
-    if entry and entry.scene_generation == scene_generation and not entry.player_character_rejected
-        and registered[entry.registration_key] == entry then
-        entry.observed_update = true
-        if entry.source ~= source then entry.source = source end
-        return
-    end
-
+function API.register_npc_update(pointer, source)
     local ok, character = pcall(sdk.to_managed_object, pointer)
     if not ok or not character then return end
-    entry = register_character(character, source)
+    local entry = register_character(character, source)
     if not entry or entry.ignored_runtime_type or type(sdk.to_int64) ~= "function" then return end
     local converted, address = pcall(sdk.to_int64, pointer)
     local checked, actual, references = pcall(API.npc_update_identity, character)
     -- REFramework 按有符号 32 位引用计数区分局部对象，旧接口可能返回无符号值。
     if converted and checked and type(address) == "number" and address > 0 and address == actual
-        and type(references) == "number" and references > 0 and references <= 0x7fffffff then
+        and type(references) == "number" and references > 0 and references <= 0x7fffffff
+        and not entry.registration_retiring and not entry.player_character_rejected
+        and entry.scene_generation == scene_generation and registered[entry.registration_key] == entry then
         if entry.update_pointer then API.npc_update_entries[entry.update_pointer] = nil end
         API.npc_update_entries[pointer], entry.update_pointer = entry, pointer
     end
@@ -6890,12 +7112,158 @@ if API.outfit_profile then
         if previous and current and previous.FbxPath == current.FbxPath and previous.Enable == current.Enable then
             API.retire_expression_scope(entry)
             clear_entry_readiness(entry, "UBS outfit settings changed", true)
+            if API.npc_lifetimes then API.npc_lifetimes.due = nil end
             entry.applied, entry.last_inspect = false, -9999
             entry.session_unmatched_key, entry.session_unmatched_generation = nil, nil
             return
         end
         register_character(character, entry.source, entry)
     end
+end
+
+-- 普通 NPC 以角色实例的创建和销毁为准。共享的 update 还会为玩家和随从调用。
+-- 创建时只保存有所有权的包装，装配仍由 UpdateMotion 处理，销毁时不解引用旧指针。
+function API.begin_npc_lifetimes()
+    if type(sdk.to_ptr) ~= "function" or type(sdk.to_managed_object) ~= "function" then return false end
+    local td = safe_sdk_type("app.NpcCharacter")
+    local function event(name)
+        local m = td and td:get_method(name .. "()")
+        if m and not m:is_static() and m:get_num_params() == 0
+            and m:get_declaring_type():get_full_name() == "app.NpcCharacter"
+            and m:get_return_type():get_full_name() == "System.Void" then return m end
+    end
+    local begin, finish = event("doStartBegin"), event("doOnDestroy")
+    if not (begin and finish) then return false end
+
+    local enabled, pending, generation, bootstrap_at = false, {}, nil, 0
+    local lifecycle = {}
+    local function enqueue(args)
+        local k = args[2]
+        if not enabled or not k or API.uninstall_pending then return end
+        local ok, actor = pcall(sdk.to_managed_object, k)
+        if ok and actor then
+            local just_started = lifecycle.warming or (scene_transition.active and scene_transition.end_seen
+                and not scene_transition.requires_fade_in)
+            pending[k] = {actor=actor, generation=scene_generation, arriving=just_started}
+        end
+    end
+    local function finish_actor(args)
+        if not enabled then return end
+        local k = args[2]
+        if not k then return end
+        pending[k] = nil
+        local e = API.npc_update_entries[k]
+        if e then e.lifetime_ended, lifecycle.due = true, nil end
+    end
+    local function forget(e)
+        local key = e.registration_key
+        if registered[key] ~= e then return end
+        API.forget_npc_bone(e)
+        API.retire_registered_entry(e)
+        if registered[key] == e then registered[key] = nil end
+    end
+    function lifecycle.track(entry)
+        local ok, k = pcall(sdk.to_ptr, entry.character)
+        if not ok or not k then return end
+        entry.update_pointer = k
+        API.npc_update_entries[k] = entry
+    end
+    -- 后端开关改变时，已在场的角色不会再次触发创建事件。复用同一待办表，
+    -- 保留期间真正新建的实例，销毁仍走 finish_actor，重查前按原条件验证。
+    function lifecycle.resume(entry)
+        local key = entry.update_pointer
+        if key and not entry.lifetime_ended and entry.scene_generation == scene_generation
+            and API.npc_update_entries[key] == entry and not pending[key] then
+            pending[key] = {actor=entry.character, generation=scene_generation, source=entry.source}
+        end
+    end
+    local function accept(actor, source)
+        if not actor or not is_valid_managed_object(actor) then return end
+        local ok, alive = pcall(managed.call, actor, "get_Valid")
+        if not ok or alive ~= true then return "waiting" end
+        local cached = registered[tostring(actor)]
+        if cached and (cached.lifetime_ended or cached.character ~= actor) then forget(cached) end
+        register_character(actor, source)
+    end
+    -- 重载脚本或同一场景快速移动时，有些实例会沿用。每代只向原生管理器补查一次。
+    local function discover(manager, fixed)
+        local info = managed.call(manager, "findNpcInfo_NpcId(app.NpcDef.ID_Fixed)", fixed)
+        if not info or managed.call(info, "get_CharacterValid") ~= true then return end
+        local accessor = managed.call(info, "get_NpcAccessor")
+        if accessor then accept(managed.call(accessor, "get_Character"), "app.NpcManager") end
+    end
+    -- 只认本轮 load-end 后发生的新建通知。旧名单与复用实例留到装载结束再补。
+    function lifecycle.has_arrival()
+        for _, request in pairs(pending) do
+            if request.arriving and request.generation == scene_generation
+                and is_valid_managed_object(request.actor) then
+                local ok, valid = pcall(managed.call, request.actor, "get_Valid")
+                if ok and valid == true then return true end
+            end
+        end
+    end
+    function lifecycle.drain(now)
+        local current = scene_generation
+        if lifecycle.warming then
+            if scene_transition.read_loading() == true then
+                -- 每帧只接一位新就绪者，保留原装配条件、复查和销毁路径。未就绪请求不消耗常规重试时间。
+                for pointer, request in pairs(pending) do
+                    if request.arriving and request.generation == current and (not request.due or now >= request.due) then
+                        local state = accept(request.actor, "app.NpcCharacter.doStartBegin")
+                        if current ~= scene_generation or pending[pointer] ~= request then return end
+                        if state ~= "waiting" then
+                            pending[pointer] = nil
+                            return
+                        end
+                        request.due = now + (tonumber(config.readiness_retry_interval) or 0.1)
+                    end
+                end
+                return
+            end
+            lifecycle.warming, lifecycle.arrival_sources = nil, nil
+            lifecycle.rejoin, lifecycle.due = true, nil
+        end
+        if generation ~= current and now >= bootstrap_at then
+            local ok, manager = pcall(sdk.get_managed_singleton, "app.NpcManager")
+            if ok and manager then
+                generation = current
+                for fixed in pairs(build_npc_id_value_map("app.NpcDef.ID_Fixed")) do
+                    if current ~= scene_generation or scene_transition.active then return end
+                    pcall(discover, manager, fixed)
+                end
+            else
+                bootstrap_at = now + (tonumber(config.inspect_interval) or 1.0)
+            end
+        end
+        if next(pending) == nil then return end
+        local batch = pending
+        pending = {}
+        for pointer, request in pairs(batch) do
+            if request.generation == current and scene_generation == current and not scene_transition.active then
+                local status = accept(request.actor, request.source or "app.NpcCharacter.doStartBegin")
+                if status == "waiting" then
+                    -- 开始事件可能比根对象就绪早。同一个请求沿用原本的登记寿命。
+                    request.first = request.first or now
+                    if now-request.first <= (tonumber(config.registered_entry_ttl) or 3.0)
+                        and scene_generation == current and not pending[pointer] then pending[pointer] = request end
+                end
+            end
+        end
+    end
+    function lifecycle.transition()
+        pending, bootstrap_at, lifecycle.due, lifecycle.warming, lifecycle.rejoin = {}, 0, nil, nil, nil
+        lifecycle.cohort, lifecycle.arrival_sources = nil, nil
+    end
+    function lifecycle.alive(entry)
+        local ok, valid = pcall(managed.call, entry.character, "get_Valid")
+        return ok and valid == true
+    end
+    -- 两个事件均就绪才接管。若宿主少一个入口，残留回调为空操作，仍用旧登记路径。
+    if sdk.hook(finish, finish_actor) == false or sdk.hook(begin, enqueue) == false then return false end
+    API.npc_lifetimes, enabled = lifecycle, true
+    hook_state.npc = "installed app.NpcCharacter.doStartBegin + doOnDestroy"
+    record_event("hook", hook_state.npc)
+    return true
 end
 
 local function install_hook(type_name, method_names, state_key)
@@ -6916,7 +7284,19 @@ local function install_hook(type_name, method_names, state_key)
                         performance.scene_registration_suppressed = performance.scene_registration_suppressed + 1
                         return
                     end
-                    if not normal_runtime_menu_suspended then API.observe_npc_update(args[2], source) end
+                    if normal_runtime_menu_suspended then return end
+                    local pointer = args[2]
+                    if not pointer then return end
+                    -- 只有当前登记持有的引用才能进入此表。所有替换/退场先撤销指针，
+                    -- 切场期间由上方门禁隔离，直到新场景使用独立的空表。
+                    local entry = API.npc_update_entries[pointer]
+                    if entry then
+                        if not entry.player_character_rejected then
+                            entry.observed_update, entry.source = true, source
+                        end
+                    else
+                        API.register_npc_update(pointer, source)
+                    end
                 end)
             end)
             if ok_hook then
@@ -7031,28 +7411,68 @@ local function update_registered()
     local variant_batch
     local inspect_interval = tonumber(config.inspect_interval) or 1.0
     local entry_ttl = tonumber(config.registered_entry_ttl) or 3.0
+    -- 没有新实例和待办理事项时，直接等原有的下一次复查。姿态解算仍由
+    -- LateUpdateBehavior 逐帧执行，手动改装、脚部重绑和销毁均会立刻唤醒登记。
+    local life = API.npc_lifetimes
+    local regroup = life and life.rejoin
+    if life then
+        life.rejoin = nil
+        local periodic = config.auto_sync_armor_variant ~= false and (tonumber(config.armor_variant_reapply_interval) or 0.7) > 0
+        if not periodic and life.due and life.at <= now and now < life.due
+            and life.interval == inspect_interval and life.dictionary == dictionary_generation
+            and life.enabled == config.enabled and life.apply == config.auto_apply_bone then
+            write_report(false)
+            return
+        end
+        life.at, life.due = now, now + inspect_interval
+        -- 各个部件和空装备的确认时机可能晚于第一次名册检查。借下一次
+        -- 正常到期的遍历将已完成项重新对齐，不另设轮询，不推迟任何更新。
+        if regroup or life.cohort and (now >= life.cohort or life.interval ~= inspect_interval) then
+            regroup, life.cohort = true, life.due
+        end
+        life.interval, life.dictionary = inspect_interval, dictionary_generation
+        life.enabled, life.apply = config.enabled, config.auto_apply_bone
+    end
     for key, entry in pairs(registered) do
         if entry.scene_generation ~= scene_generation then
             record_event("stale_scene_generation", tostring(key))
             API.retire_registered_entry(entry)
             registered[key] = nil
-        elseif entry.player_character_rejected then
+        elseif entry.lifetime_ended or entry.player_character_rejected then
+            if entry.lifetime_ended then API.forget_npc_bone(entry) end
             API.retire_registered_entry(entry)
             registered[key] = nil
         else
-            if entry.observed_update then
+            if entry.observed_update or API.npc_lifetimes then
                 entry.observed_update, entry.last_seen = nil, now
             end
+            -- 分帧建立的登记会有不同的复查时钟。淡入时借原生名册补查，
+            -- 同步核对一次已完成的缓存项，避免进场后每秒唤醒几十轮遍历。
+            -- 首次装配、未就绪对象及重新装配中的对象保留自己的时机。
+            local together = regroup and entry.registration_idle and not entry.outfit_refresh_task
+            if together then entry.next_lifetime_check = now end
             local inspect_due = now - entry.last_inspect >= inspect_interval
+                or together and (entry.session_unmatched_key ~= nil
+                    or config.apply_once == true and entry.applied and entry.target ~= nil)
+            local expired = now - entry.last_seen > entry_ttl
+            -- 空闲项无需逐帧遍历装配阶段。沿用原时钟、过期及复查条件。
+            -- 换装会重置 last_inspect，重绑脚部时清除空闲标记。
+            if entry.registration_idle and not inspect_due and not expired
+                and now < entry.next_lifetime_check then
+                goto next_registration
+            end
+            entry.registration_idle = nil
             local pending_bone = entry.pending_target and config.auto_apply_bone ~= false
             local work_due = config.enabled and not entry.ignored_runtime_type and entry.wmp_admitted ~= false
                 and (inspect_due or pending_bone or entry.nonhuman_ik_pending or entry.adult_head_pending
                     or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending)
-            local expired = now - entry.last_seen > entry_ttl
             local valid = entry.character ~= nil
             -- 无装配工作的一帧只使用 Lua 心跳。即将调用游戏或到达原检查间隔时核对包装。
             if valid and (work_due or expired or now >= (entry.next_lifetime_check or 0)) then
                 valid = is_valid_managed_object(entry.character)
+                if valid and API.npc_lifetimes and now >= (entry.next_lifetime_check or 0) then
+                    valid = API.npc_lifetimes.alive(entry)
+                end
                 entry.next_lifetime_check = now + inspect_interval
             end
             if not valid or expired then
@@ -7070,7 +7490,7 @@ local function update_registered()
                 if entry.pending_target and config.auto_apply_bone ~= false then
                     local ready_state = update_entry_readiness(entry, now)
                     if ready_state then
-                        variant_batch = variant_batch or {configs = {}, presets = {}}
+                        variant_batch = variant_batch or {configs = {arrival_sources = life and life.arrival_sources}, presets = {}}
                         apply_ready_registered_entry(entry, ready_state, variant_batch)
                     end
                 elseif inspect_due then
@@ -7116,7 +7536,7 @@ local function update_registered()
                                     if begin_entry_readiness(entry, resolution) then
                                         local ready_state = update_entry_readiness(entry, now)
                                         if ready_state then
-                                            variant_batch = variant_batch or {configs = {}, presets = {}}
+                                            variant_batch = variant_batch or {configs = {arrival_sources = life and life.arrival_sources}, presets = {}}
                                             apply_ready_registered_entry(entry, ready_state, variant_batch)
                                         end
                                     end
@@ -7124,6 +7544,22 @@ local function update_registered()
                             end
                         end
                     end
+                end
+            end
+            if not (entry.pending_target or entry.nonhuman_ik_pending or entry.adult_head_pending
+                or entry.nonhuman_fingers_pending or entry.human_aux_pending or entry.nonhuman_forefoot_pending) then
+                entry.registration_idle = true
+            end
+        end
+        ::next_registration::
+        if life and life.due and registered[key] == entry then
+            if not entry.registration_idle then life.due = nonhuman_retry.next_due(entry, life.due) end
+            if not life.due or not entry.next_lifetime_check then
+                life.due = nil
+            else
+                life.due = math.min(life.due, entry.next_lifetime_check)
+                if entry.wmp_admitted ~= false and not entry.ignored_runtime_type and config.enabled then
+                    life.due = math.min(life.due, entry.last_inspect + inspect_interval)
                 end
             end
         end
@@ -7757,7 +8193,7 @@ end
         end
     end
 
-    -- 只在后端明确切换 NPC 接管时撤销旧登记。下一次原生更新会带回仍在场的对象。
+    -- 切换接管时只重建仍在场的普通角色。旧宿主由下一次原生更新重新登记。
     -- 关闭期间仍允许换装、应用差分。联机猎人和播片有各自的入口。
     local function sync_npc_policy()
         local paused = not API.npc_bones_enabled()
@@ -7766,6 +8202,7 @@ end
         for key, entry in pairs(registered) do
             if not entry.ignored_runtime_type and not entry.player_character_rejected then
                 if entry.session_unmatched_key then session_unmatched_cache[entry.session_unmatched_key] = nil end
+                if API.npc_lifetimes then API.npc_lifetimes.resume(entry) end
                 API.retire_registered_entry(entry, true)
                 registered[key] = nil
             end
@@ -7775,6 +8212,7 @@ end
     function API.update_npc_reloads(update)
         API.retire_npc_reload_generation()
         if API.npc_bones_enabled then sync_npc_policy() end
+        if API.npc_lifetimes then API.npc_lifetimes.drain(normal_runtime_clock()) end
         if not next(pending) then return update() end
         local now = normal_runtime_clock()
         for task in pairs(pending) do
@@ -7999,20 +8437,32 @@ end
 -- =============================================================================
 -- 启动注册与对外诊断接口
 -- =============================================================================
--- 所有 Hook 注册顺序保持稳定版一致；不新增全场景扫描或结算动画接管。
+-- 普通角色优先使用创建和销毁事件。脚本重载或场景更换后，从当前角色管理器补齐已有实例。
 
 load_config()
 if API.set_instance_enabled then API.set_instance_enabled(config.enabled) end
 record_event("loaded", "outfit target loader active; mode=" .. tostring(config.mode) .. "; targets=" .. tostring(#get_targets()))
 install_scene_transition_hook()
-install_hook("app.NpcCharacter", { "update", "doStartBegin", "doStartEnd" }, "npc")
+do
+    local ok, active = pcall(API.begin_npc_lifetimes)
+    if not ok or not active then
+        install_hook("app.NpcCharacter", { "update", "doStartBegin", "doStartEnd" }, "npc")
+    end
+end
 install_event_model_npc_hook()
 
 if re and re.on_application_entry then
     re.on_application_entry("LateUpdateBehavior", nonhuman_forefoot.update_small_linked)
+    -- 只在启动初期分摊已有校验。未就绪、旧版接口和辅助模块缺失时均走原装配入口。
+    local prime = config.enabled and config.auto_apply_bone and API.native("wmp_forefoot_probe")
+    local function prime_step()
+        local ok, more = pcall(prime, 0x42534638, 1, 0, 0, 0, 0, 0)
+        if not ok or more ~= 9 then prime = nil end
+    end
     if scene_transition_hook_installed then
         re.on_application_entry("UpdateMotion", function()
             if API.uninstall_pending then return end
+            if prime then prime_step() end
             scene_transition.initialize_context()
             if scene_transition.update() then
                 return
@@ -8025,6 +8475,7 @@ if re and re.on_application_entry then
     else
         re.on_application_entry("UpdateMotion", function()
             if API.uninstall_pending then return end
+            if prime then prime_step() end
             update_scene_generation_fallback()
             if scene_transition.update() then
                 return
@@ -8072,6 +8523,7 @@ _G.WMPSkeleton = {
     stop_for_uninstall = function()
         if API.uninstall_pending then return end
         API.uninstall_pending = true
+        if API.npc_lifetimes then API.npc_lifetimes.transition() end
         config.write_report = false
         scene_transition.active = true
         set_skeleton_enabled(false)

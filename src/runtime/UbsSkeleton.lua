@@ -368,7 +368,19 @@ function Module.new(env)
         return view
     end
 
-    function result.apply_outfit(skeleton, data, original, fallback)
+
+    -- 上一轮已经确认还在等作者骨架。只有同一目标、构造签名和底层资源都不变时，
+    -- 才复用这次等待结论。拿不到地址或接管状态变化，立即走完整装配。
+    function result.waiting_on_outfit(entry, state, original, target, data)
+        local wait = entry.outfit_wait
+        if not wait or wait.key ~= entry.pending_key or wait.signature ~= state.signature
+            or wait.path ~= original or not data or data.Enable == false or data.FixBone == false
+            or target.stock_fallback ~= nil or target.wyverian_fallback ~= nil then return false end
+        local ok, mounted = pcall(current_resource, state.custom_skeleton)
+        if ok and mounted == wait.address then return "waiting_for_ubs_outfit_skeleton" end
+    end
+
+    function result.apply_outfit(skeleton, data, original, fallback, entry)
         local expected = Module.path(data)
         if data.Enable == false or data.FixBone == false then return true, "authored_skeleton_disabled" end
         if not expected then
@@ -405,6 +417,10 @@ function Module.new(env)
         if not fallback then
             local source = resource_for(original)
             if not source or mounted ~= source.address then
+                if entry and entry.pending_key and entry.readiness_signature and source and mounted and mounted ~= 0 then
+                    entry.outfit_wait = {key=entry.pending_key, signature=entry.readiness_signature,
+                        address=mounted, path=original}
+                end
                 stats.pending = stats.pending + 1
                 return false, "waiting_for_ubs_outfit_skeleton"
             end
@@ -596,9 +612,11 @@ function Module.new(env)
             return "ready", "native_restored", source.path
         end
 
-        function result.apply_skeleton(candidate, _, skeleton, target, data, original, _, operation)
+        function result.apply_skeleton(candidate, _, skeleton, target, data, original, _, operation, entry)
+            if entry then entry.outfit_wait = nil end
             local called, accepted, reason = services.measure_root(operation, result.apply_outfit,
-                skeleton, data, original, target.wyverian_fallback ~= nil or target.stock_fallback ~= nil)
+                skeleton, data, original, target.wyverian_fallback ~= nil or target.stock_fallback ~= nil,
+                candidate and candidate.label == "root" and entry or nil)
             if called and accepted and reason == "wmp_special_skeleton_applied"
                 and candidate and candidate.obj and env.re.on_application_entry then
                 pcall(mark_feet, candidate.obj, skeleton)
