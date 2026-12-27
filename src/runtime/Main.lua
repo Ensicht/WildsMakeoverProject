@@ -17,7 +17,7 @@ local ManagedAccess = require("WildsMakeoverProject.ManagedAccess")
 local SceneReclamation = require("WildsMakeoverProject.NpcSceneReclamation")
 local SksCompatibility = require("WildsMakeoverProject.Compatibility.Sks")
 Main.__index = Main
-Main.VERSION = "1.3.5"
+Main.VERSION = "1.4.0-test1"
 local module_names = { "Config", "Hunters", "NpcSdk", "NpcTypes", "NpcProjection", "NpcBinding",
     "NpcReader", "NpcHumanSize", "NpcNative", "NpcDriver", "NpcHooks", "NpcPolicy", "NpcService", "NpcPanel", "Nearby", "SkeletonClient",
     "NpcVisibility", "NpcVisibilityNative", "NpcVisibilityRuntime", "NpcCompatibility", "SharedPool", "Menu",
@@ -246,7 +246,6 @@ function Main:install(entry_us)
         local reclamation = SceneReclamation.new(env.sdk, env.collectgarbage, SksCompatibility.scene_lifetime,
             skeleton_lifetime)
         self.scene_reclamation = reclamation
-        if SksCompatibility.observe_setup then SksCompatibility.observe_setup(reclamation) end
         local function retire_scene(generation)
             if self.live_reload then self.live_reload:scene() end
             if not self.closed and self.driver then self.driver:scene(generation) end
@@ -363,7 +362,7 @@ function Main:install(entry_us)
         self.expression_policy:configure(self.store.value.performance,
             self.store.value.general.enabled)
         self.compatibility = m.Compatibility.new(env, { skeleton = self.skeleton,
-            expression_policy = self.expression_policy,
+            expression_policy = self.expression_policy, coordinate_sks_loading = reclamation ~= nil,
             sks_face_revision = function() return self.visibility and self.visibility:sks_face_revision() end,
             sks_faces = function() return self.visibility and self.visibility:sks_faces() end })
         self.compatibility:configure(self.store.value.compatibility, self.store.value.general.enabled)

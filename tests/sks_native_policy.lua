@@ -4,9 +4,6 @@ table.insert(package.searchers, 1, function(name)
     if rel then return assert(loadfile(root .. "/" .. rel:gsub("%.", "/") .. ".lua")) end
 end)
 local Policy = require("WildsMakeoverProject.ExpressionPolicy")
-local Bridge = require("WildsMakeoverProject.Compatibility.Sks")
-local Helper = dofile("tools/sks_compatibility/SksNativePolicy.lua")
-
 local now, task, mode, recital, in_view = 1, false, "gameplay", nil, true
 local origin_reads, position_reads, view_reads = 0, 0, 0
 local ordinary = {kind="npc", id="ordinary", x=30}
@@ -32,69 +29,34 @@ local policy = Policy.new({
     view={reset=function() end, allow=function() view_reads=view_reads+1; return in_view end},
     recital_target=function() return recital end,
 })
-assert(Bridge.install())
-Bridge.set_npc_policy(policy)
-
-assert(Helper.mode(primary)==nil and Helper.mode(stranger)==nil)
-assert(not Bridge.allow_sks(ordinary), "legacy admission still owns its distance parking")
-assert(Bridge.allow_native_sks_admission(ordinary), "native admission must retain a distant rig")
-assert(Helper.mode(ordinary)=="pause" and view_reads==0, "distance runs before screen projection")
-assert(Helper.mode(important)=="run")
-
-local native_checks = 0
-local function native_paused(rig)
-    assert(rig == stranger)
-    native_checks = native_checks + 1
-    return true
+local function mode_for(face)
+    return policy:native_sks_mode(face,true)
 end
-assert(Helper.visible_paused("pause", native_paused, ordinary))
-assert(not Helper.visible_paused("run", native_paused, ordinary))
-assert(Helper.visible_paused(nil, native_paused, stranger) and native_checks==1)
+
+assert(mode_for(primary)==nil and mode_for(stranger)==nil)
+assert(mode_for(ordinary)=="pause" and view_reads==0, "distance runs before screen projection")
+assert(mode_for(important)=="run")
 
 ordinary.x, now, in_view = 5, 2, false
-assert(Helper.mode(ordinary)=="pause" and view_reads==2)
+assert(mode_for(ordinary)=="pause" and view_reads==2)
 now, in_view = 3, true
-assert(Helper.mode(ordinary)=="run", "returning actor resumes without a fresh admission")
+assert(mode_for(ordinary)=="run", "returning actor resumes without a fresh admission")
 
 task, in_view = true, false
 local checks, views = position_reads, view_reads
-assert(Helper.mode(ordinary)=="stop", "quest policy wins even for a nearby actor")
-assert(Helper.mode(important)=="run", "task priority bypasses WMP distance and screen")
+assert(mode_for(ordinary)=="stop", "quest policy wins even for a nearby actor")
+assert(mode_for(important)=="run", "task priority bypasses WMP distance and screen")
 assert(position_reads==checks and view_reads==views)
-assert(Helper.mode(support)=="stop")
+assert(mode_for(support)=="stop")
 support.member=true
-assert(Helper.mode(support)=="run", "an actual support member is a priority")
+assert(mode_for(support)=="run", "an actual support member is a priority")
 
 recital=ordinary
-assert(Helper.mode(ordinary)=="run" and Helper.mode(important)=="stop")
+assert(mode_for(ordinary)=="run" and mode_for(important)=="stop")
 recital=nil
 mode="cinematic"
-assert(Helper.mode(ordinary)==nil and Helper.mode(important)==nil)
+assert(mode_for(ordinary)==nil and mode_for(important)==nil)
 mode, task="gameplay",false
 policy:configure({disable_npc_sks=true},true)
-Bridge.set_optimization_enabled(false)
-assert(Helper.mode(ordinary)=="stop", "explicit policy remains independent of optional optimizations")
-assert(Helper.mode(primary)==nil)
-Bridge.set_optimization_enabled(true)
-local revision, lists = 1, 0
-Bridge.bind_faces(function() return revision end, function()
-    lists = lists + 1
-    return {ordinary, important, support}
-end)
-assert(Helper.wake() and not Helper.wake() and lists==0)
-revision = 2
-assert(not Helper.wake(), "multiple actor arrivals only schedule one scan")
-local added = {}
-Helper.append_faces(function(face, filter)
-    if face==important then error("retired before native read") end
-    assert(filter==true)
-    added[#added+1] = face
-end,true)
-assert(#added==2 and added[1]==ordinary and added[2]==support)
-assert(not Helper.wake() and lists==1, "steady scheduling never rereads the face list")
-revision = 3
-assert(Helper.wake(), "retiring a registered face wakes SKS on the existing schedule")
-Bridge.uninstall()
-assert(Helper.mode(ordinary)==nil)
-
-print("SKS native selector passes role, distance/visibility, retained rig, task, recital, and native fallback")
+assert(mode_for(ordinary)=="stop" and not mode_for(primary))
+print("PASS native selector: role, visibility, distance, task, recital and unassigned actors")

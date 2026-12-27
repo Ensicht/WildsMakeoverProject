@@ -350,24 +350,27 @@ do
     assert(not env.work() and env.calls == 1 and sks.cancel == 2)
 end
 
--- Capability selection follows the live compatibility switch and required
--- functions, independent of the installed SKS version.
+-- A partial scene API must not become an active reclamation provider.
 do
-    local bridge = assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
-    local env = {}
-    companion(env)
-    local key = "__WMP_SksSceneLifetime_v1"
-    local initial = rawget(_G, key)
-    rawset(_G, key, env.sks)
-    assert(bridge.scene_lifetime() == nil)
-    assert(bridge.install() and bridge.scene_lifetime() == env.sks)
-    local drain = env.sks.drain
-    env.sks.drain = nil
-    assert(bridge.scene_lifetime() == nil)
-    env.sks.drain = drain
-    assert(bridge.set_enabled(false) and bridge.scene_lifetime() == nil)
-    assert(bridge.uninstall())
-    rawset(_G, key, initial)
+    table.insert(package.searchers,1,function(name)
+        local path=name:match("^WildsMakeoverProject%.(.+)$")
+        if path then return assert(loadfile("src/runtime/"..path:gsub("%.","/")..".lua")) end
+    end)
+    local bridge=assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
+    local e={}
+    companion(e)
+    local api={subscribe_scene=function()
+        return {lifetime=e.sks,status=function()return{}end,close=function()end}
+    end}
+    local client=bridge.new({ShapeKeySystemAPI=api},{coordinate_sks_loading=true})
+    assert(not bridge.scene_lifetime() and client:start())
+    assert(bridge.scene_lifetime()==e.sks)
+    local drain=e.sks.drain
+    e.sks.drain=nil
+    assert(not bridge.scene_lifetime())
+    e.sks.drain=drain
+    assert(client:configure({enabled=false}) and not bridge.scene_lifetime())
+    assert(client:close())
 end
 
 -- Loading waits for detached WMP instance repair references before asking SKS.
@@ -594,41 +597,18 @@ do
     end
 end
 
--- Title, active play and first world setup must remain distinct even under optional integration.
+-- Title, active play and first world setup remain distinct.
 do
-    local bridge=assert(loadfile("src/runtime/Compatibility/Sks.lua"))()
     local e,_,_,engine=fixture()
-    companion(e)
-    local key="__WMP_SksSceneLifetime_v1"
-    local saved=rawget(_G,key)
-    rawset(_G,key,e.sks)
-    bridge.observe_setup(engine)
-    assert(not bridge.loading_first_roster() and e.reads==0)
-    assert(bridge.install())
     e.loading=true
-    for _,state in ipairs({"app.TitleState","app.IngameState","app.IngameSetupState"})do
+    for _,state in ipairs({"app.TitleState","app.IngameState","app.IngameSetupState"}) do
         e.state=state
-        assert(bridge.loading_first_roster()==(state=="app.IngameSetupState"))
+        assert(engine:loading_first_roster()==(state=="app.IngameSetupState"))
     end
     e.loading=false
-    assert(not bridge.loading_first_roster())
+    assert(not engine:loading_first_roster())
     e.loading="waiting"
-    assert(not bridge.loading_first_roster())
-    e.loading=true
-    local mod="ShapeKeySystem_Core.FaceHold"
-    local first=package.loaded[mod]
-    local second={}
-    package.loaded[mod]=second
-    assert(bridge.scene_face_hold()==second)
-    bridge.set_enabled(false)
-    assert(not bridge.loading_first_roster() and not bridge.scene_face_hold())
-    bridge.set_enabled(true)
-    assert(bridge.loading_first_roster())
-    assert(bridge.uninstall() and not bridge.loading_first_roster())
-    assert(bridge.install() and not bridge.loading_first_roster())
-    assert(bridge.uninstall())
-    rawset(_G,key,saved)
-    package.loaded[mod]=first
+    assert(not engine:loading_first_roster())
 end
 
 print("npc scene reclamation: load proof, WMP and SKS retirement, and once-only shared collection verified")

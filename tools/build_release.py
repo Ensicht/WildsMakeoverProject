@@ -108,12 +108,15 @@ def package(compiled: Path | None = None,
     # Only declared compatibility installers can add their component paths.
     bad = [name for name in files if name.casefold().endswith((
         "/bonesystem.dll", "/unifiedbonesystem.dll", "/bonesystemlookupfix.dll",
-        "/dstoragefilelifetimeguard.dll", "/wmplifetimeguard.dll", "/wmpskscompatibility.dll", "/wmpskssetter.dll",
+        "/dstoragefilelifetimeguard.dll", "/wmplifetimeguard.dll",
         "/settings.json", "/personalfacecache.json",
     )) or name.startswith(("reframework/data/GameModDebug/", "reframework/WMPStaticPayloads/"))]
     if bad:
         raise BuildError(f"external or user-owned files in WMP installer: {bad}")
     add_compatibility(files, compatibility)
+    # The optional facial driver has its own installer and settings.
+    if any("shapekeysystem" in name.casefold() or "/wmpsks" in name.casefold() for name in files):
+        raise BuildError("unexpected external facial driver in WMP installer")
     if len({name.casefold() for name in files}) != len(files):
         raise BuildError("case-insensitive installer path collision")
     return files

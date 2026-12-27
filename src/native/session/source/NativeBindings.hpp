@@ -84,6 +84,7 @@ inline CheckedDispatch checked_bridge() noexcept {
 inline void main_table(lua_State* state, lua_CFunction bootstrap, lua_CFunction exchange) {
     lua_createtable(state, 0, 25);
     skeleton(state);
+    group(state, L"WMPStockFaceGate.dll", "wmp_sks_publish_face_owners");
     group(state, L"WMPNpcFace.dll", "wmp_npc_face_validate", "wmp_npc_face_copy");
     group(state, L"BoneSystemLookupFix.dll", "bonesystem_lookup_bootstrap");
     group(state, L"WMPLifetimeGuard.dll",

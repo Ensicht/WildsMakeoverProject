@@ -49,9 +49,7 @@ python -B tools/rebuild_native.py --target uninstall --target session --msvc-roo
 
 ## 随包兼容补丁与 build 交付
 
-`compatibility/manifest.json` 记录随包补丁的独立 ZIP 摘要、运行路径和适用版本。构建器从同一份独立包提取运行文件及许可证。统一包内带 LifetimeGuard 1.0.0、SKS 兼容补丁 1.1.1-test133 和 BoneSystem 查表补丁 1.0.0；后者的入口仅在选择 BS 后启动。封存的独立补丁保持原字节。WMP 构建时跳过独立版的查表启动脚本，由 WMP 根据骨架前置调用已注册的查表接口。所需的骨骼前置本体由其作者提供。
-
-随源码封存的独立 ZIP 与单独交付文件相同。重编补丁后，把各兼容补丁的重建 ZIP 放入同一目录，用 `--compatibility` 指向它。LifetimeGuard 的源码在工作区 `projects/LifetimeGuard/update-20261203/source`，BoneSystem 查表的源码在 `projects/BoneSystem/lookup_fix_20261026/release/1.0.0/source`，SKS 兼容补丁按下方的复编命令构建，封存的 1.1.0 是重编基线。沿用 [原生模块编译](NATIVE.md) 的工具链和各组件的复建说明。
+统一包包含 LifetimeGuard 1.0.0 和 BoneSystemLookupFix 1.0.0。后者只在 BoneSystem 路线运行。构建器根据 `compatibility/manifest.json` 校验这两份 ZIP，从中提取运行文件及对应许可证。直接复建使用源码包内的原件。独立复编后可通过 `--compatibility` 选择输入目录。
 
 ```powershell
 python -B tools/build_release.py --out dist --native native-build --compatibility rebuilt-patches
@@ -62,26 +60,18 @@ AVM 独立分发。WMP 安装包只带上述兼容模块，普通重建无需额
 
 更新版本时，同步修改 `source_manifest.json`、`src/runtime/Main.lua` 和 `assets/runtime/modinfo.ini` 中的版本，并刷新清单中已改文件的 SHA-256。联机猎人模块从 `Main.VERSION` 取得版本，菜单、启动报告和猎人报告共用这一处值。
 
-## SKS 兼容补丁复编
+## 表情联动回归
 
-从 [SKS 1.26.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.26.0) 与 [SKS 1.28.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.28.0) 发布页下载原版安装 ZIP 供构建器回放。回放只读取脚本，无需安装到游戏。以下脚本从仓库内的兼容层源码和已封存的兼容补丁基线复编。输出包含独立兼容 ZIP 和匹配回执。
+WMP 通过主 Lua 中的公开场景接口订阅 SKS。SKS 的脚本、插件和用户配置都单独安装。构建 WMP 时无需下载 SKS。使用 Lua 5.4 在源码根目录运行以下检查。
 
-~~~powershell
-python -B tools/sks_compatibility/BuildSKS126.py --legacy-project <WMPDependencyCompatibility目录> --upstream <ShapeKeySystem-1.26.0.zip> --channels <ShapeKeySystem-1.28.0.zip> --actors <ShapeKeySystem-1.29.0.zip> --out rebuilt-sks --transformed-out rebuilt-sks/inspect --expect-126 cleanup_gc --expect-126 native_expression_policy --expect-126 registered_npc_faces --expect-126 native_facehold_animated_pose_batch --expect-126 scene_lifetime --expect-126 same_scene_actor_retirement
-lua tools/sks_compatibility/TestActorPolicy.lua rebuilt-sks/inspect <本轮ZIP的SHA256>
-~~~
+```powershell
+lua tests/sks_scene_link.lua
+lua tests/sks_native_policy.lua
+lua tests/npc_scene_reclamation.lua
+lua tests/compatibility_status.lua
+```
 
-可另外从 [SKS 1.29.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.29.0) 或 [SKS 1.30.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.30.0) 下载原版 ZIP。也支持 [SKS 1.31.0](https://github.com/Dimcirui/ShapeKeySystem/releases/tag/v1.31.0)。回放时按所选版本把 --actors 改为对应 ZIP 的路径。命令中的 --actors 用于回放角色独立表情、大小写不同的同名通道和播片切段清理。省略这个参数也会构建相同的补丁。运行时只检查用到的接口，SKS 已提供启动文件索引时沿用其原生索引。
-
-`--channels` 会验证独立角色与套装表情的形态键和骨骼开关、FaceHold 以及搜索与换装处理的归属。安装 ZIP 的摘要只用于复编测试。运行时按实际接口选择处理方式。
-
-补丁回放覆盖整组面部关节失效、部分失效、重复换人、同地址重建和多人独立表情。还会核对 SKS 定期检查时能否识别 WMP 登记的 NPC 脸部变化。以上检查通过接口和调用顺序识别能力，测试版本号仅用于标记输入。
-
-发行源码里已固定兼容 ZIP 字节。普通 WMP 源码重建直接使用该文件。要测试改过的兼容补丁，请在 `compatibility/manifest.json` 更新对应 ZIP 名和 SHA-256，使用上文构建器接口核对。SKS 本体仍由玩家单独安装。
-
-切图回收由 WMP 的原生加载回调协调。已匹配的 SKS 兼容入口以同一次切图的票据确认原有退场流程收尾，随后 WMP 最多发起一次 REF 主 Lua 收集。过期确认交给 REF 常规回收。场景内单个角色退场仍走实例级清理，兼容模块按原生接口和源码结构识别能力。UBS 路线中，WMP 会在原生加载期释放主 Lua 内已隔离的旧骨架登记。BoneSystem 路线的独立 Lua 继续由其原有入口管理。
-
-在项目根目录分别运行 lua tests/npc_scene_reclamation.lua 和 lua tools/sks_compatibility/TestSceneLifetime.lua，核对加载窗口、当前票据、重入和旧伴随接口。
+SKS 将已写入的关节所在部件通知 WMP，WMP 在主 Lua 把源脸与网格编号交给自身的 WMPStockFaceGate。BoneSystem 的独立脚本只读编号。其他 Lua 状态不共享回调或角色对象。
 
 ## 静态 NPC 接管回归
 

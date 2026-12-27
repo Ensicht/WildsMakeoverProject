@@ -64,14 +64,14 @@ env.__BoneSystemLookupFix.snapshot=function() return {installed=false} end
 inspect("lookup_inactive",false)
 env.__BoneSystemLookupFix.snapshot=function() return {installed=true,skipped_calls=0} end
 local lookup=inspect("lookup_working",true)
-local values={lifetimeguard=guard_record,bonesystem=lookup,sks={runtime_source="bundled",control="switch",status="working"}}
+local values={lifetimeguard=guard_record,bonesystem=lookup,sks={runtime_source="scene_api",control="read_only",status="working"}}
 local noop=function()end
 local settings={skeleton={},compatibility={},general={enabled=true},npc={}}
 local count,refresh,clicks=0,false,0
 local main={store={value=settings},skeleton={ready=true,provider="bonesystem"},compatibility={snapshot=function()
     count=count+1;return values
 end},configure=function(_,kind,change)
-    assert(kind=="compatibility" and change.sks_optimization_enabled==false);clicks=clicks+1;return true
+    error("read-only integration cannot change settings")
 end}
 local labels=setmetatable({},{__index=function(_,key)return key end})
 local table_rows,controls={},{}
@@ -81,17 +81,17 @@ local ui={tree_node=function()return true end,tree_pop=noop,separator=noop,
     text=function(s)table_rows[#table_rows+1]=s end,button=function()return refresh end,
     checkbox=function(k,v)
         if k:find("WMPCompatibility_",1,true) then
-            controls[k]=true;assert(k:find("sks_optimization_enabled",1,true))
+            error("unexpected switch "..k)
             if refresh then return true,false end
         end
         return false,v
     end,begin_table=function()return true end,table_setup_column=noop,table_headers_row=noop,
     table_next_row=noop,table_set_column_index=noop,is_item_hovered=function()return false end,end_table=noop}
 for _=1,20 do menu_instance:diagnostics(ui,main,labels,"zh") end
-assert(count==1 and next(controls) and clicks==0)
+assert(count==1 and not next(controls) and clicks==0)
 refresh=true
 menu_instance:diagnostics(ui,main,labels,"en")
-assert(count==2 and clicks==1)
+assert(count==2 and clicks==0)
 assert(table.concat(table_rows," "):find("read_only",1,true))
 print("PASS bundled provider states, conditional diagnostics, read-only controls and refresh caching")
 

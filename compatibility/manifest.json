@@ -15,14 +15,5 @@
       "reframework/autorun/BoneSystemLookupFix/bootstrap.lua",
       "reframework/plugins/BoneSystemLookupFix.dll"
     ]
-  },
-  "WMPSKSCompatibility": {
-    "archive": "WMPSKSCompatibility_v1.1.1-test133.zip",
-    "sha256": "9d02e86507305bb9f223386007580a5178c6ff4f52a6f000a242572a3cb5bcbf",
-    "runtime": [
-      "reframework/data/ShapeKeySystem/wmp-binding-root.marker",
-      "reframework/plugins/WMPSKSCompatibility.dll",
-      "reframework/plugins/WMPSksSetter.dll"
-    ]
   }
 }

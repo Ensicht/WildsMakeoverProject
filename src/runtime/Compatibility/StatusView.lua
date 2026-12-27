@@ -48,24 +48,10 @@ local words = {
     unpaired_requests = {"未配对请求", "Unpaired requests"}, registry_collisions = {"登记冲突", "Registry collisions"},
     failure_log = {"故障报告", "Failure report"}, source_version = {"WMP 内置核心版本", "WMP integrated core version"},
     enabled = {"优化请求", "Optimization requested"}, installed = {"桥接已安装", "Bridge installed"},
-    policy_active = {"NPC 距离策略生效", "NPC distance policy active"}, policy_bound = {"NPC 策略已绑定", "NPC policy bound"},
-    companion = {"SKS 配套模块", "SKS companion"}, lazy_playback = {"回放监听按需启用", "On-demand playback listeners"},
-    streaming_cleanup = {"移除角色清理中的强制完整回收", "Skip forced full collection during rig cleanup"},
-    already_released = {"引用已释放", "References already released"},
-    skipped_full_gc = {"已跳过强制完整回收", "Forced full collections skipped"},
-    original_calls = {"保留原清理调用", "Original cleanup calls retained"},
-    cleanup_reason = {"清理优化详情", "Cleanup optimization detail"},
-    bone_signals = {"骨骼信号减负", "Bone-signal optimization"}, facehold_pairs = {"表情骨骼配对复用", "Face-bone pair reuse"},
-    scalar_setter = {"原生标量写入", "Native scalar setters"}, outfit_name_plan = {"服装名称匹配计划复用", "Outfit-name plan reuse"},
-    requested_feature = {"已请求（实际绑定未报告）", "Requested (actual binding not reported)"},
-    original_path = {"原路径", "Original path"}, bound = {"已绑定", "Bound"}, checked = {"能力已检查", "Capability checked"},
-    policy_calls = {"策略调用", "Policy calls"}, denied = {"距离策略暂停", "Distance-policy denials"},
-    unknown_count = {"策略未知结果", "Unknown policy results"}, policy_errors = {"策略错误", "Policy errors"},
-    denial_epoch_errors = {"策略代次读取错误", "Policy-epoch read errors"}, last_error = {"最近错误", "Last error"},
-    parked_main = {"暂停的主监听", "Parked main listeners"}, parked_additional = {"暂停的附加监听", "Parked additional listeners"},
-    parked_epoch_skips = {"策略代次跳过", "Policy-epoch skips"}, name_plan_hits = {"名称计划命中", "Name-plan hits"},
-    name_plan_builds = {"名称计划构建", "Name-plan builds"}, name_plan_fallbacks = {"名称计划回退", "Name-plan fallbacks"},
-    name_plans = {"保留名称计划", "Retained name plans"}, native_unload = {"原生 DLL 卸载", "Native DLL unload"},
+    scene_api = {"SKS 场景接口", "SKS scene API"},
+    actors = {"补充角色", "Additional characters"}, expression = {"自动表情限制", "Expression policy"},
+    receivers = {"表情部件归属", "Receiver ownership"}, lifetime = {"共同释放场景", "Coordinated release"},
+    checked = {"能力已检查", "Capability checked"},
     skipped_calls = {"省去的重复目录枚举", "Repeated directory enumerations skipped"},
     other_cells_unchanged = {"其他共享单元未改变", "Other shared cells unchanged"},
     original_cell_connected = {"原始共享单元已接回", "Original shared cell reconnected"},
@@ -96,13 +82,9 @@ local states = {
     bonesystem_provider_missing = {"可安装优化兼容补丁或独立版", "Install the compatibility pack or standalone patch"},
     bonesystem_provider_invalid = {"补丁接口不匹配", "Incompatible patch provider interface"},
     conflict = {"所有权冲突，未覆盖其他模块", "Ownership conflict; other module not overwritten"},
-    waiting_sks_normal = {"SKS 未加载或未配套，保留原路径", "SKS absent or unpatched; original path retained"},
-    optimization_disabled_policy_active = {"优化已停用，NPC 距离策略保留", "Optimization disabled; NPC distance policy retained"},
-    companion_loaded = {"配套模块已加载", "Companion loaded"},
-    loaded_without_companion = {"SKS 已加载，但 WMP 配套优化未接入", "SKS loaded; WMP companion not connected"},
-    sks_companion_missing = {"SKS 已加载，缺少 WMP 配套修改", "SKS loaded; WMP companion missing"},
-    absent_or_unpatched_normal = {"未加载或未配套，保留原路径", "Absent or unpatched; original path retained"},
-    restart_required_if_DLL_loaded = {"若原生 DLL 已加载，需重启才能卸载", "Restart required to unload an already loaded native DLL"},
+    waiting_sks_normal = {"未加载 SKS", "SKS not loaded"},
+    sks_not_connected = {"SKS 已加载，未订阅场景接口", "SKS loaded without a scene subscription"},
+    sks_partial = {"部分场景联动可用", "Partial scene integration"},
 }
 
 local messages = {
@@ -155,11 +137,6 @@ local messages = {
     bonesystem_private_snapshot_missing = {"缺少骨骼私有状态回执", "Private bone-state receipt missing"},
     private_bridge_response_missing = {"缺少私有桥接回执", "Private bridge receipt missing"},
     validation_failed = {"校验失败", "Validation failed"},
-    collect_only_verified = {"已确认仅包含强制完整回收，实际引用清理保持原样", "Collect-only function verified; actual reference cleanup unchanged"},
-    held_collect_verified = {"已接入原生引用释放状态，跳过同步完整回收", "Native release state retained; synchronous full collection skipped"},
-    cleanup_module_unavailable = {"清理优化模块不可用，保留原路径", "Cleanup optimization module unavailable; original path retained"},
-    not_checked = {"尚未检查清理入口", "Cleanup entry not yet checked"},
-    original_before_invoke_only = {"仅在调用前回退原路径", "Original-path fallback before invocation only"},
 }
 
 local layers = {
@@ -262,28 +239,7 @@ local function describe(name, record, language, write)
             line("failure_log", "data/" .. (M.can_toggle(record) and "WMPLifetimeGuard" or "DStorageFileLifetimeGuard") .. "/failures.log")
         end
     elseif name == "sks" then
-        field("enabled", record)
-        field("installed", record)
-        line("companion", localized(record.sks or "absent_or_unpatched_normal", index, states))
-        for _, key in ipairs({"policy_bound", "policy_active"}) do field(key, record) end
-        local companion = type(record.companion) == "table" and record.companion or {}
-        for _, key in ipairs({"lazy_playback", "bone_signals", "facehold_pairs", "scalar_setter", "outfit_name_plan", "streaming_cleanup"}) do
-            local detail = companion[key]
-            if record[key] == false then line(key, states.disabled[index])
-            elseif type(detail) == "table" and type(detail.bound) == "boolean" then flag(key, detail.bound, "bound", "original_path")
-            elseif record[key] == true and record.companion then line(key, words.requested_feature[index]) end
-        end
-        if type(companion.streaming_cleanup) == "table" then
-            for _, key in ipairs({"skipped_full_gc", "already_released", "original_calls"}) do field(key, companion.streaming_cleanup) end
-            if companion.streaming_cleanup.reason then
-                line("cleanup_reason", localized(companion.streaming_cleanup.reason, index, messages))
-            end
-        end
-        for _, key in ipairs({"policy_calls", "denied", "policy_errors", "denial_epoch_errors"}) do field(key, record) end
-        field("unknown", record, "unknown_count")
-        for _, key in ipairs({"parked_main", "parked_additional", "parked_epoch_skips", "name_plan_hits", "name_plan_builds", "name_plan_fallbacks", "name_plans"}) do field(key, companion) end
-        if record.last_error then field("last_error", record) end
-        if record.native_unload then line("native_unload", localized(record.native_unload, index, states)) end
+        for _, key in ipairs({"actors", "expression", "receivers", "lifetime"}) do field(key, record) end
     elseif name == "bonesystem" then
         if M.can_toggle(record) then field("enabled", record); field("active", record) end
         for _, key in ipairs({"skipped_calls", "other_cells_unchanged", "original_cell_connected", "restored"}) do field(key, record) end

@@ -218,8 +218,8 @@ local common_ids = {"NPC102_00_001", "NPC101_00_004", "NPC102_00_010", "NPC101_0
 
 local common_aliases = {NPC112_01_040 = "clerk", NPC202_01_018 = "songstress"}
 local bs_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"},
-    {"sks", "sks_optimization_enabled"}, {"bonesystem", "bonesystem_optimization_enabled"}}
-local shared_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"}, {"sks", "sks_optimization_enabled"}}
+    {"sks"}, {"bonesystem", "bonesystem_optimization_enabled"}}
+local shared_compatibility_options = {{"lifetimeguard", "lifetimeguard_enabled"}, {"sks"}}
 local function compatibility_options(main)
     return main.skeleton and main.skeleton.provider == "bonesystem" and bs_compatibility_options or shared_compatibility_options
 end
@@ -449,7 +449,7 @@ function Menu:performance(imgui, main, t, language)
                 self.compatibility_records[name], self.compatibility_settings[name] = record, settings
             end
             local record = self.compatibility_records[name]
-            if StatusView.can_toggle(record) then
+            if key and StatusView.can_toggle(record) then
                 local changed, value = imgui.checkbox(t.enabled .. "##WMPCompatibility_" .. key, compatibility[key] ~= false)
                 if changed then self:result(main:configure("compatibility", {[key] = value})) end
             else imgui.text(t.read_only) end
@@ -1000,7 +1000,7 @@ function Menu:diagnostics(imgui, main, t, language)
                 StatusView.tooltip(imgui,detail)
             end
             imgui.table_set_column_index(2)
-            if StatusView.can_toggle(record) then
+            if key and StatusView.can_toggle(record) then
                 local selected, enabled = imgui.checkbox("##WMPCompatibility_" .. key,
                     App.settings_view(main).compatibility[key] ~= false)
                 if selected then self:result(main:configure("compatibility",{[key]=enabled})) end

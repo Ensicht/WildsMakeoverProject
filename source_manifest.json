@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "5284ca25fb1a08c1c8f06b5071cfafe175e55af19d222b0c9aac2ca7a9a6a8d8",
+      "sha256": "6cc11b07acd9aa19d8c30362598ab86e4abd11d44ab32d1d6992e32735522fb5",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -19,7 +19,7 @@
       "source": "README_ADVANCED.md"
     },
     "THIRD_PARTY_NOTICES.md": {
-      "sha256": "c9ab4e280404a77340a27b4ce67b9159710bde4019616dd8ce1953cb6f9aa5c6",
+      "sha256": "c215f342d7070612e22db2e2e2e059c93ffcc841e6964c49c4c938f346fae8ea",
       "source": "assets/runtime/THIRD_PARTY_NOTICES.md"
     },
     "licenses/LLVM-MinGW.txt": {
@@ -43,7 +43,7 @@
       "source": "assets/runtime/licenses/REFramework.txt"
     },
     "licenses/THIRD_PARTY_NOTICES.md": {
-      "sha256": "c9ab4e280404a77340a27b4ce67b9159710bde4019616dd8ce1953cb6f9aa5c6",
+      "sha256": "c215f342d7070612e22db2e2e2e059c93ffcc841e6964c49c4c938f346fae8ea",
       "source": "assets/runtime/licenses/THIRD_PARTY_NOTICES.md"
     },
     "licenses/Zstandard-LICENSE.txt": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "379c4b72c85cf71c234d6d5473b0a080701d57acd3c2484f93824e2ba7907739",
+      "sha256": "310ac2debd003cc631416f4a62ec26fdc6eb0f73b73ef23648c290b26617672a",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -331,11 +331,11 @@
       "source": "src/runtime/Compatibility/NpcFace.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/Sks.lua": {
-      "sha256": "f24aefd186da129bad25a506a630a0a89b36e31407e5f12eab7d7b17b2195ba6",
+      "sha256": "fc6a221dda1818e04e74a6433afd94c23b3ef6355f47f0f9a006154bb554b56a",
       "source": "src/runtime/Compatibility/Sks.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/StatusView.lua": {
-      "sha256": "ede43845ee4f0eaabca1d578ad3b3fa8d61b97a3a9dc748defec5fc35c2058d3",
+      "sha256": "edb84d2000766afa284c9b0e62dbed0e074be928d43c1611a80eb882871139f1",
       "source": "src/runtime/Compatibility/StatusView.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Compatibility/WMPLifetimeGuardStatus.dll": {
@@ -403,11 +403,11 @@
       "source": "src/runtime/Extensions/Manager.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Extensions/Registry.lua": {
-      "sha256": "c485cc0debec860d0de3d8b1169b1cbce1dce13bc4f22c82b98c50d5a669b818",
+      "sha256": "adae6fc848a1937ff8c0b2707534da13dd34be7434d574c258e4015c01ccba1c",
       "source": "src/runtime/Extensions/Registry.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Extensions/Sks.lua": {
-      "sha256": "02323ce105b5ac84ab787f8fbfb7186420148d174fe5645dde2474038815da11",
+      "sha256": "c5c014b0bf16d2b09b14872429cb329b3d6db601f26850c219acdc3f36baa3a0",
       "source": "src/runtime/Extensions/Sks.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ExternalRules.lua": {
@@ -439,7 +439,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "cb0137b6245b6594622c07954af124c4437077f0fbd3167a2dd9fdad3339e9a6",
+      "sha256": "ab13f47baff5ee02f80cf58c1972d5f7d02982b5b44fce24924e4bab3f2a487c",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -447,7 +447,7 @@
       "source": "src/runtime/ManagedAccess.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Menu.lua": {
-      "sha256": "604808451abfb5db397eaa809d2bbed37df8970f3fb434da26c035db65c692d1",
+      "sha256": "ef909e3db369610797f7e81dd4714dde45300104344ade78f46f209d8f1ba49e",
       "source": "src/runtime/Menu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/NativeFaceProvider.lua": {
@@ -915,7 +915,7 @@
       "source": "assets/runtime/reframework/plugins/WMPNpcFace.dll"
     },
     "reframework/plugins/WMPStaticSession.dll": {
-      "sha256": "78921a6b17a64d64658f7c0c709cbdc6ece5f89d8db5b03f23705c3210de5ffc",
+      "sha256": "d03fd9e55376c7d656d0299aabdb985354f7db60405e0ec62aedfb12185122ce",
       "source": "artifacts/native/WMPStaticSession.dll"
     },
     "reframework/plugins/WMPStockFaceGate.dll": {
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.3.5"
+  "version": "1.4.0-test1"
 }

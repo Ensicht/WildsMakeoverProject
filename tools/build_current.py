@@ -26,12 +26,7 @@ GENERATED_INPUTS = {
     PREFIX + "Compatibility/WMPLifetimeGuardStatus.dll": "artifacts/native-status/WMPLifetimeGuardStatus.dll",
     "licenses/nlohmann-json.txt": "src/static/NLOHMANN-LICENSE.txt",
 }
-COMPANIONS = {
-    'reframework/autorun/ArmorVariantManager.lua',
-    *('reframework/autorun/ShapeKeySystem_Core/' + name + '.lua' for name in
-      ('API', 'ActorInstances', 'Scene', 'Writer', 'BoneSignals', 'FaceHold', 'WmpCompatibility')),
-    'reframework/autorun/ShapeKeySystem_Games/Wilds/Playback.lua',
-}
+COMPANIONS = {'reframework/autorun/ArmorVariantManager.lua'}
 
 
 class BuildError(ValueError):

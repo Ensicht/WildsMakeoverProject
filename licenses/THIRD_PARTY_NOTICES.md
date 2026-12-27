@@ -44,8 +44,7 @@ THE SOFTWARE.
 
 ## Optional skeleton providers
 
-The BoneSystem edition interoperates with the original BoneSystem.
-The UBS edition interoperates with Dimcirui's Unified Bone System.
+WMP interoperates with BoneSystem and Dimcirui's Unified Bone System.
 Obtain the provider separately when using an appearance that needs it.
 Provider binaries and author appearance mods are distributed by their
 respective authors.
@@ -59,16 +58,12 @@ Install ArmorVariantManager separately when using its configuration source.
 
 ## WMP Compatibility Components
 
-Both editions ship LifetimeGuard 1.0.0 and the WMP ShapeKeySystem
-compatibility component 1.1.0. The BoneSystem edition also ships
-BoneSystemLookupFix 1.0.0. Their notices are collected under
-licenses/LifetimeGuard/, licenses/WMPSKSCompatibility/ and, in the
-BoneSystem edition, licenses/BoneSystemLookupFix/. ShapeKeySystem
-itself is supplied by its author.
+The unified installer includes LifetimeGuard 1.0.0 and BoneSystemLookupFix
+1.0.0. Their notices are in licenses/LifetimeGuard/ and
+licenses/BoneSystemLookupFix/. Obtain ShapeKeySystem separately.
 
-The public-SDK native helpers use REFramework and Lua headers. The
-AVM and SKS helpers also link the compatible Lua runtime. See
-licenses/REFramework.txt and licenses/Lua.txt.
+See licenses/REFramework.txt and licenses/Lua.txt for licenses of the
+REFramework and Lua headers and runtime used by the native modules.
 
 ## Build dependencies
 
