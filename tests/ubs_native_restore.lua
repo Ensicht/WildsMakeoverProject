@@ -356,7 +356,7 @@ mount_stock()
 local before=f.sets()
 f.tick()
 assert(f.sets()==before and f.skeleton.holder.path==derived and f.actor.native_steps==1)
-assert(f.actor.face_addr==nil,"authored stale face watch survived the confirmed stock transition")
+assert(f.actor.face_addr==1,"WMP must not override the skeleton host face watch on a private skeleton")
 mount_stock(); f.actor.test_author_path=paths.female
 f.tick()
 assert(f.skeleton.holder.path==paths.female and f.actor.native_steps==2,"a real author profile must keep its own setter")
@@ -386,32 +386,19 @@ do
 end
 print("PASS only explicit author NPC or global disable pauses NPC skeleton work")
 
--- 旧套装在 UBS 留下脸对象地址。新套装没有隐藏配置，不能继承这项旧监视。
+-- 普通换装不读写 UBS 自己的显隐监听地址。独立的退场测试再验证恢复原装。
 do
-    local function replay(scoped,same,cfg)
+    for _, cfg in ipairs({false,true}) do
         local f=fixture()
-        local body="ch03_074_0002"
-        f.chest.name=body
+        f.chest.name="ch03_074_0002"
         assert(f.api.dependency_issue()==nil)
-        f.env.WildsMakeoverProject={owns_npc_outfit=function(root,name)
-            return scoped and root==f.root and name==body end}
+        f.env.WildsMakeoverProject={owns_npc_outfit=function()return true end}
         f.actor.test_source={kind="lbs",skel="UniBonesystem/lbs/Example_f.fbxskel",
             cfg=cfg and "Own" or nil,t=cfg and {BindFace=true} or nil}
-        local key=f.parts:call("getPartsObject",935285574):get_address()
-        f.actor.face_addr=same and key or -1
-        f.actor.applied=nil
-        for i=1,30 do
-            f.tick()
-            if f.actor.face_addr and f.actor.face_addr~=key then f.actor.applied=nil end
-        end
-        return f,key
+        f.actor.face_addr,f.actor.applied=69,nil
+        for i=1,30 do f.tick() end
+        assert(f.actor.native_steps==1 and f.actor.face_addr==69,"WMP changed the host's watched face")
+        if not cfg then assert(f.api.outfit_profile(f.root,f.chest).FbxPath==f.actor.src.skel) end
     end
-    local shown=assert(replay(true,false,false))
-    assert(shown.actor.native_steps==1 and not shown.actor.face_addr,"previous face kept resetting the whole outfit")
-    assert(shown.api.outfit_profile(shown.root,shown.chest).FbxPath==shown.actor.src.skel)
-    local current,id=replay(true,true,false)
-    assert(current.actor.face_addr==id and current.actor.native_steps==1)
-    assert(replay(false,false,false).actor.face_addr==-1)
-    assert(replay(true,false,true).actor.face_addr==-1)
-    print("PASS UBS face lifetime, native preset with no hiding, live address, other owners and authored hiding")
+    print("PASS UBS retains ownership of watch changes for both ordinary and authored outfits")
 end

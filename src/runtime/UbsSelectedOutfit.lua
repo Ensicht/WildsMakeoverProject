@@ -117,15 +117,9 @@ function Module.new(env, changed, keep_stock_skeleton)
     local retired_outfits = setmetatable({}, {__mode = "k"})
     local restore_helpers, worn_key
     local owner, slot, original, wrapped, close_cbs_fit, policy
-    local hide_slot, hide_original, hide_wrapped
     local setter_slot, setter_original, setter_wrapped
-    local updating, kept_stock
+    local updating
     local observer = {}
-
-    local function forget_replaced_face(actor)
-        local face = actor.root and actor.root:call("getPartsObject", 935285574)
-        if face and address(face) ~= actor.face_addr then actor.face_addr = nil end
-    end
 
     local function publish(actor, source, lbs)
         local root, region = rawget(actor, "go"), rawget(actor, "root")
@@ -157,14 +151,6 @@ function Module.new(env, changed, keep_stock_skeleton)
                 changed(root, before.part, previous, nil)
             end
             return
-        end
-        -- 新来源没有显隐配置时，作者不会登记新脸。只在本次 WMP 换装时撤销已换掉的旧脸，
-        -- 否则监听器会把同一角色反复判为刚刚重建，写回服装骨架。
-        if actor.face_addr and not source.t then
-            local api = env.WildsMakeoverProject
-            if api and api.owns_npc_outfit and api.owns_npc_outfit(root, part:call("get_Name")) then
-                forget_replaced_face(actor)
-            end
         end
         -- 已结算的作者来源只探测一次。来源、骨架重挂、角色代际变化会重新认证。
         if not lbs or data or actor.applied then
@@ -234,16 +220,12 @@ function Module.new(env, changed, keep_stock_skeleton)
                             end
                             local result
                             if setter_wrapped and row and actors[row] == actor then
-                                local previous, kept, face_address = updating, kept_stock, actor.face_addr
-                                updating, kept_stock = actor, false
+                                local previous = updating
+                                updating = actor
                                 local ok
                                 ok, result = pcall(update, actor)
-                                local preserved = kept_stock
-                                updating, kept_stock = previous, kept
+                                updating = previous
                                 if not ok then error(result, 0) end
-                                if preserved and face_address and actor.face_addr == face_address then
-                                    pcall(forget_replaced_face, actor)
-                                end
                             else
                                 result = update(actor)
                             end
@@ -272,30 +254,13 @@ function Module.new(env, changed, keep_stock_skeleton)
                                     local function keep(kind, component, path, ...)
                                         if updating and kind == "skel" and same_skeleton_path(path, updating.own_skel) then
                                             local ok, owned = pcall(keep_stock_skeleton, updating, component)
-                                            if ok and owned then kept_stock = true; return true end
+                                            if ok and owned then return true end
                                         end
                                         return setter(kind, component, path, ...)
                                     end
                                     if debug.setupvalue(update, setter_index, keep) == "set_if_needed" then
                                         setter_original, setter_wrapped, setter_slot = setter, keep, setter_index
                                     end
-                                end
-                            end
-                            local hide, hide_index = upvalue(debug, owner, "enforce_hide")
-                            if type(hide) == "function" and author_source(debug.getinfo(hide, "S")) then
-                                local function observe_hide(actor)
-                                    local row = roots[address(actor.go)]
-                                    if row and actors[row] == actor and actor.face_addr
-                                        and tostring(actor.name):match("^NPC%d%d%d_%d%d_%d%d%d") then
-                                        local face = actor.root and actor.root:call("getPartsObject", 935285574)
-                                        -- UBS discards its journal on a replaced Face after
-                                        -- enforcing the old spec. Do not hide that new Face.
-                                        if face and address(face) ~= actor.face_addr then return 0 end
-                                    end
-                                    return hide(actor)
-                                end
-                                if debug.setupvalue(owner, hide_index, observe_hide) == "enforce_hide" then
-                                    hide_slot, hide_original, hide_wrapped = hide_index, hide, observe_hide
                                 end
                             end
                         end
@@ -438,8 +403,7 @@ function Module.new(env, changed, keep_stock_skeleton)
         end
         restore_helpers.set_feet(actor, nil)
         restore_helpers.clear_bind(actor)
-        -- The old watchdog can hide the new native head before this completion.
-        -- Stop it first and undo only its writes on parts still under this root.
+        -- WMP 结束接管并恢复原装时，仍需撤销当前实例实际留下的显隐和绑定。
         actor.hide_spec, actor.tasks, actor.face_addr, actor.cook = nil, nil, nil, nil
         restore_materials(actor)
         actor.hidden, actor.hide_spec, actor.pose = {}, nil, nil
@@ -475,16 +439,11 @@ function Module.new(env, changed, keep_stock_skeleton)
                 local _, current = debug.getupvalue(original, setter_slot)
                 if current == setter_wrapped then debug.setupvalue(original, setter_slot, setter_original) end
             end
-            if hide_slot then
-                local _, current = debug.getupvalue(owner, hide_slot)
-                if current == hide_wrapped then debug.setupvalue(owner, hide_slot, hide_original) end
-            end
             local _, current = debug.getupvalue(owner, slot)
             if current == wrapped then debug.setupvalue(owner, slot, original) end
         end
         owner, slot, original, wrapped, policy = nil, nil, nil, nil, nil
-        hide_slot, hide_original, hide_wrapped = nil, nil, nil
-        setter_slot, setter_original, setter_wrapped, updating, kept_stock = nil, nil, nil, nil, nil
+        setter_slot, setter_original, setter_wrapped, updating = nil, nil, nil, nil
         roots = {}
         restore_helpers, worn_key = nil, nil
         for _, cache in ipairs({profiles, cached, aliases, actors, retired_outfits}) do

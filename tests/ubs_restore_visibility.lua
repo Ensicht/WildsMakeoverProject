@@ -69,9 +69,10 @@ local function fixture(ignored, replaced)
         local function update_actor(a) set_feet(a);clear_bind(a) end
         local function enforce_hide(a) late_hide(); return 3 end
         return function(a)
-            native.scan();update_actor(a);enforce_hide(a)
-            -- UBS checks this after enforce_hide, then discards the journal.
-            if replaced then a.hidden={};a.hide_spec=nil;a.applied=nil;a.dirty=true end
+            native.scan();update_actor(a)
+            -- 由宿主先确认脸对象归属。WMP 不再接管 enforce_hide。
+            if replaced then a.hidden={};a.hide_spec=nil;a.applied=nil;a.dirty=true
+            else enforce_hide(a) end
         end
     ]],"@UnifiedBonesystem.lua","t",scope))()
     observer=Selected.new({debug=debug,sdk={typeof=function(name) return name end}},function() end)
@@ -108,7 +109,7 @@ local wrapped=assert(watchdog(replaced))
 replaced.actor.name="Player"
 assert(wrapped(replaced.actor)==3,"unmanaged player hiding changed")
 replaced.observer.close()
-assert(watchdog(replaced)~=wrapped,"watchdog adapter survived close")
+assert(watchdog(replaced)==wrapped,"WMP must not redirect the host visibility watchdog")
 do
     local root, other_root, old, current = object(),object(),object(),object()
     local loaded=current
