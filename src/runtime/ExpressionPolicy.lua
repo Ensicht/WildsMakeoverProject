@@ -249,7 +249,8 @@ function Policy:native_sks_mode(subject, screen_enabled)
     if record.kind ~= "npc" or not record.npc_root then return nil end
     local priority = self:_is_priority(record, now) == true
     if recital then
-        return record.npc_root == recital and (priority or not self.disable_sks) and "run" or "stop"
+        -- 仅当原生观看事件指向当前根对象时传递演出状态，普通优先角色仍受 SKS 自己的距离限制。
+        return record.npc_root == recital and (priority or not self.disable_sks) and "cinematic" or "stop"
     end
     if not priority and (self.disable_sks or self:_quest_paused(record, now)) then return "stop" end
     if not priority and self:_allow_distance(record, actor, now) == false then return "pause" end

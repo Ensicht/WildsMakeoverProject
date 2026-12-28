@@ -52,7 +52,12 @@ support.member=true
 assert(mode_for(support)=="run", "an actual support member is a priority")
 
 recital=ordinary
-assert(mode_for(ordinary)=="run" and mode_for(important)=="stop")
+assert(mode_for(ordinary)=="cinematic" and mode_for(important)=="stop")
+assert(mode_for(primary)==nil and mode_for(stranger)==nil)
+policy:configure({disable_npc_sks=true},true)
+assert(mode_for(ordinary)=="stop", "a shot cannot enable a prohibited subject")
+recital=important
+assert(mode_for(important)=="cinematic" and mode_for(ordinary)=="stop")
 recital=nil
 mode="cinematic"
 assert(mode_for(ordinary)==nil and mode_for(important)==nil)
