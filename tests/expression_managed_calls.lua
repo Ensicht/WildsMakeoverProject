@@ -97,3 +97,29 @@ do
     assert(other.last_frustum.nz==1)
     print("PASS expression camera transition, invalid input, no stale facing or cross-view state")
 end
+
+-- Check a head crossing the camera plane at a distance, then a true close-up.
+do
+    local View = assert(loadfile("src/runtime/ExpressionView.lua"))()
+    for _,scale in ipairs({0.125, 1, 4}) do
+        local matrix = {[0]={x=scale,y=0,w=0}, [1]={x=0,y=2*scale,w=0},
+                        [2]={x=0,y=0,w=scale}, [3]={x=0,y=0,w=0}}
+        for _,pos in ipairs({{9,0},{-9,0},{0,9},{0,-9}}) do
+            local x,y,z = pos[1],pos[2],2
+            local v = View.new(function() return matrix end, function() return x,y,z end)
+            local actor = {}
+            assert(v:allow(actor,"p",0))
+            for i,depth in ipairs({2,0.45,0.2,0,-0.2,-0.45,-2,-0.25,0,0.4,2}) do
+                z = depth
+                assert(not v:allow(actor,"p",i*0.125), "off-screen head resumed at "..depth)
+            end
+            x,y = 0.2,0.1
+            for i,depth in ipairs({0,-0.25,0.25,3}) do
+                z = depth
+                assert(v:allow(actor,"p",2+i*0.125), "close-up must stay live")
+            end
+            assert(v.stats.pausing==1 and v.stats.resuming==1)
+        end
+    end
+    print("PASS one pause and one resume for both sides, vertical pan and close-ups")
+end

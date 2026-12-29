@@ -57,10 +57,21 @@ local function sample(self)
     return frustum(dest, self.camera(self.face_forward ~= nil))
 end
 
+-- 头部横穿相机平面时不能用深度做除法。只在整个头部都越过侧边时暂停，
+-- 给近景留出头部半径，避免远处角色在转镜头途中反复唤醒。
+local function beyond_side(axis, x, y, z, edge)
+    local excess = math.abs(dot(axis,x,y,z)) - edge
+    return excess > 0 and excess*excess > HEAD_RADIUS*HEAD_RADIUS *
+        (axis.x*axis.x + axis.y*axis.y + axis.z*axis.z)
+end
+
 local function clearly_outside(camera, x, y, z)
     local w = dot(camera.w,x,y,z)
     if w < -camera.near then return true end
-    if w <= camera.near then return false end
+    if w <= camera.near then
+        local edge = SCREEN_MARGIN*(w + camera.near)
+        return beyond_side(camera.x,x,y,z,edge) or beyond_side(camera.y,x,y,z,edge)
+    end
     local edge = SCREEN_MARGIN*w
     return math.abs(dot(camera.x,x,y,z)) > edge or math.abs(dot(camera.y,x,y,z)) > edge
 end
