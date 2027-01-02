@@ -5,26 +5,19 @@ Table.__index = Table
 Table.ROWS = 10
 local empty = {}
 
--- 两种规则共用名字列表。大池分成多列，同名或缺失项用编号区分。
-function Table.outfit_names(ids, by_id)
+-- 只在菜单候选变化时生成，字段顺序跟随各自的选择表。
+function Table.choice_tip(ids, by_id, label, unavailable)
     if not ids or #ids == 0 then return nil end
-    local names, seen = {}, {}
-    local columns = math.ceil(#ids / 18)
+    local names = {}
+    local columns = math.ceil(#ids / 30)
     for i, id in ipairs(ids) do
         local row = by_id[id]
-        local name = row and row.name or id
-        if seen[name] then
-            local first = seen[name]
-            names[first] = name .. " (" .. ids[first] .. ")"
-            names[i] = name .. " (" .. id .. ")"
-        else
-            names[i], seen[name] = name, i
-        end
+        names[i] = row and label(row) or id .. " · " .. unavailable
     end
     if columns == 1 then return table.concat(names, "\n") end
     local lines = {}
     for i = 1, #names, columns do
-        lines[#lines+1] = table.concat(names, "    ", i, math.min(i + columns - 1, #names))
+        lines[#lines+1] = table.concat(names, "   |   ", i, math.min(i + columns - 1, #names))
     end
     return table.concat(lines, "\n")
 end

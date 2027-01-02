@@ -32,11 +32,18 @@ function main:configure(key,value)
 end
 local panel = Panel.new()
 local outfit = "ch03_035_0012"
-local suit = {id=outfit,name="Suit",cells={"Chest","Preset"}}
-function panel:outfit_rows() self.outfits.source={suit}; self.outfit_by_id={[outfit]=suit} end
+local extra = "ch03_054_0012"
+local suit = {id=outfit,name="Preset",cells={"Chest","Preset",outfit}}
+local other = {id=extra,name="Preset",cells={"Other","Preset",extra}}
+panel.outfits.source = {suit,other}
+panel.outfit_by_id = {[outfit]=suit,[extra]=other}
+function panel:outfit_rows() end
 local face_id = "preset:17"
-local face = {id=face_id, ready=true, name="F",cells={"F","17","ok"}}
-local faces = {picker_view=function() return {face}, {[face_id]=face}, "Ready" end}
+local faces = require("WildsMakeoverProject.FaceSourcePanel").new()
+main.face_sources = {catalog=function() return {
+    {id=face_id,kind="preset",slot=17,status="ready"},
+    {id="saved:2",kind="saved",slot=2,name="Moon",status="ready"},
+} end}
 local one,two="NPC102_00_001","NPC112_01_111"
 local npc_calls,hunter_calls=0,0
 local npcs = {{npc_id=one,distance=1}, {npc_id=two,distance=20}}
@@ -135,22 +142,25 @@ choose("OutfitNear"..one,{outfit})
 local assigned=draw()
 assert(npc_calls==4 and assigned[1][2]==assigned[9][2] and store.index.npc.assigned[one].direct==outfit)
 do
-    local extra = "ch03_054_0012"
     assert(controller:edit("assign","npc","one",{one},"list",{outfit,extra}))
     assert(controller:edit("exclude","npc","one",{one},"list",{"ch03_999_0012"}))
     draw()
     panel:rule_rows(main,Panel.labels.zh)
     local rule = panel.rules_by_id["local:npc:one:"..one]
-    local names = "Suit\n" .. extra
-    assert(rule.tips[2]==names and rule.tips[3]=="ch03_999_0012" and not rule.detail)
-    assert(selected["WMPSimpleOutfit"..one].tooltip==names and selected["WMPSimpleOutfitNear"..one].tooltip==names)
+    local basic = "Chest · "..outfit.." · Preset\nOther · "..extra.." · Preset"
+    local advanced = "Chest · Preset · "..outfit.."\nOther · Preset · "..extra
+    assert(assigned[1][2]=="Chest · "..outfit.." · Preset")
+    assert(rule.tips[2]==advanced and rule.tips[3]=="ch03_999_0012 · 当前不可用" and not rule.detail)
+    assert(selected["WMPSimpleOutfit"..one].tooltip==basic and selected["WMPSimpleOutfitNear"..one].tooltip==basic)
     assert(controller:remove({["exclude:npc:one:list:"..one]=true}))
     assert(controller:edit("assign","npc","one",{one},"list",{outfit}))
     draw()
     assert(not selected["WMPSimpleOutfit"..one].tooltip)
 end
-choose("FaceNear"..one,{face_id})
+choose("FaceNear"..one,{face_id,"saved:2"})
 draw()
+local face_tip = "捏脸预设 17 · 17\n保存的外观方案 2 · Moon"
+assert(selected["WMPSimpleFace"..one].tooltip==face_tip and faces.rules_by_id["npc/"..one].tips[3]==face_tip)
 assert(npc_calls==5 and store.value.face_matching.rules[1].target.id==one)
 local w=writes
 draw("WMPSimpleFollowNear"..one);draw()
@@ -181,6 +191,7 @@ draw()
 local rule=store.value.face_matching.rules[1]
 assert(rule.target.kind=="hunter" and rule.target.id==identity and store.value.hunters.names[identity]=="Player 1")
 assert(selected["WMPSimpleFaceHunter"..id].initial()[face_id])
+assert(selected["WMPSimpleFaceHunter"..id].value=="捏脸预设 17 · 17" and not selected["WMPSimpleFaceHunter"..id].tooltip)
 choose("FaceHunter"..id,{})
 draw()
 assert(#store.value.face_matching.rules==0 and store.index.hunter.assigned[id])

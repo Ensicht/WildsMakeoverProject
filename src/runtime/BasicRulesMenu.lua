@@ -81,26 +81,21 @@ local function face_options(state, panel, main, language)
     if not panel then return empty end
     local sources, by_id, status = panel:picker_view(main, language)
     if by_id ~= state.face_index then
-        state.face_index, state.faces, state.face_labels = by_id, {}, {}
+        state.face_index, state.faces = by_id, {}
         for _, row in ipairs(sources) do
-            if row.id ~= "original" then
-                local detail = row.cells[2]
-                local label = detail ~= "" and row.name .. " · " .. detail or row.name
-                state.faces[#state.faces + 1] = row
-                state.face_labels[row.id] = not row.ready and label .. " · " .. row.cells[3] or label
-            end
+            if row.id ~= "original" then state.faces[#state.faces + 1] = row end
         end
     end
     return state.faces, status
 end
 
-local function face_preview(rule, state, t)
-    if not rule then return t.face_global end
-    if rule.action == "keep_original" then return t.keep end
-    if rule.action ~= "assign" then return t.advanced end
-    if #rule.sources > 1 then return t.multi_face:format(#rule.sources) end
-    local id = rule.sources[1]
-    return state.face_labels[id] or id .. " · " .. t.unavailable
+local function face_preview(row, t)
+    if not row then return t.face_global end
+    if row.action == "keep_original" then return t.keep end
+    if row.action ~= "assign" then return t.advanced end
+    local count = #row.record.sources
+    if count > 1 then return t.multi_face:format(count), row.tips[3] end
+    return row.tips[3]
 end
 
 local function set_face(main, kind, role, choices)
@@ -136,6 +131,10 @@ end
 
 local function outfit_cells(row)
     return {row.cells and row.cells[1] or row.name, row.id, row.cells and row.cells[2] or row.name}
+end
+
+local function outfit_label(row)
+    return table.concat(outfit_cells(row), " · ")
 end
 
 local function face_cells(row)
@@ -187,7 +186,7 @@ local function draw_pools(imgui, p, main, state, t, menu, available, notify, fac
         for _, row in ipairs(outfits) do
             if not excluded[row.id] and not locked[row.id] and (weights[row.id] or 1) > 0 then ids[#ids+1] = row.id end
         end
-        state.pool_count, state.pool_tip = #ids, #ids > 1 and Table.outfit_names(ids, p.outfit_by_id) or nil
+        state.pool_count, state.pool_tip = #ids, #ids > 1 and Table.choice_tip(ids, p.outfit_by_id, outfit_label, t.unavailable) or nil
     end
     local count = state.pool_count
 
@@ -232,7 +231,7 @@ local function draw_pools(imgui, p, main, state, t, menu, available, notify, fac
         local function restore() return report(notify, face_panel:restore(main)) end
         local pool = settings.face_matching.default_pool
         row(t.faces, face_status, state.face_pool, {
-            id = "WMPSimpleFacePool", rows = faces,
+            id = "WMPSimpleFacePool", rows = faces, tooltip = face_panel.rules_by_id.default.tips[3],
             columns = {t.face, t.face_id, t.status}, units = {11, 13, 10}, cells = face_cells,
             initial = function() return selected(pool) end,
             choose = function(_, choices)
@@ -253,7 +252,7 @@ local function outfit_preview(group, disabled, excluded, by_id, t)
     if group then
         if not group.direct then return t.multi_outfit:format(#group.ids) end
         local row = by_id[group.direct]
-        return row and table.concat(outfit_cells(row), " · ") or group.direct .. " · " .. t.unavailable
+        return row and outfit_label(row) or group.direct .. " · " .. t.unavailable
     end
     return excluded and t.advanced or t.outfit_global
 end
@@ -285,13 +284,8 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
     if state.tip_scope ~= scope or state.tip_catalog ~= by_outfit then
         state.tip_scope, state.tip_catalog, state.outfit_tips = scope, by_outfit, {}
     end
-    local value = App.settings_view(main).face_matching
-    if state.face_rules ~= value then
-        state.face_rules, state.personal_faces = value, {}
-        for _, rule in ipairs(value and value.rules or empty) do
-            state.personal_faces[Face.actor(rule.target.kind, rule.target.id)] = rule
-        end
-    end
+    -- 两个菜单共用捏脸表已经缓存好的规则和提示。
+    local face_rules = face_panel and face_panel.rules_by_id or empty
     local function changed(...)
         if kind == "npc" then state.refresh = true end
         notify(...)
@@ -346,10 +340,10 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                 local assigned = scope.assigned[alias] or scope.assigned[id]
                 local disabled = scope.disabled[id] or scope.disabled[alias]
                 if assigned and not assigned.direct and not state.outfit_tips[assigned] then
-                    state.outfit_tips[assigned] = Table.outfit_names(assigned.ids, by_outfit)
+                    state.outfit_tips[assigned] = Table.choice_tip(assigned.ids, by_outfit, outfit_label, t.unavailable)
                 end
                 local excluded = scope.excluded[id] or scope.excluded[alias]
-                local face = state.personal_faces[Face.actor(kind, alias or id)] or state.personal_faces[Face.actor(kind, id)]
+                local face = face_rules[Face.actor(kind, alias or id)] or face_rules[Face.actor(kind, id)]
                 local author = scope.external
                 local external = author and (author.assigned[id] or author.disabled[id] or author.category_assignment
                     or (author.states and author.states[id]) or author.excluded[id]
@@ -371,12 +365,13 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
 
                 imgui.table_set_column_index(3)
                 if face_panel then
+                    local preview, tip = face_preview(face, t)
                     Select.draw(imgui, state.face_picker, picker_spec({
-                        id = "WMPSimpleFace" .. key, value = disabled and t.skip or face_preview(face, state, t),
+                        id = "WMPSimpleFace" .. key, value = disabled and t.skip or preview, tooltip = not disabled and tip,
                         width = math.max(46, widths[4] - 8), rows = faces, personal = true, enabled = not disabled,
                         columns = {t.face, t.face_id, t.status}, units = {11, 13, 10},
                         cells = face_cells, initial = function()
-                            return selected(face and face.action == "assign" and face.sources or nil)
+                            return selected(face and face.action == "assign" and face.record.sources or nil)
                         end,
                         choose = function(_, choices) return report(changed, set_face(main, kind, role, choices)) end,
                     }, menu, t, available))
@@ -470,11 +465,11 @@ function Basic.draw(imgui, p, main, language, menu, available, font, notify, fac
     if not state then
         state = List.new()
         state.outfit_picker, state.face_picker, state.outfit_pool, state.face_pool = {}, {}, {}, {}
-        state.face_labels, state.avm_worn = {}, {}
+        state.avm_worn = {}
         p.basic = state
     end
     local t = labels[language] or labels.zh
-    p:outfit_rows(main, language)
+    p:outfit_rows(main, language, menu)
     local faces, face_status = face_options(state, face_panel, main, language)
     Text.divider(imgui)
     draw_pools(imgui, p, main, state, t, menu, available, notify, face_panel, faces, face_status)

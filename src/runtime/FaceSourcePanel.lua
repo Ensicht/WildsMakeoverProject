@@ -177,6 +177,12 @@ function Panel:outfit_rows(main, language, t)
     self.outfits:rows(rows)
 end
 
+local function face_label(row)
+    local detail = row.cells[2]
+    local label = detail ~= "" and row.name .. " · " .. detail or row.name
+    return not row.ready and label .. " · " .. row.cells[3] or label
+end
+
 local function summarize(ids, by_id)
     local names = {}
     for _, id in ipairs(ids) do names[#names+1] = by_id[id] and by_id[id].name or id end
@@ -225,7 +231,9 @@ function Panel:rule_rows(main, t)
         self.all_rules, self.rules_by_id, self.rules_filter = {}, {}, nil
         local matching = Rules.compile(value)
         local function add(id, title, action, members, status, rule, kind)
+            local ids = id == "default" and value.default_pool or rule and rule.sources
             local row = {id=id,cells={title,t[action],members,status}, pinned=id == "default", global=rule == nil,
+                tips={[3]=Table.choice_tip(ids, by_id, face_label, t.unavailable)},
                 record=rule, kind=rule and rule.target.kind or kind, action=action,
                 search=(title .. " " .. (rule and rule.target.id or "") .. " " .. t[action] .. " " .. members .. " " .. status):lower()}
             self.all_rules[#self.all_rules+1], self.rules_by_id[id] = row, row

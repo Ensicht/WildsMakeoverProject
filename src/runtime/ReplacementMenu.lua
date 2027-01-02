@@ -341,6 +341,10 @@ local function add_status(statuses, status)
     statuses[#statuses+1] = status
 end
 
+local function outfit_label(row)
+    return table.concat(row.cells, " · ", 1, 3)
+end
+
 local function outfit_summary(record, by_id, t, search)
     if not record then return "—" end
     local ids = record.outfits.ids
@@ -420,8 +424,8 @@ function Panel:rule_rows(main, t)
             local detail = entry and table.concat(details,"\n") or nil
             if detail then search[#search+1] = detail end
             local tips = {
-                [2] = records.assign and Table.outfit_names(records.assign.outfits.ids, self.outfit_by_id),
-                [3] = records.exclude and Table.outfit_names(records.exclude.outfits.ids, self.outfit_by_id)
+                [2] = records.assign and Table.choice_tip(records.assign.outfits.ids, self.outfit_by_id, outfit_label, t.unavailable),
+                [3] = records.exclude and Table.choice_tip(records.exclude.outfits.ids, self.outfit_by_id, outfit_label, t.unavailable)
                     or records.skip and t.all_suits,
             }
             rows[#rows+1] = {id=key,target=target,records=records,record=entry and entry.record,
