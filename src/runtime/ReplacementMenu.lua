@@ -28,7 +28,6 @@ local words = {
         akuma="豪鬼", elder="长耳智者", clerk="大集会所无名柜员", songstress="龙人歌姬",
         exception="含个人指定例外", blocked="无可用候选", all_suits="全部套装", skipped="不接管",
         outfit_count="%d 套", unavailable="当前不可用",
-        prefill_hint="双击「指定」「排除」或「不接管」，在上方选中对应角色和套装。",
         replacement_mode="替换方式",
         assigned_only="仅按指定",
         random_mode="抽选时机", session="本次启动固定", encounter="每次相遇随机" },
@@ -51,7 +50,6 @@ local words = {
         akuma="Akuma", elder="Allhearken", clerk="Unnamed Grand Hub clerk", songstress="Wyverian songstress",
         exception="Includes a personal exception", blocked="No eligible candidate", all_suits="All outfits", skipped="Not managed",
         outfit_count="%d outfits", unavailable="Unavailable",
-        prefill_hint="Double-click Assign, Exclude or Not managed to select its characters and outfits above.",
         replacement_mode="Category Mode",
         assigned_only="Assignments only",
         random_mode="Draw Timing", session="Fixed for this session", encounter="Random each encounter" },
@@ -411,7 +409,6 @@ function Panel:rule_rows(main, t)
                 end
                 -- 不接管有自己的全套装选区，双击状态列时回填这一项。
                 if records.skip then add_status(statuses,t.skipped) end
-                details[1] = t.prefill_hint
             end
             local status = table.concat(statuses," · ")
             local search = {label,status,target.id}
@@ -419,15 +416,19 @@ function Panel:rule_rows(main, t)
             local excluded = outfit_summary(records.exclude or records.skip,self.outfit_by_id,t,search)
             if records.assign then search[#search+1] = t.assign end
             if records.exclude or records.skip then search[#search+1] = t.exclude end
-            details[#details+1] = label
-            details[#details+1] = t.assign .. " · " .. assigned .. "    " .. t.exclude .. " · " .. excluded
-            if status ~= "" then details[#details+1] = status end
-            search[#search+1] = table.concat(details," ")
+            search[#search+1] = assigned .. " " .. excluded
+            local detail = entry and table.concat(details,"\n") or nil
+            if detail then search[#search+1] = detail end
+            local tips = {
+                [2] = records.assign and Table.outfit_names(records.assign.outfits.ids, self.outfit_by_id),
+                [3] = records.exclude and Table.outfit_names(records.exclude.outfits.ids, self.outfit_by_id)
+                    or records.skip and t.all_suits,
+            }
             rows[#rows+1] = {id=key,target=target,records=records,record=entry and entry.record,
                 global=target.scope == "all",external=entry ~= nil,selectable=entry == nil,
                 origin=entry and "external" or (target.scope == "all" and "global" or "personal"),
                 cells={label,assigned,excluded,status},
-                search=table.concat(search," "):lower(),detail=table.concat(details,"\n")}
+                search=table.concat(search," "):lower(),detail=detail,tips=tips}
         end
         for _, item in ipairs(external) do
             local key = "external:" .. item.source

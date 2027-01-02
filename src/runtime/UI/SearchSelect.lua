@@ -60,7 +60,8 @@ local function draw_preview(imgui, spec, anchor, opened, query, enabled)
     list:add_text({anchor.x + frame_pad_x, anchor.y + frame_pad_y},color,preview)
     list:add_text({anchor.x + anchor.w - caret_width - frame_pad_x, anchor.y + frame_pad_y},color,arrow)
     list:pop_clip_rect()
-    if preview ~= spec.value and imgui.is_item_hovered() then imgui.set_tooltip(spec.value) end
+    local tip = spec.tooltip or preview ~= spec.value and spec.value
+    if tip and imgui.is_item_hovered() then imgui.set_tooltip(tip) end
 end
 
 local function position_dropdown(imgui, spec, box, anchor, font)

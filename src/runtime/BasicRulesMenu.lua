@@ -179,17 +179,24 @@ local function draw_pools(imgui, p, main, state, t, menu, available, notify, fac
         end
     end
     local pool_outfits, excluded, locked = state.pool_outfits, state.pool_excluded, state.pool_locked
-    local count = 0
-    for _, row in ipairs(outfits) do
-        if not excluded[row.id] and not locked[row.id] and (settings.replacement.weights[row.id] or 1) > 0 then count = count + 1 end
+    -- 只在候选改变时整理一次，不在悬停期间重复拼接。
+    local weights = settings.replacement.weights
+    if state.tip_rows ~= pool_outfits or state.tip_locked ~= locked or state.tip_weights ~= weights then
+        state.tip_rows, state.tip_locked, state.tip_weights = pool_outfits, locked, weights
+        local ids = {}
+        for _, row in ipairs(outfits) do
+            if not excluded[row.id] and not locked[row.id] and (weights[row.id] or 1) > 0 then ids[#ids+1] = row.id end
+        end
+        state.pool_count, state.pool_tip = #ids, #ids > 1 and Table.outfit_names(ids, p.outfit_by_id) or nil
     end
+    local count = state.pool_count
 
     imgui.text(t.defaults)
     draw_table(imgui, "WMPSimplePools", {t.pool, t.status, t.action}, {.25, .35, .40}, available, function(widths)
         local function row(title, status, tracker, spec, restore, can_restore)
             imgui.table_next_row(0, 0)
             text_cell(imgui, 0, title)
-            text_cell(imgui, 1, status)
+            text_cell(imgui, 1, spec.tooltip or status, status)
             imgui.table_set_column_index(2)
             local width = math.max(42, widths[3] - 6)
             local reset_width = imgui.calc_text_size(t.restore).x + 18
@@ -207,7 +214,7 @@ local function draw_pools(imgui, p, main, state, t, menu, available, notify, fac
             if excluded[option.id] and not locked[option.id] then can_restore = true; break end
         end
         row(t.outfits, t.selected:format(count, #outfits), state.outfit_pool, {
-            id = "WMPSimpleOutfitPool", rows = pool_outfits, locked = locked,
+            id = "WMPSimpleOutfitPool", rows = pool_outfits, locked = locked, tooltip = state.pool_tip,
             columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12}, cells = outfit_cells,
             initial = function()
                 local checked = {}
@@ -275,6 +282,9 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
     local outfits, by_outfit = p.outfits.source or empty, p.outfit_by_id or empty
     local roles, kind = List.draw_header(imgui, state, main, p, t, menu, available, font)
     local scope = App.replacement_index(main)[kind]
+    if state.tip_scope ~= scope or state.tip_catalog ~= by_outfit then
+        state.tip_scope, state.tip_catalog, state.outfit_tips = scope, by_outfit, {}
+    end
     local value = App.settings_view(main).face_matching
     if state.face_rules ~= value then
         state.face_rules, state.personal_faces = value, {}
@@ -335,6 +345,9 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                 local key = role.nearby and "Near" .. id or kind == "hunter" and "Hunter" .. id or id
                 local assigned = scope.assigned[alias] or scope.assigned[id]
                 local disabled = scope.disabled[id] or scope.disabled[alias]
+                if assigned and not assigned.direct and not state.outfit_tips[assigned] then
+                    state.outfit_tips[assigned] = Table.outfit_names(assigned.ids, by_outfit)
+                end
                 local excluded = scope.excluded[id] or scope.excluded[alias]
                 local face = state.personal_faces[Face.actor(kind, alias or id)] or state.personal_faces[Face.actor(kind, id)]
                 local author = scope.external
@@ -346,6 +359,7 @@ local function draw_roles(imgui, p, main, language, state, t, menu, available, f
                 imgui.table_set_column_index(2)
                 Select.draw(imgui, state.outfit_picker, picker_spec({
                     id = "WMPSimpleOutfit" .. key, value = outfit_preview(assigned, disabled, excluded, by_outfit, t),
+                    tooltip = not disabled and state.outfit_tips[assigned],
                     width = math.max(46, widths[3] - 8), rows = outfits, personal = true,
                     columns = {t.chest, t.outfit_id, t.preset}, units = {11, 11, 12},
                     cells = outfit_cells, initial = function() return selected(not disabled and assigned and assigned.ids) end,

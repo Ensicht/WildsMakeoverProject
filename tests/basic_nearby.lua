@@ -134,6 +134,21 @@ assert(npc_calls==3 and panel.basic.roles.page==1)
 choose("OutfitNear"..one,{outfit})
 local assigned=draw()
 assert(npc_calls==4 and assigned[1][2]==assigned[9][2] and store.index.npc.assigned[one].direct==outfit)
+do
+    local extra = "ch03_054_0012"
+    assert(controller:edit("assign","npc","one",{one},"list",{outfit,extra}))
+    assert(controller:edit("exclude","npc","one",{one},"list",{"ch03_999_0012"}))
+    draw()
+    panel:rule_rows(main,Panel.labels.zh)
+    local rule = panel.rules_by_id["local:npc:one:"..one]
+    local names = "Suit\n" .. extra
+    assert(rule.tips[2]==names and rule.tips[3]=="ch03_999_0012" and not rule.detail)
+    assert(selected["WMPSimpleOutfit"..one].tooltip==names and selected["WMPSimpleOutfitNear"..one].tooltip==names)
+    assert(controller:remove({["exclude:npc:one:list:"..one]=true}))
+    assert(controller:edit("assign","npc","one",{one},"list",{outfit}))
+    draw()
+    assert(not selected["WMPSimpleOutfit"..one].tooltip)
+end
 choose("FaceNear"..one,{face_id})
 draw()
 assert(npc_calls==5 and store.value.face_matching.rules[1].target.id==one)

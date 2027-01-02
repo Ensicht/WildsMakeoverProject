@@ -11,7 +11,7 @@
       "source": "assets/runtime/LICENSE"
     },
     "README.md": {
-      "sha256": "a28a8a491f13c08e881f22cfdcf7700df18b790610b3bf933f59086c1d6ba6e1",
+      "sha256": "0c97ba16b6504745462540f08b0486a63d7fd7c57215c072a5d2883a5ac39e76",
       "source": "README.md"
     },
     "README_ADVANCED.md": {
@@ -67,7 +67,7 @@
       "source": "assets/runtime/licenses/winpthreads.txt"
     },
     "modinfo.ini": {
-      "sha256": "5458c086d07e4c127f3a8f98ece13c94843f4e196243b11bf9e9accdd9c1c142",
+      "sha256": "681bfbf1e020b59601324f4e10a7d1807433ae1bc78b874292eb25b316908730",
       "source": "assets/runtime/modinfo.ini"
     },
     "natives/STM/GameDesign/Catalog/WMPStaticCatalogDirectory.marker": {
@@ -295,7 +295,7 @@
       "source": "src/runtime/AvmPresets.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BasicRulesMenu.lua": {
-      "sha256": "0ba6941d0b619ccf2b98ff3ef4112dacd13e27cd35b8f7552da446a90f7803c6",
+      "sha256": "68480af57c7eb29acf3f59de1b82f3696163e8245c52b5749d5e8d197e46f0e1",
       "source": "src/runtime/BasicRulesMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/BatchSelection.lua": {
@@ -439,7 +439,7 @@
       "source": "src/runtime/LegacyWeapon.lua"
     },
     "reframework/autorun/WildsMakeoverProject/Main.lua": {
-      "sha256": "c3c4a1e1e901ca8a4c2dace5e07369e5b7a75913f5d2ba0b798b608305994085",
+      "sha256": "da2ede2bafef10bb50a4fdef52f73760a7e6d03449431341e39171deb0b7cee8",
       "source": "src/runtime/Main.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ManagedAccess.lua": {
@@ -771,7 +771,7 @@
       "source": "src/runtime/ReplacementLayout.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementMenu.lua": {
-      "sha256": "6cf94365db7134b4ee9dd91379628094290599efb807e9a94c18a1f9341ec608",
+      "sha256": "fac0d47d3031cc64fe02bea97499c5d549c8dadbda6d4cb01bfc3f01368419e9",
       "source": "src/runtime/ReplacementMenu.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementRules.lua": {
@@ -779,7 +779,7 @@
       "source": "src/runtime/ReplacementRules.lua"
     },
     "reframework/autorun/WildsMakeoverProject/ReplacementTable.lua": {
-      "sha256": "9114710a0b36b5120f5926b187009675f7902b6195a4ea63f2dd481c1998ca7b",
+      "sha256": "aecb08bdf32f0a32cbea65b0329f73d7d23993c380ae37897c16a4553a482173",
       "source": "src/runtime/ReplacementTable.lua"
     },
     "reframework/autorun/WildsMakeoverProject/SavedOutfits.lua": {
@@ -859,7 +859,7 @@
       "source": "src/runtime/UI/BasicRoleList.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/SearchSelect.lua": {
-      "sha256": "0e569032ed32557badcef315b0806d7e7c81717f781b6520cf357f34bcf226c0",
+      "sha256": "21e7efb2f3f9e10d60a0b3c3397f49611dfb960fd2bf191c3a622b0db3caa60b",
       "source": "src/runtime/UI/SearchSelect.lua"
     },
     "reframework/autorun/WildsMakeoverProject/UI/Text.lua": {
@@ -948,5 +948,5 @@
       "source": "assets/stock_rigs/WMP_StockHumanMale.fbxskel.7"
     }
   },
-  "version": "1.4.0-test4"
+  "version": "1.4.0-test5"
 }

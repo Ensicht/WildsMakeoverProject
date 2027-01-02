@@ -5,6 +5,30 @@ Table.__index = Table
 Table.ROWS = 10
 local empty = {}
 
+-- 两种规则共用名字列表。大池分成多列，同名或缺失项用编号区分。
+function Table.outfit_names(ids, by_id)
+    if not ids or #ids == 0 then return nil end
+    local names, seen = {}, {}
+    local columns = math.ceil(#ids / 18)
+    for i, id in ipairs(ids) do
+        local row = by_id[id]
+        local name = row and row.name or id
+        if seen[name] then
+            local first = seen[name]
+            names[first] = name .. " (" .. ids[first] .. ")"
+            names[i] = name .. " (" .. id .. ")"
+        else
+            names[i], seen[name] = name, i
+        end
+    end
+    if columns == 1 then return table.concat(names, "\n") end
+    local lines = {}
+    for i = 1, #names, columns do
+        lines[#lines+1] = table.concat(names, "    ", i, math.min(i + columns - 1, #names))
+    end
+    return table.concat(lines, "\n")
+end
+
 function Table.new(page_size)
     return setmetatable({view=empty, query="", page=1, pages=1, page_size=page_size or Table.ROWS,
         selection=BatchSelection.new()},Table)
@@ -317,7 +341,8 @@ function Table:render_rows(imgui, labels, key, columns, units, overlay, on_edit,
                             if double and not ctrl and not shift then edit, edit_column = row, col
                             elseif click then select(ctrl, shift) end
                         end
-                        if row.detail then imgui.set_tooltip(row.detail)
+                        local tip = row.tips and row.tips[col] or row.detail
+                        if tip then imgui.set_tooltip(tip)
                         elseif imgui.calc_text_size(cell).x > font * units[col] - pad * 4 - (col == 1 and row_height or 0) then
                             imgui.set_tooltip(cell)
                         end
